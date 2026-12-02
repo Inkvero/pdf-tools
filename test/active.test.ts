@@ -205,6 +205,19 @@ describe('JavaScript in each place it can run from', () => {
   });
 });
 
+describe('media annotations', () => {
+  for (const subtype of ['Movie', 'Sound', 'Screen']) {
+    it(`counts a /${subtype} annotation without any action`, async () => {
+      const annot = `<< /Type /Annot /Subtype /${subtype} /Rect [0 0 10 10] >>`;
+      expectActive(await inspect(doc({ page: `/Annots [${annot}]` })), { media: 1 });
+    });
+  }
+  it('counts a screen annotation with a rendition action once for each', async () => {
+    const annot = '<< /Type /Annot /Subtype /Screen /Rect [0 0 10 10] /A << /S /Rendition /OP 0 >> >>';
+    expectActive(await inspect(doc({ page: `/Annots [${annot}]` })), { media: 2 });
+  });
+});
+
 describe('what is not counted', () => {
   it('an open action that is a destination', async () => {
     expectActive(await inspect(doc({ catalog: '/OpenAction [3 0 R /Fit]' })), {});

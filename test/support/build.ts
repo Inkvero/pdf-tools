@@ -284,3 +284,23 @@ export function doc(parts: DocParts = {}): Uint8Array {
 /** `/Name` written with the character at `at` as a lowercase `#xx` escape, as in `/J#61vaScript`. */
 export const escapeName = (name: string, at = 1): string =>
   `/${name.slice(0, at)}#${name.charCodeAt(at).toString(16).toLowerCase()}${name.slice(at + 1)}`;
+
+/**
+ * A file written by hand: `%PDF-1.7`, then `body`, then a cross-reference table whose entry for each object
+ * number is the offset of the first occurrence of its marker in the file (`null` for a free entry), and a
+ * trailer. For files whose objects are not where a normal writer puts them.
+ */
+export function rawPdf(body: string, entries: Record<number, string | null>, trailer = '/Root 1 0 R'): Uint8Array {
+  const head = '%PDF-1.7\n%\xe2\xe3\xcf\xd3\n';
+  const all = head + body;
+  const nums = Object.keys(entries).map(Number).sort((a, b) => a - b);
+  let table = 'xref\n0 1\n0000000000 65535 f \n';
+  for (const n of nums) {
+    const marker = entries[n];
+    const at = marker === null ? -1 : all.indexOf(marker);
+    if (marker !== null && at < 0) throw new Error(`marker for ${n} not found`);
+    table += `${n} 1\n${String(Math.max(at, 0)).padStart(10, '0')} 00000 ${marker === null ? 'f' : 'n'} \n`;
+  }
+  const size = (nums.at(-1) ?? 0) + 1;
+  return latin1(`${all}${table}trailer\n<< /Size ${size} ${trailer} >>\nstartxref\n${all.length}\n%%EOF\n`);
+}

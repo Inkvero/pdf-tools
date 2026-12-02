@@ -10,6 +10,8 @@ import { inspect, type ActiveCounts, type Inspection } from '../src/index.ts';
 import { appendUpdate, doc } from './support/build.ts';
 import { CASES, KINDS, caseParts, escaped, zero } from './support/kinds.ts';
 import { hasTool, qpdfTransform, runOn } from './support/tools.ts';
+import { HEADER_FORMS, INVALID_FORMS, inSequence, inStream } from './support/forms.ts';
+import { PdfToolsError } from '../src/index.ts';
 
 // ---- the corpus -------------------------------------------------------------------------------------------
 
@@ -184,5 +186,58 @@ describe('against pdf.js (legacy build, in Node)', () => {
     }
     expect(attachments).toBeGreaterThan(0);
     expect(scripts).toBeGreaterThan(0);
+  });
+});
+
+// ---- object headers written unusually ---------------------------------------------------------------------
+
+describe('object headers written unusually, against qpdf and pdf.js', () => {
+  const uri = '<< /S /URI /URI (https://example.invalid/) >>';
+  const cases = [
+    ...HEADER_FORMS.flatMap((f) => [
+      { name: `${f.name}, in sequence`, valid: true, bytes: inSequence(f.header, uri, f.marker) },
+      { name: `${f.name}, in stream data`, valid: true, bytes: inStream(f.header, uri, f.marker) },
+    ]),
+    ...INVALID_FORMS.flatMap((h) => [
+      { name: `${h}, in sequence`, valid: false, bytes: inSequence(h, uri) },
+      { name: `${h}, in stream data`, valid: false, bytes: inStream(h, uri) },
+    ]),
+  ];
+
+  it('counts the action wherever qpdf or pdf.js reads it, or refuses the file', async () => {
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const seen: string[] = [];
+    for (const c of cases) {
+      let theirs = false;
+      if (hasTool('qpdf')) {
+        try {
+          theirs ||= runOn('qpdf', (p) => ['--json=2', '--json-key=qpdf', p], c.bytes).includes('"/URI"');
+        } catch {
+          // qpdf could not read it at all
+        }
+      }
+      const task = pdfjs.getDocument({ data: c.bytes.slice(), verbosity: 0, stopAtErrors: false });
+      try {
+        const page = await (await task.promise).getPage(1);
+        theirs ||= (await page.getAnnotations()).some((a: { url?: string }) => a.url === 'https://example.invalid/');
+      } catch {
+        // pdf.js could not read it
+      } finally {
+        await task.destroy();
+      }
+      let ours: number | 'DAMAGED';
+      try {
+        ours = (await inspect(c.bytes)).active.uri;
+      } catch (error) {
+        expect(error, c.name).toBeInstanceOf(PdfToolsError);
+        expect((error as PdfToolsError).code, c.name).toBe('DAMAGED');
+        ours = 'DAMAGED';
+      }
+      expect(ours, c.name).not.toBe(0);
+      if (c.valid) expect(ours, c.name).toBe(1);
+      if (theirs) seen.push(c.name);
+    }
+    // The other readers do read some of these forms: the test would be empty otherwise.
+    expect(seen.length).toBeGreaterThan(5);
   });
 });
