@@ -1,0 +1,63 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The parsed values this library works on. pdf-lib's lexer produces them (see lexer.ts); nothing here
+// refers to pdf-lib's own object classes, and nothing is kept in a global pool.
+
+export class PdfName {
+  /** The name with every `#xx` escape decoded, as a string of byte values (Latin-1). */
+  readonly name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+}
+
+/** A literal or hex string; its bytes are decoded only when they are needed (metadata). */
+export class PdfString {
+  private readonly decode: () => Uint8Array;
+  constructor(decode: () => Uint8Array) {
+    this.decode = decode;
+  }
+  bytes(): Uint8Array {
+    return this.decode();
+  }
+}
+
+export class PdfRef {
+  readonly num: number;
+  readonly gen: number;
+  constructor(num: number, gen: number) {
+    this.num = num;
+    this.gen = gen;
+  }
+}
+
+export class PdfDict {
+  /** Every entry in file order, repeated keys included. */
+  readonly entries: [string, PdfValue][];
+  /** For a stream: its data (still encoded) and the `/Length` the dictionary declares, if it is a number. */
+  stream: { data: Uint8Array; declaredLength: number | undefined } | undefined;
+  constructor(entries: [string, PdfValue][]) {
+    this.entries = entries;
+    this.stream = undefined;
+  }
+  /** The last value of `key` (what a reader that keeps one value per key ends up with). */
+  get(key: string): PdfValue | undefined {
+    for (let i = this.entries.length - 1; i >= 0; i -= 1) if (this.entries[i][0] === key) return this.entries[i][1];
+    return undefined;
+  }
+  /** Every value of `key`. */
+  all(key: string): PdfValue[] {
+    const out: PdfValue[] = [];
+    for (const [k, v] of this.entries) if (k === key) out.push(v);
+    return out;
+  }
+  has(key: string): boolean {
+    for (const [k] of this.entries) if (k === key) return true;
+    return false;
+  }
+}
+
+export type PdfValue = null | boolean | number | PdfName | PdfString | PdfRef | PdfValue[] | PdfDict;
+
+export const isName = (v: PdfValue | undefined, name?: string): v is PdfName => v instanceof PdfName && (name === undefined || v.name === name);

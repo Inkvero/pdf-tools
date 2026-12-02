@@ -1,0 +1,91 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import { limitError, PdfToolsError } from './errors.ts';
+import { isAborted } from './options.ts';
+import type { Limits } from './types.ts';
+
+/**
+ * The budget of one call: the limits, the counters that are checked against them, the time limit and the
+ * abort signal. Every loop over the file calls `checkpoint` (through the counters or directly), so no step
+ * runs long unchecked.
+ */
+export class Work {
+  readonly limits: Limits;
+  private readonly signal: AbortSignal | undefined;
+  private readonly started: number;
+  private objects = 0;
+  private values = 0;
+  private inflated = 0;
+
+  constructor(limits: Limits, signal: AbortSignal | undefined) {
+    this.limits = limits;
+    this.signal = signal;
+    this.started = performance.now();
+  }
+
+  /** Throws `ABORTED` when the signal is aborted and `TIMEOUT` when the time limit has passed. */
+  checkpoint(): void {
+    if (this.signal && isAborted(this.signal)) throw new PdfToolsError('ABORTED', 'the call was aborted');
+    if (performance.now() - this.started > this.limits.timeoutMs) {
+      const value = this.limits.timeoutMs;
+      throw new PdfToolsError('TIMEOUT', `the call took longer than ${value} ms (limit timeoutMs)`, { limit: 'timeoutMs', value });
+    }
+  }
+
+  /** One more object definition read, or tried. */
+  object(): void {
+    this.objects += 1;
+    if (this.objects > this.limits.maxObjects) throw limitError('maxObjects', this.limits.maxObjects, 'too many objects');
+    if ((this.objects & 255) === 0) this.checkpoint();
+  }
+
+  /** `n` more object definitions announced (an object stream's /N), before any of them is read. */
+  announce(n: number): void {
+    if (this.objects + n > this.limits.maxObjects) throw limitError('maxObjects', this.limits.maxObjects, 'too many objects');
+  }
+
+  /** One more value parsed. */
+  value(): void {
+    this.values += 1;
+    if (this.values > this.limits.maxValues) throw limitError('maxValues', this.limits.maxValues, 'too many values');
+    if ((this.values & 4095) === 0) this.checkpoint();
+  }
+
+  /** The most bytes the next decompression may produce, and the limit that bounds it. */
+  inflateRoom(): { room: number; limit: 'maxStreamBytes' | 'maxInflateBytes' } {
+    const total = this.limits.maxInflateBytes - this.inflated;
+    return total < this.limits.maxStreamBytes ? { room: Math.max(0, total), limit: 'maxInflateBytes' } : { room: this.limits.maxStreamBytes, limit: 'maxStreamBytes' };
+  }
+
+  /** `n` more bytes produced by decompression. */
+  inflate(n: number): void {
+    if (n > this.limits.maxStreamBytes) throw limitError('maxStreamBytes', this.limits.maxStreamBytes, 'a stream decompresses to too many bytes');
+    this.inflated += n;
+    if (this.inflated > this.limits.maxInflateBytes) throw limitError('maxInflateBytes', this.limits.maxInflateBytes, 'the streams decompress to too many bytes');
+    this.checkpoint();
+  }
+}
+
+/** A macrotask, so that timers, I/O and the abort signal's events run before the work continues. */
+const nextTurn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+/** Time the work runs between two turns given to the event loop. */
+const SLICE_MS = 8;
+
+/**
+ * Runs a generator to the end and returns its result. It yields between small steps; after each slice of
+ * `SLICE_MS` it gives the event loop a turn (so an abort can arrive) and checks the budget.
+ */
+export async function drive<T>(steps: Generator<void, T, void>, work: Work): Promise<T> {
+  let slice = performance.now();
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+    if (performance.now() - slice > SLICE_MS) {
+      await nextTurn();
+      work.checkpoint();
+      slice = performance.now();
+    }
+  }
+}
