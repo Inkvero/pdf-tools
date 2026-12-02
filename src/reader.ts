@@ -13,7 +13,7 @@
 //      by scanning would find it): these are "hidden" definitions when step 1 did not find them;
 //   3. the objects inside every object stream, also those of replaced and hidden object streams.
 
-import { allOffsets, endsToken, firstAtLeast, intAt, isDelimiter, isDigit, isWhite, keywordAt, skipSpace } from './bytes.ts';
+import { endsToken, offsetsOf, firstAtLeast, intAt, isDelimiter, isDigit, isWhite, keywordAt, skipSpace } from './bytes.ts';
 import { decryptStream, openSecurity, revisionOf, type SecurityHandler } from './crypt.ts';
 import { damaged, PdfToolsError } from './errors.ts';
 import { decode, filtersOf } from './filters.ts';
@@ -63,9 +63,10 @@ const isNumberChar = (c: number | undefined): boolean => isDigit(c) || c === 0x2
  * The scan runs backwards from each `obj`; the lexer then reads the header forwards.
  */
 function* headerOffsets(bytes: Uint8Array, out: number[]): Generator<void, void, void> {
-  const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const found: number[] = [];
+  yield* offsetsOf(bytes, 'obj', found);
   let seen = 0;
-  for (let at = buffer.indexOf('obj', 0, 'latin1'); at >= 0; at = buffer.indexOf('obj', at + 1, 'latin1')) {
+  for (const at of found) {
     if ((seen += 1) % 4096 === 0) yield;
     if (!endsToken(bytes[at + 3])) continue;
     let i = at - 1;
@@ -84,14 +85,14 @@ function* headerOffsets(bytes: Uint8Array, out: number[]): Generator<void, void,
 }
 
 /** Offsets of the keywords that start a cross-reference section or trailer (not inside a longer word). */
-function keywordOffsets(bytes: Uint8Array): number[] {
+function* keywordOffsets(bytes: Uint8Array, out: number[]): Generator<void, void, void> {
   const starts = (at: number): boolean => at === 0 || isWhite(bytes[at - 1]) || isDelimiter(bytes[at - 1]);
-  const out = [
-    ...allOffsets(bytes, 'xref').filter((at) => starts(at) && endsToken(bytes[at + 4])),
-    ...allOffsets(bytes, 'trailer').filter((at) => starts(at) && endsToken(bytes[at + 7])),
-    ...allOffsets(bytes, 'startxref').filter((at) => starts(at) && endsToken(bytes[at + 9])),
-  ];
-  return out.sort((a, b) => a - b);
+  for (const word of ['xref', 'trailer', 'startxref']) {
+    const found: number[] = [];
+    yield* offsetsOf(bytes, word, found);
+    for (const at of found) if (starts(at) && endsToken(bytes[at + word.length])) out.push(at);
+  }
+  out.sort((a, b) => a - b);
 }
 
 export class Reader {
@@ -109,11 +110,18 @@ export class Reader {
   private readonly startxrefs: number[] = [];
   private readonly readXrefStreamDefs = new Set<Definition>();
   private readonly readObjectStreamDefs = new Set<Definition>();
-  private readonly checkedSections = new Set<Section>();
+  /** How far each step has looked at `defs` and `sections`, so every round only looks at what is new. */
+  private xrefCursor = 0;
+  private sectionCursor = 0;
+  private targetCursor = 0;
+  /** Offsets that lead to a cross-reference section: the last startxref, every /Prev and /XRefStm. */
+  private readonly targets: number[] = [];
+  private readonly targetSeen = new Set<number>();
   private readonly headers: number[] = [];
-  private keywords: number[] = [];
+  private readonly keywords: number[] = [];
   private entries = new Map<number, Entry>();
-  private containers: Set<number> | undefined;
+  /** One lexer for the data of every object stream, pointed at each in turn. */
+  private streamLexer: Lexer | undefined;
   private chainLength = 0;
   private chainBroken = false;
   private readonly inForceCache = new Map<number, Definition | null>();
@@ -133,6 +141,7 @@ export class Reader {
 
   private addDefinition(d: Definition): void {
     this.defs.push(d);
+    this.inForceCache.delete(d.num);
     let list = this.byNum.get(d.num);
     if (!list) this.byNum.set(d.num, (list = []));
     list.push(d);
@@ -149,9 +158,7 @@ export class Reader {
   /** Finds every object header and structure keyword in the file (the scan gives way as it goes). */
   *scan(): Generator<void, void, void> {
     yield* headerOffsets(this.bytes, this.headers);
-    yield;
-    this.keywords = keywordOffsets(this.bytes);
-    yield;
+    yield* keywordOffsets(this.bytes, this.keywords);
   }
 
   // ---- 1. the sequence of objects ----
@@ -239,6 +246,7 @@ export class Reader {
       i = j;
     }
     this.work.xrefEntries(count & 4095);
+    this.work.section();
     const section: Section = { kind: 'table', offset: at, entries, trailer: undefined };
     this.sections.push(section);
     this.sectionAt.set(at, section);
@@ -253,6 +261,7 @@ export class Reader {
         const table = this.sections.at(-1);
         if (table && table.kind === 'table' && !table.trailer && table.offset < at) table.trailer = value;
         else this.standaloneTrailers.push({ offset: at, dict: value });
+        this.addTargets(value);
         return end;
       }
     } catch (error) {
@@ -271,9 +280,8 @@ export class Reader {
    */
   *checkXrefOffsets(): Generator<void, number, void> {
     let found = 0;
-    for (const section of this.sections) {
-      if (this.checkedSections.has(section)) continue;
-      this.checkedSections.add(section);
+    for (; this.sectionCursor < this.sections.length; this.sectionCursor += 1) {
+      const section = this.sections[this.sectionCursor];
       for (const [num, e] of section.entries) {
         if (e.type !== 1) continue;
         yield;
@@ -336,29 +344,136 @@ export class Reader {
     return this.byNum.get(num) ?? [];
   }
 
-  /** Reads every cross-reference stream among the definitions not read yet. */
-  *readXrefStreams(): Generator<void, void, void> {
-    for (const d of [...this.defs]) {
-      if (this.readXrefStreamDefs.has(d)) continue;
-      this.readXrefStreamDefs.add(d);
+  /**
+   * Reads, among the definitions not looked at yet, every stream that may be a cross-reference stream: typed
+   * /XRef, or with /W (some readers do not look at /Type). Then every offset that leads to a section (the last
+   * startxref, every /Prev and /XRefStm): a table or a stream there is read whatever its type, and an offset
+   * that leads to nothing readable is `DAMAGED`. Returns how many sections were added.
+   */
+  *readXrefStreams(): Generator<void, number, void> {
+    const before = this.sections.length;
+    for (; this.xrefCursor < this.defs.length; this.xrefCursor += 1) {
+      const d = this.defs[this.xrefCursor];
       const dict = d.value;
-      if (!(dict instanceof PdfDict) || !dict.stream || !isName(dict.get('Type'), 'XRef')) continue;
+      if (!(dict instanceof PdfDict) || !dict.stream || d.container) continue;
+      if (isName(this.resolve(dict.get('Type')), 'XRef') || dict.has('W')) {
+        yield;
+        this.readXrefStreamOnce(d, dict);
+      }
+    }
+    if (this.targetCursor === 0 && this.startxrefs.length > 0) this.addTarget(this.startxrefs.at(-1)!);
+    for (; this.targetCursor < this.targets.length; this.targetCursor += 1) {
       yield;
-      this.xrefStreams = true;
-      this.readXrefStream(d, dict);
+      this.readTarget(this.targets[this.targetCursor]);
+    }
+    return this.sections.length - before;
+  }
+
+  private readXrefStreamOnce(d: Definition, dict: PdfDict): void {
+    if (this.readXrefStreamDefs.has(d)) return;
+    this.readXrefStreamDefs.add(d);
+    this.xrefStreams = true;
+    for (const v of this.variants(d, dict)) {
+      try {
+        this.readXrefStream(d, dict, v.data);
+      } catch (error) {
+        if (v.required || !(error instanceof PdfToolsError) || error.code !== 'DAMAGED') throw error;
+      }
+    }
+    this.addTargets(dict);
+  }
+
+  private addTarget(offset: number): void {
+    if (this.targetSeen.has(offset)) return;
+    this.targetSeen.add(offset);
+    this.targets.push(offset);
+  }
+
+  /** The /Prev and /XRefStm of a trailer or cross-reference stream dictionary. */
+  private addTargets(dict: PdfDict): void {
+    for (const key of ['Prev', 'XRefStm']) {
+      for (const v of dict.all(key)) {
+        const at = this.resolve(v);
+        if (typeof at === 'number') {
+          if (!Number.isSafeInteger(at) || at < 0) throw damaged('a cross-reference offset is not a valid offset');
+          this.addTarget(at);
+        }
+      }
     }
   }
 
-  private readXrefStream(d: Definition, dict: PdfDict): void {
-    const int = (v: PdfValue | undefined): number | undefined => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined);
-    const w = dict.get('W');
+  /** What is at an offset that leads to a cross-reference section: a table, or a stream read as one. */
+  private readTarget(target: number): void {
+    for (const offset of this.headerOffset > 0 ? [target, target + this.headerOffset] : [target]) {
+      if (offset < 0 || offset >= this.bytes.length) continue;
+      if (this.sectionAt.has(offset)) return;
+      const at = skipSpace(this.bytes, offset);
+      if (this.sectionAt.has(at)) return;
+      if (keywordAt(this.bytes, at, 'xref')) {
+        // A table the sequence of objects did not reach (inside other data): read it and its trailer.
+        const end = skipSpace(this.bytes, this.readTable(at));
+        if (keywordAt(this.bytes, end, 'trailer')) this.readTrailer(end);
+        return;
+      }
+      const h = this.lexer.headerAt(offset);
+      if (!h) continue;
+      if (!h.valid) throw damaged('an object header has no valid object number', h.start);
+      if (!this.defsAt.has(h.start)) this.readHidden(h.start);
+      const d = this.defsAt.get(h.start);
+      if (d && d.value instanceof PdfDict && d.value.stream) {
+        this.readXrefStreamOnce(d, d.value);
+        return;
+      }
+    }
+    throw damaged('a cross-reference offset leads to nothing readable');
+  }
+
+  /**
+   * The data of a structural stream (a cross-reference or object stream), each way it can be read: as found
+   * (up to `endstream`, or as long as a direct /Length says), and, when /Length is a reference to another
+   * length, as long as that says, which is what a reader that resolves the reference reads. Each reading that
+   * is `required` must succeed; when the referenced length gives a reading, that one is required and the
+   * reading as found (which no such reader makes) is read too but may fail.
+   */
+  private variants(d: Definition, dict: PdfDict): { data: Uint8Array; required: boolean }[] {
+    const s = dict.stream!;
+    const length = dict.get('Length');
+    if (length instanceof PdfRef && s.source === this.bytes && !d.container) {
+      const n = this.resolve(length);
+      if (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n !== s.data.length && s.start + n <= this.bytes.length) {
+        return [
+          { data: this.bytes.subarray(s.start, s.start + n), required: true },
+          { data: s.data, required: false },
+        ];
+      }
+    }
+    return [{ data: s.data, required: true }];
+  }
+
+  /** Runs `read`; when the reading is not required, a `DAMAGED` from it is dropped (limits still stop the call). */
+  private *optional(required: boolean, read: () => Generator<void, void, void>): Generator<void, void, void> {
+    if (required) return yield* read();
+    try {
+      yield* read();
+    } catch (error) {
+      if (!(error instanceof PdfToolsError) || error.code !== 'DAMAGED') throw error;
+    }
+  }
+
+  private readXrefStream(d: Definition, dict: PdfDict, raw: Uint8Array): void {
+    const int = (v: PdfValue | undefined): number | undefined => {
+      const x = this.resolve(v);
+      return typeof x === 'number' && Number.isSafeInteger(x) && x >= 0 ? x : undefined;
+    };
+    this.work.section();
+    const w = this.resolve(dict.get('W'));
     if (!Array.isArray(w) || w.length < 3) throw damaged('a cross-reference stream has no field widths', d.offset);
     const widths = w.slice(0, 3).map(int);
     if (widths.some((x) => x === undefined || x > 8)) throw damaged('a cross-reference stream has wrong field widths', d.offset);
     const [w0, w1, w2] = widths as [number, number, number];
     const rowWidth = w0 + w1 + w2;
     if (rowWidth === 0) throw damaged('a cross-reference stream has wrong field widths', d.offset);
-    const index = dict.get('Index');
+    const index = this.resolve(dict.get('Index'));
     const size = int(dict.get('Size')) ?? 0;
     const ranges: [number, number][] = [];
     if (Array.isArray(index)) {
@@ -371,7 +486,7 @@ export class Reader {
     } else ranges.push([0, size]);
     const total = ranges.reduce((n, [, c]) => n + c, 0);
     const { names, parms } = filtersOf(dict, (v) => this.resolve(v));
-    const data = decode(dict.stream!.data, names, parms, this.work);
+    const data = decode(raw, names, parms, this.work);
     const rows = Math.floor(data.length / rowWidth);
     if (rows < total) this.repaired = true;
     // Entries are charged for what the data holds, not for what /Index or /Size declares.
@@ -399,13 +514,20 @@ export class Reader {
     }
     const section: Section = { kind: 'stream', offset: d.offset, entries, trailer: dict };
     this.sections.push(section);
-    this.sectionAt.set(d.offset, section);
+    if (!this.sectionAt.has(d.offset)) this.sectionAt.set(d.offset, section);
   }
 
   // ---- the cross-reference chain ----
 
   private findSection(offset: number): Section | undefined {
-    return this.sectionAt.get(offset) ?? (this.headerOffset > 0 ? this.sectionAt.get(offset + this.headerOffset) : undefined);
+    for (const o of this.headerOffset > 0 ? [offset, offset + this.headerOffset] : [offset]) {
+      if (o < 0 || o >= this.bytes.length) continue;
+      const s = this.sectionAt.get(o) ?? this.sectionAt.get(skipSpace(this.bytes, o));
+      if (s) return s;
+      const h = this.lexer.headerAt(o);
+      if (h && this.sectionAt.has(h.start)) return this.sectionAt.get(h.start);
+    }
+    return undefined;
   }
 
   /** Follows the last `startxref` and every /Prev, and settles the trailer and the entries in force. */
@@ -422,14 +544,14 @@ export class Reader {
       visited.add(s);
       chain.push(s);
       if (s.kind === 'table') {
-        const x = s.trailer?.get('XRefStm');
+        const x = this.resolve(s.trailer?.get('XRefStm'));
         const hybrid = typeof x === 'number' ? this.findSection(x) : undefined;
         if (hybrid && hybrid.kind === 'stream' && !visited.has(hybrid)) {
           s.hybrid = hybrid;
           visited.add(hybrid);
         }
       }
-      const prev = s.trailer?.get('Prev');
+      const prev = this.resolve(s.trailer?.get('Prev'));
       at = typeof prev === 'number' && Number.isSafeInteger(prev) ? prev : undefined;
     }
     if (chain.length === 0) this.chainBroken = true;
@@ -514,10 +636,10 @@ export class Reader {
   }
 
   /** The decoded data of stream `dict` of definition `d`, decrypted when the file is encrypted. */
-  streamData(d: Definition | undefined, dict: PdfDict): Uint8Array {
+  streamData(d: Definition | undefined, dict: PdfDict, raw?: Uint8Array): Uint8Array {
     const resolve = (v: PdfValue | undefined): PdfValue => this.resolve(v);
     let { names, parms } = filtersOf(dict, resolve);
-    let data = dict.stream!.data;
+    let data = raw ?? dict.stream!.data;
     if (d && this.security && this.encrypted(d)) {
       ({ data, names, parms } = decryptStream(this.security, d.num, d.gen, dict, data, names, parms, resolve));
     }
@@ -526,46 +648,52 @@ export class Reader {
 
   // ---- 3. object streams ----
 
-  /** Reads every object stream among the definitions, also those found inside object streams. */
+  /**
+   * Reads every stream that may be an object stream, whatever its /Type, also those found inside object
+   * streams: typed /ObjStm, pointed into by a compressed-object entry of any section, or with /N and /First
+   * (resolved through references). Some readers do not look at /Type, so a stream typed otherwise (even
+   * /XRef) is read as an object stream too when it could be one. Then every compressed-object entry must
+   * lead to an object read from its object stream at its index; one that does not is `DAMAGED`.
+   */
   *readObjectStreams(): Generator<void, void, void> {
+    const containers = new Set<number>();
+    for (const section of this.sections) for (const e of section.entries.values()) if (e.type === 2) containers.add(e.stream);
     for (let i = 0; i < this.defs.length; i += 1) {
       const d = this.defs[i];
       if (this.readObjectStreamDefs.has(d)) continue;
       this.readObjectStreamDefs.add(d);
       const dict = d.value;
-      if (!(dict instanceof PdfDict) || !dict.stream || !this.isObjectStream(d, dict)) continue;
+      if (!(dict instanceof PdfDict) || !dict.stream) continue;
+      const n = this.resolve(dict.get('N'));
+      const first = this.resolve(dict.get('First'));
+      if (!(isName(this.resolve(dict.get('Type')), 'ObjStm') || containers.has(d.num) || (typeof n === 'number' && typeof first === 'number'))) continue;
       yield;
       this.objectStreams = true;
-      yield* this.readObjectStream(d, dict);
+      const variants = this.variants(d, dict);
+      for (let v = 0; v < variants.length; v += 1) {
+        yield* this.optional(variants[v].required, () => this.readObjectStream(d, dict, variants[v].data, v > 0));
+      }
+    }
+    // Every compressed-object entry must lead to its object.
+    const held = new Set<string>();
+    for (const d of this.defs) if (d.container) held.add(`${d.container.num} ${d.index}`);
+    for (const section of this.sections) {
+      for (const [, e] of section.entries) {
+        if (e.type === 2 && !held.has(`${e.stream} ${e.index}`)) throw damaged('a compressed-object entry leads to no object', section.offset);
+      }
     }
     // Lookups made before the objects in object streams were known are dropped.
     this.inForceCache.clear();
   }
 
-  /**
-   * Whether a stream is read as an object stream: its /Type says so, a cross-reference entry (of any
-   * section) points into it, or it has /N and /First. Some readers take the objects of a stream that a
-   * cross-reference entry points into without looking at its /Type, so the type alone is not enough.
-   */
-  private isObjectStream(d: Definition, dict: PdfDict): boolean {
-    if (isName(dict.get('Type'), 'ObjStm')) return true;
-    if (isName(dict.get('Type'), 'XRef')) return false;
-    if (!this.containers) {
-      this.containers = new Set();
-      for (const s of this.sections) for (const e of s.entries.values()) if (e.type === 2) this.containers.add(e.stream);
-    }
-    if (this.containers.has(d.num)) return true;
-    return typeof dict.get('N') === 'number' && typeof dict.get('First') === 'number';
-  }
-
-  private *readObjectStream(d: Definition, dict: PdfDict): Generator<void, void, void> {
+  private *readObjectStream(d: Definition, dict: PdfDict, raw: Uint8Array, alternate: boolean): Generator<void, void, void> {
     const n = this.resolve(dict.get('N'));
     const first = this.resolve(dict.get('First'));
     if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0 || typeof first !== 'number' || !Number.isSafeInteger(first) || first < 0) {
       throw damaged('an object stream has a wrong header', d.offset);
     }
     this.work.announce(n);
-    const data = this.streamData(d, dict);
+    const data = this.streamData(d, dict, raw);
     const pairs: [number, number][] = [];
     let at = 0;
     for (let i = 0; i < n; i += 1) {
@@ -576,7 +704,8 @@ export class Reader {
       at = off.end;
       if ((i & 4095) === 4095) this.work.checkpoint();
     }
-    const lexer = new Lexer(data, this.work);
+    const lexer = (this.streamLexer ??= new Lexer(data, this.work));
+    lexer.reset(data);
     for (let i = 0; i < pairs.length; i += 1) {
       yield;
       this.work.object();
@@ -590,7 +719,9 @@ export class Reader {
         if (error instanceof PdfToolsError) throw error;
         throw damaged('an object in an object stream cannot be read', d.offset);
       }
-      this.addDefinition({ num, gen: 0, value, offset: d.offset, order: d.order + (i + 1) / (pairs.length + 2), hidden: d.hidden, container: d, index: i });
+      // Objects read from the second reading of a stream are hidden: they are not what a reader that takes
+      // the data as found sees.
+      this.addDefinition({ num, gen: 0, value, offset: d.offset, order: d.order + (i + 1) / (pairs.length + 2), hidden: d.hidden || alternate, container: d, index: i });
     }
   }
 
@@ -638,6 +769,33 @@ export class Reader {
       value = definition ? definition.value : null;
     }
     return { value, definition };
+  }
+
+  /**
+   * Follows every reference reachable from `roots` through the definitions in force. A reference to an
+   * object that has no definition anywhere in the file is `DAMAGED`: a reader may find that object where
+   * this library did not, so the file is not reported as clean. (A reference to an object whose entry is
+   * free is a null, as the standard says, when the object is defined somewhere.)
+   */
+  *checkReachable(roots: (PdfValue | undefined)[]): Generator<void, void, void> {
+    const seen = new Set<number>();
+    const stack: PdfValue[] = roots.filter((r): r is PdfValue => r !== undefined);
+    let steps = 0;
+    while (stack.length > 0) {
+      if ((steps += 1) % 512 === 0) yield;
+      const v = stack.pop()!;
+      if (v instanceof PdfRef) {
+        if (seen.has(v.num)) continue;
+        seen.add(v.num);
+        if (this.definitionsOf(v.num).length === 0) throw damaged('a reference leads to no object');
+        const d = this.inForce(v.num);
+        if (d) stack.push(d.value);
+      } else if (Array.isArray(v)) {
+        for (const x of v) if (x !== null && typeof x === 'object') stack.push(x);
+      } else if (v instanceof PdfDict) {
+        for (const [, x] of v.entries) if (x !== null && typeof x === 'object') stack.push(x);
+      }
+    }
   }
 
   /** Definitions that a later definition of the same object replaces (hidden ones are not counted). */

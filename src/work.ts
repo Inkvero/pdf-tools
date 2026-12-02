@@ -18,6 +18,7 @@ export class Work {
   private values = 0;
   private inflated = 0;
   private entries = 0;
+  private sections = 0;
 
   constructor(limits: Limits, signal: AbortSignal | undefined) {
     this.limits = limits;
@@ -51,6 +52,13 @@ export class Work {
     this.entries += n;
     if (this.entries > this.limits.maxObjects) throw limitError('maxObjects', this.limits.maxObjects, 'too many cross-reference entries');
     this.checkpoint();
+  }
+
+  /** One more cross-reference section (a table or a stream). */
+  section(): void {
+    this.sections += 1;
+    if (this.sections > this.limits.maxSections) throw limitError('maxSections', this.limits.maxSections, 'too many cross-reference sections');
+    if ((this.sections & 255) === 0) this.checkpoint();
   }
 
   /** One more value parsed. */

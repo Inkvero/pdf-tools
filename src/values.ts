@@ -35,8 +35,11 @@ export class PdfRef {
 export class PdfDict {
   /** Every entry in file order, repeated keys included. */
   readonly entries: [string, PdfValue][];
-  /** For a stream: its data (still encoded) and the `/Length` the dictionary declares, if it is a number. */
-  stream: { data: Uint8Array; declaredLength: number | undefined } | undefined;
+  /**
+   * For a stream: its data (still encoded), the `/Length` the dictionary declares if it is a number, and
+   * where the data starts in the buffer it was read from.
+   */
+  stream: { data: Uint8Array; declaredLength: number | undefined; source: Uint8Array; start: number } | undefined;
   constructor(entries: [string, PdfValue][]) {
     this.entries = entries;
     this.stream = undefined;

@@ -128,7 +128,7 @@ export interface ParsedObject {
 
 /** A parser over one buffer: the file, or the decompressed data of an object stream. */
 export class Lexer {
-  private readonly bytes: Uint8Array;
+  private bytes: Uint8Array;
   private readonly work: Work;
   private readonly p: ParserInternals;
   private readonly context = PDFContext.create();
@@ -145,7 +145,7 @@ export class Lexer {
     this.bytes = bytes;
     this.work = work;
     const p = PDFObjectParser.forBytes(bytes, this.context) as unknown as ParserInternals;
-    p.bytes.slice = (start, end) => bytes.subarray(start, Math.max(start, end));
+    p.bytes.slice = (start, end) => this.bytes.subarray(start, Math.max(start, end));
     p.parseObject = () => {
       work.value();
       this.objectValues += 1;
@@ -163,6 +163,20 @@ export class Lexer {
     p.parseRawNumber = () => this.parseRawNumber();
     p.findEndOfStreamFallback = () => this.endOfStream();
     this.p = p;
+  }
+
+  /** Points this lexer at another buffer (the data of the next object stream), so one parser serves them all. */
+  reset(bytes: Uint8Array): void {
+    this.bytes = bytes;
+    const b = this.p.bytes as unknown as { bytes: Uint8Array; length: number; idx: number; line: number; column: number };
+    b.bytes = bytes;
+    b.length = bytes.length;
+    b.idx = 0;
+    b.line = 0;
+    b.column = 0;
+    this.endstreams = undefined;
+    this.closes = undefined;
+    this.lastHex = { start: -1, end: -1 };
   }
 
   /** The value at `offset`. Throws `ParseError` (or another error from pdf-lib) on a syntax error. */
@@ -394,7 +408,8 @@ export class Lexer {
     if (o instanceof PDFRawStream) {
       const dict = this.dicts.get(o.dict)!;
       const length = dict.get('Length');
-      dict.stream = { data: o.contents, declaredLength: typeof length === 'number' ? length : undefined };
+      const data = o.contents;
+      dict.stream = { data, declaredLength: typeof length === 'number' ? length : undefined, source: this.bytes, start: data.byteOffset - this.bytes.byteOffset };
       return dict;
     }
     if (o instanceof PDFDict) {

@@ -188,18 +188,18 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
   const header = findHeader(bytes);
   const reader = new Reader(bytes, work, header.offset);
 
-  // 1. The sequence of objects, then the cross-reference streams in it.
+  // 1. The sequence of objects, then the cross-reference sections it leads to.
   yield* reader.scan();
   yield* reader.walk();
   yield* reader.readXrefStreams();
-  // 2. Every cross-reference entry must lead to its object; every object header anywhere in the file is
-  // read. New definitions can be cross-reference streams with entries of their own: repeat until nothing
-  // new turns up (each round needs a new definition, so the rounds are bounded by maxObjects).
+  // 2. Every object header anywhere in the file is read; every cross-reference entry must lead to its
+  // object, and every section offset to a section. Each round looks only at what the round before added, so
+  // the work stays linear; sections are bounded by maxSections and definitions by maxObjects.
+  yield* reader.readScannedHeaders();
   for (;;) {
-    let found = yield* reader.checkXrefOffsets();
-    found += yield* reader.readScannedHeaders();
-    if (found === 0) break;
-    yield* reader.readXrefStreams();
+    const found = yield* reader.checkXrefOffsets();
+    const sections = yield* reader.readXrefStreams();
+    if (found === 0 && sections === 0) break;
   }
   reader.buildChain();
   // Encryption, before any object stream is read.
@@ -208,6 +208,8 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
   yield* reader.readObjectStreams();
 
   const catalog = findCatalog(reader);
+  // Nothing reachable is skipped silently: every reference reachable from the trailer must lead to an object.
+  yield* reader.checkReachable([reader.trailer.Root, reader.trailer.Info]);
   const pageSizes = yield* readPages(reader, catalog);
   const info = readInfo(reader);
   const xmp = readXmp(reader, catalog);

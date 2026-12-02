@@ -24,6 +24,11 @@ export interface Limits {
    * bounds the time one object takes to parse, during which nothing else runs.
    */
   maxObjectValues: number;
+  /**
+   * Cross-reference sections (tables and streams, also those found only by their offsets) the file may have:
+   * one per revision in an ordinary file. Default 10 000.
+   */
+  maxSections: number;
   /** Bytes produced by decompression, all streams together. Default 100 000 000. */
   maxInflateBytes: number;
   /** Bytes one decompressed stream may have. Default 20 000 000. */
@@ -111,7 +116,7 @@ export interface Inspection {
      * file's normal sequence of objects. A sign of an unusual or crafted file.
      */
     hiddenObjects: number;
-    /** Whether the file had to be repaired to be read: junk between objects, wrong stream lengths, a broken cross-reference chain. */
+    /** Whether the file had to be repaired to be read: junk between objects, wrong stream lengths, a cross-reference chain that loops or is missing. */
     repaired: boolean;
   };
   metadata: {

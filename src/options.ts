@@ -10,6 +10,7 @@ export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
   maxObjects: 250_000,
   maxValues: 2_000_000,
   maxObjectValues: 100_000,
+  maxSections: 10_000,
   maxInflateBytes: 100_000_000,
   maxStreamBytes: 20_000_000,
   maxDepth: 64,

@@ -54,7 +54,7 @@ class Out {
   }
   done(): Uint8Array {
     this.work.inflate(this.length);
-    return this.buf.subarray(0, this.length);
+    return this.buf.length === this.length ? this.buf : this.buf.slice(0, this.length);
   }
 }
 
@@ -73,7 +73,8 @@ function inflate(data: Uint8Array, work: Work): Uint8Array {
   }
   if (out.length > room) throw limitError(limit, work.limits[limit], 'a stream decompresses to too many bytes');
   work.inflate(out.length);
-  return new Uint8Array(out.buffer, out.byteOffset, out.length);
+  // A copy of exactly the output, so that nothing kept from it (a string of an object) holds zlib's larger buffer.
+  return out.byteOffset === 0 && out.buffer.byteLength === out.length ? new Uint8Array(out.buffer) : new Uint8Array(out);
 }
 
 function lzw(data: Uint8Array, earlyChange: number, work: Work): Uint8Array {

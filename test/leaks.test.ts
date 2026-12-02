@@ -30,7 +30,7 @@ const everything = (): Uint8Array => {
   });
   return doc({
     trailer: '/Info 9 0 R',
-    catalog: '/Names << /JavaScript << /Names [{{SECRET-name}} 100 0 R] >> >> /OpenAction << /S /URI /URI {{https://secret.example.invalid}} >>',
+    catalog: '/Names << /JavaScript << /Names [{{SECRET-name}} 109 0 R] >> >> /OpenAction << /S /URI /URI {{https://secret.example.invalid}} >>',
     objects: [{ num: 9, body: '<< /Title {{SECRET-TITLE}} /SECRET-key {{SECRET-VALUE}} >>' }, ...objects],
   });
 };

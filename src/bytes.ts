@@ -19,7 +19,12 @@ export function skipSpace(bytes: Uint8Array, at: number): number {
   for (;;) {
     while (i < bytes.length && isWhite(bytes[i])) i += 1;
     if (bytes[i] !== 0x25) return i;
-    while (i < bytes.length && bytes[i] !== 0x0a && bytes[i] !== 0x0d) i += 1;
+    // A comment runs to the end of the line: find LF with Buffer's native search, then a CR before it.
+    const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let lf = view.indexOf(0x0a, i);
+    if (lf < 0) lf = bytes.length;
+    const cr = view.subarray(i, lf).indexOf(0x0d);
+    i = cr >= 0 ? i + cr : lf;
   }
 }
 
@@ -48,6 +53,23 @@ export function allOffsets(bytes: Uint8Array, word: string): number[] {
   const out: number[] = [];
   for (let i = buffer.indexOf(word, 0, 'latin1'); i >= 0; i = buffer.indexOf(word, i + 1, 'latin1')) out.push(i);
   return out;
+}
+
+/** How much of the file one search step covers before it gives way. */
+const WINDOW = 1 << 20;
+
+/** Every offset of `word` in `bytes`, in order, searched one window at a time with a yield between windows. */
+export function* offsetsOf(bytes: Uint8Array, word: string, out: number[]): Generator<void, void, void> {
+  const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let w = 0; w < buffer.length; w += WINDOW) {
+    const end = Math.min(buffer.length, w + WINDOW + word.length - 1);
+    const view = buffer.subarray(w, end);
+    // Windows overlap by the word's length less one, so a match across a border is found once, in the next.
+    for (let i = view.indexOf(word, 0, 'latin1'); i >= 0; i = view.indexOf(word, i + 1, 'latin1')) {
+      if (out.length === 0 || out[out.length - 1] < w + i) out.push(w + i);
+    }
+    yield;
+  }
 }
 
 /** The first value in a sorted list that is at least `at`, or undefined. */
