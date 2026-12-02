@@ -85,7 +85,7 @@ Each count is the number of dictionaries of that kind found in the file:
 | `additionalActions` | dictionaries with an `/AA` entry (actions run on events: opening a page, focusing a field, closing the document...) |
 | `goToRemote` | `/S /GoToR` actions (open another PDF file) |
 | `goToEmbedded` | `/S /GoToE` actions (open a PDF embedded in this one) |
-| `media` | `/S /Sound`, `/S /Movie` and `/S /Rendition` actions |
+| `media` | `/S /Sound`, `/S /Movie` and `/S /Rendition` actions, and `/Sound`, `/Movie` and `/Screen` annotations |
 | `threeD` | 3D annotations and artwork (`/Subtype /3D`, `/U3D`, `/PRC`), and `/OnInstantiate` scripts |
 
 What counts as found:
@@ -93,8 +93,10 @@ What counts as found:
 - **every object in every revision**: an incremental update that replaces an object does not hide the earlier
   version; `structure.shadowedObjects` says how many replaced versions there are;
 - **every object in every object stream**, including streams that lack `/Type /ObjStm` but are used as one;
-- **every object definition anywhere in the file**, also one placed inside another object's stream data or reachable
-  only through a cross-reference offset (`structure.hiddenObjects`);
+- **every object definition anywhere in the file**, also one placed inside another object's stream data or a string,
+  or reachable only through a cross-reference offset (`structure.hiddenObjects`); object headers are read as
+  readers read them (`+4 0 obj`, `4.0 0 obj`, `00004 0 obj`, `4 -0 obj`, comments and any whitespace between the
+  tokens), and one that is not a valid object number makes the file `DAMAGED`;
 - **references are followed** through every version of the object referred to, so `/S 12 0 R` with object 12 being
   `/JavaScript` counts; an action type that cannot be resolved (a reference loop, or a chain longer than `maxDepth`)
   counts as `javascript`;
@@ -116,10 +118,11 @@ Every call is bounded. Past a limit it rejects with `PdfToolsError('LIMIT_EXCEED
 | --- | --- | --- |
 | `maxBytes` | 20 000 000 | the size of the input, checked before anything is parsed |
 | `maxPages` | 2 000 | pages in the page tree |
-| `maxObjects` | 500 000 | object definitions read, in every revision and object stream, and cross-reference entries |
-| `maxValues` | 5 000 000 | values parsed (numbers, names, strings, arrays, dictionaries), all objects together |
-| `maxInflateBytes` | 200 000 000 | bytes produced by decompression, all streams together |
-| `maxStreamBytes` | 50 000 000 | bytes one decompressed stream may have |
+| `maxObjects` | 250 000 | object definitions read (every revision, every object stream, hidden ones); separately, cross-reference entries in all sections together |
+| `maxValues` | 2 000 000 | values parsed (numbers, names, strings, arrays, dictionaries), all objects together |
+| `maxObjectValues` | 100 000 | values in one object |
+| `maxInflateBytes` | 100 000 000 | bytes produced by decompression, all streams together |
+| `maxStreamBytes` | 20 000 000 | bytes one decompressed stream may have |
 | `maxDepth` | 64 | nesting of arrays and dictionaries, and the length of a chain of references |
 | `timeoutMs` | 10 000 | time for the whole call |
 
@@ -128,9 +131,14 @@ await inspect(bytes, { limits: { maxPages: 50, timeoutMs: 2_000 }, signal: Abort
 ```
 
 Only the streams the library must read are decompressed: object streams, cross-reference streams and the XMP
-metadata stream. Page contents, images and fonts are never decoded. The work runs in short slices and gives the
-event loop a turn between them, so an `AbortSignal` stops it at the next checkpoint (one large step, such as
-decompressing a big stream, finishes first).
+metadata stream. Page contents, images and fonts are never decoded. Nothing is allocated from a count the file
+declares (`/Size`, `/Index`, `/N`, `/Count`); what the data holds is counted instead.
+
+The work runs in short steps and gives the event loop a turn every few milliseconds; the time limit is checked
+inside steps too. An `AbortSignal` takes effect at the next turn. With the default limits the longest step measured
+on the hostile test files was about 150 ms, and the largest memory use a few hundred megabytes (the numbers are in
+[SECURITY.md](SECURITY.md#measured-worst-cases)). On a server, run `inspect` in a worker thread with
+`resourceLimits`, as shown in [docs/server.md](docs/server.md).
 
 ## Encrypted files
 
@@ -151,15 +159,17 @@ Every failure is a `PdfToolsError` with a `code` and bounded `details` (numbers 
 | Code | Meaning |
 | --- | --- |
 | `NOT_PDF` | no `%PDF-x.y` header in the first 1024 bytes |
-| `DAMAGED` | an object, an object stream, a cross-reference stream or the page tree cannot be read |
+| `DAMAGED` | an object, an object stream, a cross-reference stream or the page tree cannot be read; an object header is not a valid object number; a cross-reference entry leads to no definition of its object |
 | `ENCRYPTED`, `WRONG_PASSWORD`, `UNSUPPORTED_SECURITY` | see above |
 | `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED` | a limit, the time limit or the abort signal |
 | `INVALID_ARGUMENT` | the input is not a `Uint8Array`, or an option is wrong (`details.path` names it) |
 | `INTERNAL` | a defect in this library or in pdf-lib: please report it |
 
 The library **fails closed**: anything it cannot interpret within the limits is an error, never an empty report.
-Junk between objects, a wrong stream `/Length` or a broken cross-reference chain are tolerated, as PDF readers
-tolerate them, and reported as `structure.repaired`.
+Every object definition it finds, wherever it is, must parse, and every in-use cross-reference entry must lead to
+a definition of its object; otherwise the file is `DAMAGED`. Junk between objects, a wrong stream `/Length`, a
+missing `endobj` or a broken cross-reference chain are tolerated, as PDF readers tolerate them, and reported as
+`structure.repaired`.
 
 ## What it does not do
 

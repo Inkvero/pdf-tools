@@ -82,10 +82,11 @@ Text from the file; treat it as untrusted input.
 | --- | --- | --- |
 | `maxBytes` | 20 000 000 | size of the input, checked before anything is parsed |
 | `maxPages` | 2 000 | pages |
-| `maxObjects` | 500 000 | object definitions read (every revision, every object stream, hidden ones) and cross-reference entries; also nodes of the page tree |
-| `maxValues` | 5 000 000 | values parsed, all objects together |
-| `maxInflateBytes` | 200 000 000 | bytes produced by decompression, all streams together |
-| `maxStreamBytes` | 50 000 000 | bytes one decompressed stream may have |
+| `maxObjects` | 250 000 | object definitions read (every revision, every object stream, hidden ones); separately, cross-reference entries in all sections together, and nodes of the page tree |
+| `maxValues` | 2 000 000 | values parsed, all objects together |
+| `maxObjectValues` | 100 000 | values in one object (each object of an object stream counts on its own) |
+| `maxInflateBytes` | 100 000 000 | bytes produced by decompression, all streams together |
+| `maxStreamBytes` | 20 000 000 | bytes one decompressed stream may have |
 | `maxDepth` | 64 | nesting of arrays and dictionaries; length of a chain of references |
 | `timeoutMs` | 10 000 | time for the whole call, in milliseconds (at least 1) |
 
