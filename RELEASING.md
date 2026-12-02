@@ -6,7 +6,7 @@ One package is published, `@inkvero/pdf-tools`, from the repository root. Its ch
 
 ## The first release
 
-Until the first release the package is marked `"private": true`, so that nothing can be published by accident. The pull request for the first release removes it and sets the version to `0.1.0` (the pending changeset, then `npm run version-packages`). Version `0.1.0` is published once by hand, in the order given in [One-time setup](#5-one-time-setup-maintainers).
+Until the first release the package is marked `"private": true`, so that nothing can be published by accident. The pull request for the first release removes it first (changesets does not version a private package), then runs `npm run version-packages`, which turns the pending changeset into version `0.1.0` and `CHANGELOG.md`. Version `0.1.0` is published once by hand, in the order given in [One-time setup](#5-one-time-setup-maintainers).
 
 ## 1. Add a changeset to your pull request
 
