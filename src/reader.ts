@@ -116,6 +116,7 @@ export class Reader {
   private readonly headers: number[];
   private readonly keywords: number[];
   private entries = new Map<number, Entry>();
+  private containers: Set<number> | undefined;
   private chainLength = 0;
   private chainBroken = false;
   private readonly inForceCache = new Map<number, Definition | null>();
@@ -491,13 +492,29 @@ export class Reader {
       if (this.readObjectStreamDefs.has(d)) continue;
       this.readObjectStreamDefs.add(d);
       const dict = d.value;
-      if (!(dict instanceof PdfDict) || !dict.stream || !isName(dict.get('Type'), 'ObjStm')) continue;
+      if (!(dict instanceof PdfDict) || !dict.stream || !this.isObjectStream(d, dict)) continue;
       yield;
       this.objectStreams = true;
       yield* this.readObjectStream(d, dict);
     }
     // Lookups made before the objects in object streams were known are dropped.
     this.inForceCache.clear();
+  }
+
+  /**
+   * Whether a stream is read as an object stream: its /Type says so, a cross-reference entry (of any
+   * section) points into it, or it has /N and /First. Some readers take the objects of a stream that a
+   * cross-reference entry points into without looking at its /Type, so the type alone is not enough.
+   */
+  private isObjectStream(d: Definition, dict: PdfDict): boolean {
+    if (isName(dict.get('Type'), 'ObjStm')) return true;
+    if (isName(dict.get('Type'), 'XRef')) return false;
+    if (!this.containers) {
+      this.containers = new Set();
+      for (const s of this.sections) for (const e of s.entries.values()) if (e.type === 2) this.containers.add(e.stream);
+    }
+    if (this.containers.has(d.num)) return true;
+    return typeof dict.get('N') === 'number' && typeof dict.get('First') === 'number';
   }
 
   private *readObjectStream(d: Definition, dict: PdfDict): Generator<void, void, void> {

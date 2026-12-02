@@ -177,6 +177,16 @@ describe('JavaScript in each place it can run from', () => {
     expectActive(result, { javascript: 1, openAction: 1 });
   });
 
+  it('inside an object stream without /Type /ObjStm, which the cross-reference stream points into', async () => {
+    const bytes = doc({ catalog: '/OpenAction 9 0 R', objectStreams: [{ num: 20, untyped: true, members: [{ num: 9, body: js }] }] });
+    expectActive(await inspect(bytes), { javascript: 1, openAction: 1 });
+  });
+
+  it('inside a stream that has /N and /First but no type, which nothing points into', async () => {
+    const bytes = doc({ objectStreams: [{ num: 20, untyped: true, members: [{ num: 9, body: js }] }], xref: 'table' });
+    expectActive(await inspect(bytes), { javascript: 1 });
+  });
+
   it('in an object hidden inside the data of a stream', async () => {
     // Object 9 sits inside the data of stream 8, whose /Length covers it. A reader that rebuilds a broken
     // cross-reference by scanning the file for object headers finds it there; the sequence of objects does not.

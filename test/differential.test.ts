@@ -25,6 +25,7 @@ async function corpus(): Promise<{ name: string; bytes: Uint8Array }[]> {
   files.push({ name: 'page AA', bytes: doc({ page: `/AA << /O ${js} >>` }) });
   files.push({ name: 'names tree', bytes: doc({ catalog: '/Names << /JavaScript << /Names [{{a}} 9 0 R] >> >>', objects: [{ num: 9, body: js }] }) });
   files.push({ name: 'catalog in an object stream', bytes: doc({ compressCore: true }) });
+  files.push({ name: 'object stream without /Type', bytes: doc({ catalog: '/OpenAction 9 0 R', objectStreams: [{ num: 20, untyped: true, members: [{ num: 9, body: js }] }] }) });
   files.push({ name: 'xref stream with predictor', bytes: doc({ xref: 'stream', predictor: true }) });
 
   const d = await PDFDocument.create();
