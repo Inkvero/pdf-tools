@@ -1,29 +1,54 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
+import { analyse, type Analysis } from './document.ts';
 import { PdfToolsError } from './errors.ts';
-import type { Inspection, Limits, OpenOptions, PdfDoc } from './types.ts';
+import { DEFAULT_LIMITS, readArguments } from './options.ts';
+import type { Inspection, Limits, Metadata, OpenOptions, PdfDoc } from './types.ts';
+import { drive, Work } from './work.ts';
 
 export { PdfToolsError } from './errors.ts';
 export type { PdfToolsErrorCode, PdfToolsErrorDetails } from './errors.ts';
 export type { ActiveCounts, ActiveKind, InfoField, Inspection, Limits, Metadata, OpenOptions, PageSize, PdfDoc } from './types.ts';
 
-/** The default limits. */
-export const defaultLimits: Readonly<Limits> = Object.freeze({
-  maxBytes: 20_000_000,
-  maxPages: 2_000,
-  maxObjects: 500_000,
-  maxValues: 5_000_000,
-  maxInflateBytes: 200_000_000,
-  maxStreamBytes: 50_000_000,
-  maxDepth: 64,
-  timeoutMs: 10_000,
-});
+/** The default limits, for untrusted uploads of up to 20 MB. */
+export const defaultLimits: Readonly<Limits> = DEFAULT_LIMITS;
 
-export async function open(_bytes: Uint8Array, _options?: OpenOptions): Promise<PdfDoc> {
-  throw new PdfToolsError('INTERNAL', 'not implemented');
+class OpenedDoc implements PdfDoc {
+  readonly #analysis: Analysis;
+  readonly pageCount: number;
+  constructor(analysis: Analysis) {
+    this.#analysis = analysis;
+    this.pageCount = analysis.inspection.pages;
+  }
+  inspect(): Inspection {
+    return structuredClone(this.#analysis.inspection);
+  }
+  readMetadata(): Metadata {
+    return structuredClone(this.#analysis.metadata);
+  }
 }
 
+/**
+ * Opens a PDF under the limits and reads everything `inspect` and `readMetadata` report. Rejects with
+ * `PdfToolsError` for every problem; anything that cannot be read within the limits is an error, never an
+ * empty report.
+ */
+export async function open(bytes: Uint8Array, options?: OpenOptions): Promise<PdfDoc> {
+  const snapshot = readArguments(bytes, options);
+  const work = new Work(snapshot.limits, snapshot.signal);
+  try {
+    work.checkpoint();
+    return new OpenedDoc(await drive(analyse(snapshot, work), work));
+  } catch (error) {
+    if (error instanceof PdfToolsError) throw error;
+    // The message of an error from a dependency may hold text from the file; only its class name is kept.
+    const reason = error instanceof Error ? error.constructor.name : typeof error;
+    throw new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason });
+  }
+}
+
+/** `open(bytes, options)`, then `inspect()`. */
 export async function inspect(bytes: Uint8Array, options?: OpenOptions): Promise<Inspection> {
   return (await open(bytes, options)).inspect();
 }
