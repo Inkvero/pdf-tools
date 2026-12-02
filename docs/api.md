@@ -59,7 +59,7 @@ The methods do no further parsing; everything was read by `open`.
 | `linearized` | the first object is a linearisation dictionary |
 | `shadowedObjects` | object definitions that a later definition of the same object replaces |
 | `hiddenObjects` | object definitions found only by scanning for object headers or at a cross-reference offset, not in the sequence of objects: for example an object inside another object's stream data |
-| `repaired` | something had to be tolerated to read the file: junk between objects, a stream whose `/Length` is wrong, an object without `endobj`, a cross-reference chain that is broken or loops, a missing catalog reference |
+| `repaired` | something had to be tolerated to read the file: junk between objects, a stream whose `/Length` is wrong, an object without `endobj`, a cross-reference chain that loops or is missing, a missing catalog reference |
 
 `ActiveCounts` has one number for each `ActiveKind`: `javascript`, `launch`, `uri`, `submitForm`, `importData`,
 `embeddedFile`, `xfa`, `richMedia`, `openAction`, `additionalActions`, `goToRemote`, `goToEmbedded`, `media`,
@@ -85,6 +85,7 @@ Text from the file; treat it as untrusted input.
 | `maxObjects` | 250 000 | object definitions read (every revision, every object stream, hidden ones); separately, cross-reference entries in all sections together, and nodes of the page tree |
 | `maxValues` | 2 000 000 | values parsed, all objects together |
 | `maxObjectValues` | 100 000 | values in one object (each object of an object stream counts on its own) |
+| `maxSections` | 10 000 | cross-reference sections (tables and streams, also those found only through an offset) |
 | `maxInflateBytes` | 100 000 000 | bytes produced by decompression, all streams together |
 | `maxStreamBytes` | 20 000 000 | bytes one decompressed stream may have |
 | `maxDepth` | 64 | nesting of arrays and dictionaries; length of a chain of references |

@@ -2,7 +2,7 @@
 
 `inspect` bounds its own work (see the limits in the [README](../README.md#limits)), but it runs on the thread
 that calls it. Between its steps it gives the event loop a turn, and with the default limits no single step takes
-long (the longest measured is about 150 ms, see [SECURITY.md](../SECURITY.md#measured-worst-cases)); while a step
+long (the longest measured is about 120 ms, see [SECURITY.md](../SECURITY.md#measured-worst-cases)); while a step
 runs, nothing else on that thread does. A crafted file can also make an inspection use a few hundred megabytes before
 a limit stops it.
 

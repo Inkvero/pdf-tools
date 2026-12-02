@@ -121,6 +121,7 @@ Every call is bounded. Past a limit it rejects with `PdfToolsError('LIMIT_EXCEED
 | `maxObjects` | 250 000 | object definitions read (every revision, every object stream, hidden ones); separately, cross-reference entries in all sections together |
 | `maxValues` | 2 000 000 | values parsed (numbers, names, strings, arrays, dictionaries), all objects together |
 | `maxObjectValues` | 100 000 | values in one object |
+| `maxSections` | 10 000 | cross-reference sections (tables and streams), one per revision in an ordinary file |
 | `maxInflateBytes` | 100 000 000 | bytes produced by decompression, all streams together |
 | `maxStreamBytes` | 20 000 000 | bytes one decompressed stream may have |
 | `maxDepth` | 64 | nesting of arrays and dictionaries, and the length of a chain of references |
@@ -136,7 +137,7 @@ declares (`/Size`, `/Index`, `/N`, `/Count`); what the data holds is counted ins
 
 The work runs in short steps and gives the event loop a turn every few milliseconds; the time limit is checked
 inside steps too. An `AbortSignal` takes effect at the next turn. With the default limits the longest step measured
-on the hostile test files was about 150 ms, and the largest memory use a few hundred megabytes (the numbers are in
+on the hostile test files was about 120 ms (scanning a 19 MB string), and the largest memory growth about 300 MB (the numbers are in
 [SECURITY.md](SECURITY.md#measured-worst-cases)). On a server, run `inspect` in a worker thread with
 `resourceLimits`, as shown in [docs/server.md](docs/server.md).
 
@@ -159,16 +160,19 @@ Every failure is a `PdfToolsError` with a `code` and bounded `details` (numbers 
 | Code | Meaning |
 | --- | --- |
 | `NOT_PDF` | no `%PDF-x.y` header in the first 1024 bytes |
-| `DAMAGED` | an object, an object stream, a cross-reference stream or the page tree cannot be read; an object header is not a valid object number; a cross-reference entry leads to no definition of its object |
+| `DAMAGED` | an object, an object stream, a cross-reference stream or the page tree cannot be read; an object header is not a valid object number; a cross-reference entry, a section offset or a reference leads to nothing |
 | `ENCRYPTED`, `WRONG_PASSWORD`, `UNSUPPORTED_SECURITY` | see above |
 | `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED` | a limit, the time limit or the abort signal |
 | `INVALID_ARGUMENT` | the input is not a `Uint8Array`, or an option is wrong (`details.path` names it) |
 | `INTERNAL` | a defect in this library or in pdf-lib: please report it |
 
 The library **fails closed**: anything it cannot interpret within the limits is an error, never an empty report.
-Every object definition it finds, wherever it is, must parse, and every in-use cross-reference entry must lead to
-a definition of its object; otherwise the file is `DAMAGED`. Junk between objects, a wrong stream `/Length`, a
-missing `endobj` or a broken cross-reference chain are tolerated, as PDF readers tolerate them, and reported as
+Nothing reachable is skipped silently: every object definition it finds, wherever it is, must parse; every
+cross-reference entry must lead to its object and every section offset (`startxref`, `/Prev`, `/XRefStm`) to a
+section; every reference reachable from the document must lead to an object that exists; otherwise the file is
+`DAMAGED`. A stream whose role is ambiguous (an object stream typed `/XRef`, a cross-reference stream without
+`/Type`, a `/Length` given by reference) is read in every role it could have. Junk between objects, a wrong stream `/Length`, a
+missing `endobj`, a cross-reference chain that loops, or a file without any cross-reference section are tolerated, as PDF readers tolerate them, and reported as
 `structure.repaired`.
 
 ## What it does not do
