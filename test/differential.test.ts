@@ -82,7 +82,7 @@ function countFromQpdf(json: { qpdf: [unknown, Record<string, Json>] }): ActiveC
     if (s === '/ImportData') counts.importData += 1;
     if (s === '/GoToR') counts.goToRemote += 1;
     if (s === '/GoToE') counts.goToEmbedded += 1;
-    if (s === '/Sound' || s === '/Movie' || s === '/Rendition') counts.media += 1;
+    if (s === '/Sound' || s === '/Movie' || s === '/Rendition' || sub === '/Sound' || sub === '/Movie' || sub === '/Screen') counts.media += 1;
     if (sub === '/RichMedia' || s === '/RichMediaExecute') counts.richMedia += 1;
     if (sub === '/3D' || sub === '/U3D' || sub === '/PRC' || '/OnInstantiate' in d) counts.threeD += 1;
     if ('/XFA' in d) counts.xfa += 1;

@@ -47,7 +47,7 @@ describe('decompression bombs', () => {
     const bytes = buildPdf({ objects: [...core, bombStream(20, 60_000_000)] });
     expect(bytes.length).toBeLessThan(200_000);
     const error = await within(5_000, () => expectCode(inspect(bytes), 'LIMIT_EXCEEDED'));
-    expect(error.details).toEqual({ limit: 'maxStreamBytes', value: 50_000_000 });
+    expect(error.details).toEqual({ limit: 'maxStreamBytes', value: 20_000_000 });
   });
 
   it('stops object streams that together inflate past maxInflateBytes', async () => {
@@ -195,14 +195,13 @@ describe('cross-reference trouble', () => {
   });
 
   it('survives two sections that point at each other', async () => {
-    let bytes = appendUpdate(doc(), { objects: [{ num: 4, body: 'null' }] });
-    const t = text(bytes);
-    const first = Number(/startxref\s+(\d+)/.exec(t)![1]);
+    // The first trailer has a /Prev placeholder of fixed width, filled in with the offset of the second
+    // section once that is written, so no offset moves.
+    const placeholder = '/Prev 0000000000';
+    const t = text(appendUpdate(doc({ trailer: placeholder }), { objects: [{ num: 4, body: 'null' }] }));
     const second = Number(/startxref\s+(\d+)\s+%%EOF\s*$/.exec(t)![1]);
-    // Point the first table's trailer back at the second one.
-    const marker = '/Root 1 0 R';
-    const i = t.indexOf(marker);
-    bytes = latin1(t.slice(0, i) + `${marker} /Prev ${String(second).padStart(String(first).length, '0')}` + t.slice(i + marker.length));
+    const i = t.indexOf(placeholder);
+    const bytes = latin1(t.slice(0, i) + `/Prev ${String(second).padStart(10, '0')}` + t.slice(i + placeholder.length));
     const result = await within(2_000, () => inspect(bytes));
     expect(result.pages).toBe(1);
   });
@@ -330,18 +329,18 @@ describe('memory', () => {
       writeFileSync(script, `
 import { inspect } from ${JSON.stringify(join(root, 'src', 'index.ts'))};
 const head = '%PDF-1.7\\n1 0 obj\\n<< /Type /Catalog /Pages 2 0 R >>\\nendobj\\n2 0 obj\\n<< /Type /Pages /Kids [] /Count 0 >>\\nendobj\\n';
-const file = (k) => new Uint8Array(Buffer.from(head + '3 0 obj\\n[' + Array.from({ length: 200000 }, (_, i) => '/n' + k + '_' + i + ' ' + (k * 1000000 + i) + ' 0 R').join(' ') + ']\\nendobj\\n', 'latin1'));
+const file = (k) => new Uint8Array(Buffer.from(head + '3 0 obj\\n[' + Array.from({ length: 45000 }, (_, i) => '/n' + k + '_' + i + ' ' + (k * 1000000 + i) + ' 0 R').join(' ') + ']\\nendobj\\n', 'latin1'));
 await inspect(file(0));
 global.gc();
 const before = process.memoryUsage().heapUsed;
-for (let k = 1; k <= 4; k += 1) await inspect(file(k));
+for (let k = 1; k <= 8; k += 1) await inspect(file(k));
 global.gc();
 console.log(process.memoryUsage().heapUsed - before);
 `);
       const out = await new Promise<string>((resolve, reject) => {
         execFile(process.execPath, ['--expose-gc', script], { cwd: root }, (error, stdout, stderr) => (error ? reject(new Error(stderr)) : resolve(stdout)));
       });
-      // Four files of 200 000 distinct names and references each: pooled, they would keep tens of megabytes.
+      // Eight files of 45 000 distinct names and references each: pooled, they would keep tens of megabytes.
       expect(Number(out.trim())).toBeLessThan(5_000_000);
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -17,6 +17,7 @@ export class Work {
   private objects = 0;
   private values = 0;
   private inflated = 0;
+  private entries = 0;
 
   constructor(limits: Limits, signal: AbortSignal | undefined) {
     this.limits = limits;
@@ -45,11 +46,18 @@ export class Work {
     if (this.objects + n > this.limits.maxObjects) throw limitError('maxObjects', this.limits.maxObjects, 'too many objects');
   }
 
+  /** `n` more cross-reference entries, in all tables and streams together; they count against maxObjects. */
+  xrefEntries(n: number): void {
+    this.entries += n;
+    if (this.entries > this.limits.maxObjects) throw limitError('maxObjects', this.limits.maxObjects, 'too many cross-reference entries');
+    this.checkpoint();
+  }
+
   /** One more value parsed. */
   value(): void {
     this.values += 1;
     if (this.values > this.limits.maxValues) throw limitError('maxValues', this.limits.maxValues, 'too many values');
-    if ((this.values & 4095) === 0) this.checkpoint();
+    if ((this.values & 1023) === 0) this.checkpoint();
   }
 
   /** The most bytes the next decompression may produce, and the limit that bounds it. */

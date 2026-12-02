@@ -7,6 +7,7 @@
 import { inspect, PdfToolsError, type ActiveKind } from '../src/index.ts';
 import { appendUpdate, doc, latin1 } from './support/build.ts';
 import { CASES, caseParts } from './support/kinds.ts';
+import { GLITCHES, HEADER_FORMS } from './support/forms.ts';
 
 /** mulberry32: a small seeded generator, so a failure can be replayed from its seed. */
 function rng(seed: number): () => number {
@@ -74,6 +75,17 @@ function mutate(base: Uint8Array, r: () => number): { bytes: Uint8Array; injecte
     const tokens = ['<<', '>>', '[', ']', '(', ')', '/S', '/JS', '0 R', '1 0 obj', 'endobj', 'stream\n', 'endstream', 'xref', 'trailer', 'startxref', '%%EOF', '#', '\\', '99999999999', '-1'];
     const t = Array.from({ length: 1 + Math.floor(r() * 6) }, () => tokens[Math.floor(r() * tokens.length)]).join(' ');
     return { bytes: new Uint8Array([...bytes.subarray(0, at), ...latin1(` ${t} `), ...bytes.subarray(at)]) };
+  }
+  if (pick < 0.85) {
+    // write a launch action into the file with an unusual header (not one with a comment between its
+    // tokens, which only a cross-reference entry can lead to), or with syntax pdf-lib refuses
+    const forms = HEADER_FORMS.filter((f) => !/\d %/.test(f.header));
+    const form = forms[Math.floor(r() * forms.length)];
+    const num = 700 + Math.floor(r() * 100);
+    const header = form.header.replace(/4/, String(num));
+    const body = r() < 0.5 ? '<< /S /Launch /F (a) >>' : GLITCHES[Math.floor(r() * GLITCHES.length)].body;
+    const object = latin1(`\n${header} ${body}\nendobj\n`);
+    return { bytes: new Uint8Array([...bytes.subarray(0, at), ...object, ...bytes.subarray(at)]), injected: 'launch' };
   }
   // write an action object into the file at a random place
   const inj = INJECTIONS[Math.floor(r() * INJECTIONS.length)];

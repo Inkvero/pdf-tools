@@ -3,8 +3,9 @@
 
 // Byte-level helpers for the scanner: PDF whitespace and delimiters, keywords, integers.
 
-/** NUL, TAB, LF, FF, CR, SPACE. */
-export const isWhite = (c: number | undefined): boolean => c === 0x20 || c === 0x0a || c === 0x0d || c === 0x09 || c === 0x0c || c === 0x00;
+/** NUL, TAB, LF, FF, CR, SPACE, and VT, which some readers also take as whitespace. */
+export const isWhite = (c: number | undefined): boolean =>
+  c === 0x20 || c === 0x0a || c === 0x0d || c === 0x09 || c === 0x0c || c === 0x00 || c === 0x0b;
 /** ( ) < > [ ] { } / % */
 export const isDelimiter = (c: number | undefined): boolean =>
   c === 0x28 || c === 0x29 || c === 0x3c || c === 0x3e || c === 0x5b || c === 0x5d || c === 0x7b || c === 0x7d || c === 0x2f || c === 0x25;

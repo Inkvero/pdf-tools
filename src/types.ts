@@ -12,16 +12,21 @@ export interface Limits {
   maxBytes: number;
   /** Pages the document may have. Default 2 000. */
   maxPages: number;
-  /** Object definitions read, in every revision and inside object streams. Default 500 000. */
+  /** Object definitions read (in every revision and inside object streams), and, separately, cross-reference entries in all sections together. Default 250 000. */
   maxObjects: number;
   /**
    * Values parsed (numbers, names, strings, arrays, dictionaries...), in every object together. Default
-   * 5 000 000. This bounds the memory a file of many small values can take.
+   * 2 000 000. This bounds the memory a file of many small values can take.
    */
   maxValues: number;
-  /** Bytes produced by decompression, all streams together. Default 200 000 000. */
+  /**
+   * Values one object may have (an object stream's objects each count on their own). Default 100 000. This
+   * bounds the time one object takes to parse, during which nothing else runs.
+   */
+  maxObjectValues: number;
+  /** Bytes produced by decompression, all streams together. Default 100 000 000. */
   maxInflateBytes: number;
-  /** Bytes one decompressed stream may have. Default 50 000 000. */
+  /** Bytes one decompressed stream may have. Default 20 000 000. */
   maxStreamBytes: number;
   /** How deep arrays and dictionaries may nest, and how long a chain of indirect references may be. Default 64. */
   maxDepth: number;

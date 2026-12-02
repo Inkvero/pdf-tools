@@ -189,15 +189,17 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
   const reader = new Reader(bytes, work, header.offset);
 
   // 1. The sequence of objects, then the cross-reference streams in it.
+  yield* reader.scan();
   yield* reader.walk();
   yield* reader.readXrefStreams();
-  // 2. Every header in the file and every cross-reference offset, until nothing new turns up.
-  let offsets: number[] = [...reader.scannedHeaders(), ...reader.xrefOffsets()];
-  for (let round = 0; round < 8; round += 1) {
-    const found = yield* reader.tryOffsets(offsets);
+  // 2. Every cross-reference entry must lead to its object; every object header anywhere in the file is
+  // read. New definitions can be cross-reference streams with entries of their own: repeat until nothing
+  // new turns up (each round needs a new definition, so the rounds are bounded by maxObjects).
+  for (;;) {
+    let found = yield* reader.checkXrefOffsets();
+    found += yield* reader.readScannedHeaders();
     if (found === 0) break;
     yield* reader.readXrefStreams();
-    offsets = reader.xrefOffsets();
   }
   reader.buildChain();
   // Encryption, before any object stream is read.

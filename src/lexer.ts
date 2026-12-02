@@ -1,18 +1,24 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Values are read with pdf-lib's object parser (PDFObjectParser): its lexing of numbers, literal and hex
-// strings, comments, `true`/`false`/`null`, and how it finds the extent of a stream (its /Length, checked
-// against `endstream`). Some of its methods are replaced on each parser instance, to keep the parse bounded
-// and free of global state:
+// Values are read with pdf-lib's object parser (PDFObjectParser): its dispatch on the first byte of a value,
+// `true`/`false`/`null`, whitespace and comments, the decoding of string escapes, and how it finds the extent
+// of a stream (its /Length, checked against `endstream`). Some of its methods are replaced on each parser
+// instance, to keep the parse bounded and free of global state:
 //
-// - parseObject counts every value against `maxValues` and checks the time limit;
+// - parseObject counts every value against `maxValues` (and `maxObjectValues` for the object being read)
+//   and checks the time limit;
 // - parseArray and parseDict count nesting against `maxDepth` (pdf-lib recurses without a bound), and
 //   parseDict keeps every entry, repeated keys too (pdf-lib keeps the last);
 // - parseName decodes `#xx` escapes in either case (pdf-lib decodes upper-case hex digits only) and does not
 //   use pdf-lib's global name pool, and parseNumberOrRef does not use its global reference pool: both
 //   pools only grow, so parsing untrusted files with them would hold memory for the life of the process;
 // - parseRawNumber bounds the length of a number and does not log;
+// - parseString and parseHexString scan the bytes and decode only when the text is needed (pdf-lib builds
+//   the string one character at a time, which for a long string takes much memory), check the time limit
+//   while they scan, and remember where each parenthesis inside a string closes and where the last hex
+//   string ended, so that strings starting inside a string read before cost nothing more (the header scan
+//   reads objects at every header, also inside strings);
 // - the search for `endstream` (when /Length is wrong) is a lookup in a precomputed list instead of a scan
 //   that may run to the end of the file for every stream;
 // - stream data is a view of the input, not a copy.
@@ -20,7 +26,7 @@
 // The results are this library's own values (values.ts).
 
 import { PDFBool, PDFContext, PDFDict, PDFHexString, PDFName, PDFNull, PDFNumber, PDFObjectParser, PDFRawStream, PDFString } from 'pdf-lib';
-import { allOffsets, endsToken, firstAtLeast, intAt, isDelimiter, isDigit, isWhite, keywordAt, skipSpace } from './bytes.ts';
+import { allOffsets, endsToken, firstAtLeast, isDelimiter, isDigit, isWhite, keywordAt, latin1, skipSpace } from './bytes.ts';
 import { limitError } from './errors.ts';
 import { PdfDict, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
@@ -43,6 +49,8 @@ interface ParserInternals {
   parseName(): unknown;
   parseNumberOrRef(): unknown;
   parseRawNumber(): number;
+  parseString(): unknown;
+  parseHexString(): unknown;
   findEndOfStreamFallback(startPos: unknown): number;
   skipWhitespaceAndComments(): void;
 }
@@ -51,7 +59,10 @@ const originalParseObject = (PDFObjectParser.prototype as unknown as ParserInter
 const LENGTH = PDFName.of('Length');
 
 /** The longest number token read; longer ones are a syntax error. */
-const MAX_NUMBER_LENGTH = 64;
+const MAX_NUMBER_LENGTH = 4096;
+
+/** How many bytes a string scan reads between two checks of the time limit. */
+const SCAN_CHECK = 1 << 20;
 
 /** A syntax error found while parsing. Its message never holds text from the file. */
 export class ParseError extends Error {}
@@ -79,6 +90,31 @@ function hex(c: number | undefined): number {
   return -1;
 }
 
+/** An object header: `valid` is false when its numbers are not a valid object number and generation. */
+export interface Header {
+  num: number;
+  gen: number;
+  /** Where the first number starts. */
+  start: number;
+  /** The offset after `obj`. */
+  after: number;
+  valid: boolean;
+}
+
+/** A number token at `at`: digits, signs and points, with at least one digit, ending a token. */
+export function numberToken(bytes: Uint8Array, at: number): { text: string; end: number } | undefined {
+  let i = at;
+  let digits = 0;
+  while (i < bytes.length) {
+    const c = bytes[i];
+    if (isDigit(c)) digits += 1;
+    else if (c !== 0x2b && c !== 0x2d && c !== 0x2e) break;
+    i += 1;
+  }
+  if (digits === 0 || i - at > MAX_NUMBER_LENGTH || !endsToken(bytes[i])) return undefined;
+  return { text: latin1(bytes.subarray(at, i)), end: i };
+}
+
 /** One indirect object read at an offset. */
 export interface ParsedObject {
   num: number;
@@ -98,7 +134,12 @@ export class Lexer {
   private readonly context = PDFContext.create();
   private readonly dicts = new WeakMap<object, PdfDict>();
   private depth = 0;
+  private objectValues = 0;
   private endstreams: number[] | undefined;
+  /** Where the string opened by the parenthesis at each offset closes, plus one (0: not known). */
+  private closes: Int32Array | undefined;
+  /** The last hex string scanned: no `>` lies between its start and its end. */
+  private lastHex = { start: -1, end: -1 };
 
   constructor(bytes: Uint8Array, work: Work) {
     this.bytes = bytes;
@@ -107,8 +148,14 @@ export class Lexer {
     p.bytes.slice = (start, end) => bytes.subarray(start, Math.max(start, end));
     p.parseObject = () => {
       work.value();
+      this.objectValues += 1;
+      if (this.objectValues > work.limits.maxObjectValues) {
+        throw limitError('maxObjectValues', work.limits.maxObjectValues, 'an object has too many values');
+      }
       return originalParseObject.call(p);
     };
+    p.parseString = () => this.parseString();
+    p.parseHexString = () => this.parseHexString();
     p.parseArray = () => this.parseArray();
     p.parseDict = () => this.parseDict();
     p.parseName = () => this.parseName();
@@ -121,28 +168,38 @@ export class Lexer {
   /** The value at `offset`. Throws `ParseError` (or another error from pdf-lib) on a syntax error. */
   valueAt(offset: number): { value: PdfValue; end: number } {
     this.depth = 0;
+    this.objectValues = 0;
     this.p.bytes.moveTo(offset);
     const value = this.convert(this.p.parseObject());
     return { value, end: this.p.bytes.offset() };
   }
 
-  /** The header `num gen obj` at `offset` (whitespace and comments allowed between the tokens), or undefined. */
-  headerAt(offset: number): { num: number; gen: number; after: number } | undefined {
+  /**
+   * The header `num gen obj` at `offset`, after any whitespace and comments: undefined when there is none.
+   * Each number is read as a number token, as PDF readers do (`+4`, `4.0`, `00004`, `-0`); a header whose
+   * tokens are numbers but not a valid object number and generation has `valid` false.
+   */
+  headerAt(offset: number): Header | undefined {
     const b = this.bytes;
-    const num = intAt(b, offset, 10);
+    const start = skipSpace(b, offset);
+    const num = numberToken(b, start);
     if (!num || !(isWhite(b[num.end]) || b[num.end] === 0x25)) return undefined;
     const at = skipSpace(b, num.end);
-    const gen = intAt(b, at, 5);
+    const gen = numberToken(b, at);
     if (!gen) return undefined;
     const o = skipSpace(b, gen.end);
     if (!keywordAt(b, o, 'obj')) return undefined;
-    return { num: num.value, gen: gen.value, after: o + 3 };
+    const n = Number(num.text) + 0;
+    const g = Number(gen.text) + 0;
+    const valid = Number.isSafeInteger(n) && n >= 0 && Number.isSafeInteger(g) && g >= 0;
+    return { num: n, gen: g, start, after: o + 3, valid };
   }
 
   /** The indirect object at `offset`, or undefined when there is no object header there. */
   objectAt(offset: number): ParsedObject | undefined {
     const header = this.headerAt(offset);
     if (!header) return undefined;
+    if (!header.valid) throw new ParseError('object number');
     const b = this.bytes;
     const start = skipSpace(b, header.after);
     // An empty object (`1 0 obj endobj`) is null.
@@ -260,6 +317,63 @@ export class Lexer {
     return value;
   }
 
+  /**
+   * A literal string: balanced parentheses, backslash escapes. Decoded by pdf-lib when it is read. While it
+   * scans, it notes where every inner parenthesis closes: a string that starts at one of them later (an
+   * object header inside this string, read by the header scan) then ends without a second scan.
+   */
+  private parseString(): PdfString {
+    const b = this.bytes;
+    const p = this.p.bytes;
+    const start = p.offset();
+    if (b[start] !== 0x28) throw new ParseError('string');
+    let end = this.closes && this.closes[start] > 0 ? this.closes[start] - 1 : -1;
+    if (end < 0) {
+      const open: number[] = [];
+      let checked = start;
+      for (let i = start; i < b.length; i += 1) {
+        const c = b[i];
+        if (c === 0x5c) {
+          i += 1;
+        } else if (c === 0x28) {
+          open.push(i);
+        } else if (c === 0x29) {
+          const at = open.pop()!;
+          if (open.length === 0) {
+            end = i;
+            break;
+          }
+          this.closes ??= new Int32Array(b.length);
+          this.closes[at] = i + 1;
+        }
+        if (i - checked >= SCAN_CHECK) {
+          this.work.checkpoint();
+          checked = i;
+        }
+      }
+      if (end < 0) throw new ParseError('unterminated string');
+    }
+    p.moveTo(end + 1);
+    const inner = b.subarray(start + 1, end);
+    return new PdfString(() => PDFString.of(latin1(inner)).asBytes());
+  }
+
+  /** A hex string, up to `>`. Decoded by pdf-lib when it is read. */
+  private parseHexString(): PdfString {
+    const b = this.bytes;
+    const p = this.p.bytes;
+    const start = p.offset();
+    if (b[start] !== 0x3c) throw new ParseError('hex string');
+    // No `>` lies inside the last hex string, so one that starts within it ends where it ended.
+    const end = start > this.lastHex.start && start < this.lastHex.end ? this.lastHex.end : b.indexOf(0x3e, start + 1);
+    if (end < 0) throw new ParseError('unterminated hex string');
+    if (end - start >= SCAN_CHECK) this.work.checkpoint();
+    this.lastHex = { start, end };
+    p.moveTo(end + 1);
+    const inner = b.subarray(start + 1, end);
+    return new PdfString(() => PDFHexString.of(latin1(inner)).asBytes());
+  }
+
   /** Where stream data ends when /Length does not say: before the next `endstream` (and its end of line). */
   private endOfStream(): number {
     const b = this.p.bytes;
@@ -276,7 +390,7 @@ export class Lexer {
 
   /** One of pdf-lib's values, or one made by the replaced methods, as this library's value. */
   private convert(o: unknown): PdfValue {
-    if (o === null || typeof o === 'number' || o instanceof PdfName || o instanceof PdfRef || Array.isArray(o)) return o as PdfValue;
+    if (o === null || typeof o === 'number' || o instanceof PdfName || o instanceof PdfRef || o instanceof PdfString || Array.isArray(o)) return o as PdfValue;
     if (o instanceof PDFRawStream) {
       const dict = this.dicts.get(o.dict)!;
       const length = dict.get('Length');

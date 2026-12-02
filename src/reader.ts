@@ -15,9 +15,9 @@
 
 import { allOffsets, endsToken, firstAtLeast, intAt, isDelimiter, isDigit, isWhite, keywordAt, skipSpace } from './bytes.ts';
 import { decryptStream, openSecurity, revisionOf, type SecurityHandler } from './crypt.ts';
-import { damaged, limitError, PdfToolsError } from './errors.ts';
+import { damaged, PdfToolsError } from './errors.ts';
 import { decode, filtersOf } from './filters.ts';
-import { Lexer, type ParsedObject } from './lexer.ts';
+import { Lexer, type Header, type ParsedObject } from './lexer.ts';
 import { isName, PdfDict, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
@@ -54,37 +54,33 @@ export interface Trailer {
   ID?: PdfValue;
 }
 
-/** The value a resolution ends in, or that it could not end (a loop, or a chain longer than maxDepth). */
-export interface Resolved {
-  values: PdfValue[];
-  unresolved: boolean;
-}
+/** Whether `c` can be part of a number token. */
+const isNumberChar = (c: number | undefined): boolean => isDigit(c) || c === 0x2b || c === 0x2d || c === 0x2e;
 
-/** Offsets of every `N G obj` header in the file (whitespace between the tokens; the scan runs backwards from `obj`). */
-function headerOffsets(bytes: Uint8Array): number[] {
-  const out: number[] = [];
-  for (const at of allOffsets(bytes, 'obj')) {
+/**
+ * Offsets of everything in the file that looks like an object header, `N G obj`: two number tokens (as
+ * loosely written as readers accept them: signs, points, leading zeros) and `obj`, separated by whitespace.
+ * The scan runs backwards from each `obj`; the lexer then reads the header forwards.
+ */
+function* headerOffsets(bytes: Uint8Array, out: number[]): Generator<void, void, void> {
+  const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let seen = 0;
+  for (let at = buffer.indexOf('obj', 0, 'latin1'); at >= 0; at = buffer.indexOf('obj', at + 1, 'latin1')) {
+    if ((seen += 1) % 4096 === 0) yield;
     if (!endsToken(bytes[at + 3])) continue;
     let i = at - 1;
     if (!isWhite(bytes[i])) continue;
     while (i >= 0 && isWhite(bytes[i])) i -= 1;
-    let digits = 0;
-    while (i >= 0 && isDigit(bytes[i]) && digits <= 5) {
-      i -= 1;
-      digits += 1;
-    }
-    if (digits === 0 || digits > 5 || !isWhite(bytes[i])) continue;
+    const genEnd = i;
+    while (i >= 0 && isNumberChar(bytes[i])) i -= 1;
+    if (i === genEnd || !isWhite(bytes[i])) continue;
     while (i >= 0 && isWhite(bytes[i])) i -= 1;
-    digits = 0;
-    while (i >= 0 && isDigit(bytes[i]) && digits <= 10) {
-      i -= 1;
-      digits += 1;
-    }
-    if (digits === 0 || digits > 10) continue;
+    const numEnd = i;
+    while (i >= 0 && isNumberChar(bytes[i])) i -= 1;
+    if (i === numEnd) continue;
     if (i >= 0 && !isWhite(bytes[i]) && !isDelimiter(bytes[i])) continue;
     out.push(i + 1);
   }
-  return out;
 }
 
 /** Offsets of the keywords that start a cross-reference section or trailer (not inside a longer word). */
@@ -113,8 +109,9 @@ export class Reader {
   private readonly startxrefs: number[] = [];
   private readonly readXrefStreamDefs = new Set<Definition>();
   private readonly readObjectStreamDefs = new Set<Definition>();
-  private readonly headers: number[];
-  private readonly keywords: number[];
+  private readonly checkedSections = new Set<Section>();
+  private readonly headers: number[] = [];
+  private keywords: number[] = [];
   private entries = new Map<number, Entry>();
   private containers: Set<number> | undefined;
   private chainLength = 0;
@@ -132,8 +129,6 @@ export class Reader {
     this.work = work;
     this.headerOffset = headerOffset;
     this.lexer = new Lexer(bytes, work);
-    this.headers = headerOffsets(bytes);
-    this.keywords = keywordOffsets(bytes);
   }
 
   private addDefinition(d: Definition): void {
@@ -151,6 +146,14 @@ export class Reader {
     if (s && s.declaredLength !== undefined && s.declaredLength !== s.data.length) this.repaired = true;
   }
 
+  /** Finds every object header and structure keyword in the file (the scan gives way as it goes). */
+  *scan(): Generator<void, void, void> {
+    yield* headerOffsets(this.bytes, this.headers);
+    yield;
+    this.keywords = keywordOffsets(this.bytes);
+    yield;
+  }
+
   // ---- 1. the sequence of objects ----
 
   /** Reads the file front to back. An object that does not parse is `DAMAGED`; junk between objects is skipped. */
@@ -161,7 +164,9 @@ export class Reader {
       yield;
       pos = skipSpace(bytes, pos);
       if (pos >= bytes.length) break;
-      if (isDigit(bytes[pos]) && this.lexer.headerAt(pos)) {
+      const header = isNumberChar(bytes[pos]) ? this.lexer.headerAt(pos) : undefined;
+      if (header) {
+        if (!header.valid) throw damaged('an object header has no valid object number', pos);
         this.work.object();
         this.tried.add(pos);
         let parsed: ParsedObject;
@@ -221,7 +226,7 @@ export class Reader {
         const type = bytes[t];
         if ((type !== 0x6e && type !== 0x66) || !endsToken(bytes[t + 1])) break;
         count += 1;
-        if (count > this.work.limits.maxObjects) throw limitError('maxObjects', this.work.limits.maxObjects, 'too many cross-reference entries');
+        if ((count & 4095) === 0) this.work.xrefEntries(4096);
         const num = first.value + k;
         if (!entries.has(num)) entries.set(num, type === 0x6e ? { type: 1, offset: offset.value } : { type: 0 });
         j = skipSpace(bytes, t + 1);
@@ -233,7 +238,7 @@ export class Reader {
       }
       i = j;
     }
-    this.work.checkpoint();
+    this.work.xrefEntries(count & 4095);
     const section: Section = { kind: 'table', offset: at, entries, trailer: undefined };
     this.sections.push(section);
     this.sectionAt.set(at, section);
@@ -259,41 +264,76 @@ export class Reader {
 
   // ---- 2. cross-reference offsets and the header scan ----
 
-  /** Tries an object definition at each offset not read yet; what parses is a hidden definition. */
-  *tryOffsets(offsets: Iterable<number>): Generator<void, number, void> {
+  /**
+   * Every in-use cross-reference entry must lead to a definition of its object: one read already, or one read
+   * now (a hidden definition). An entry that leads to no object header, to another object, or to an object
+   * that cannot be parsed is `DAMAGED`. Returns how many hidden definitions were found.
+   */
+  *checkXrefOffsets(): Generator<void, number, void> {
     let found = 0;
-    for (const raw of offsets) {
-      for (const offset of this.headerOffset > 0 ? [raw, raw + this.headerOffset] : [raw]) {
-        if (offset < 0 || offset >= this.bytes.length || this.tried.has(offset)) continue;
-        this.tried.add(offset);
-        if (!this.lexer.headerAt(offset)) continue;
+    for (const section of this.sections) {
+      if (this.checkedSections.has(section)) continue;
+      this.checkedSections.add(section);
+      for (const [num, e] of section.entries) {
+        if (e.type !== 1) continue;
         yield;
-        this.work.object();
-        try {
-          const parsed = this.lexer.objectAt(offset);
-          if (parsed) {
-            this.addParsed(parsed, offset, true);
-            found += 1;
+        let header: Header | undefined;
+        for (const offset of this.headerOffset > 0 ? [e.offset, e.offset + this.headerOffset] : [e.offset]) {
+          if (offset < 0 || offset >= this.bytes.length) continue;
+          const h = this.lexer.headerAt(offset);
+          if (h && (!h.valid || h.num === num)) {
+            header = h;
+            break;
           }
-        } catch (error) {
-          if (error instanceof PdfToolsError) throw error;
-          // Not an object after all (a header-like text inside data): nothing to read.
         }
+        if (!header) throw damaged('a cross-reference entry leads to no definition of its object', section.offset);
+        if (!header.valid) throw damaged('an object header has no valid object number', header.start);
+        if (this.defsAt.has(header.start)) continue;
+        found += this.readHidden(header.start);
       }
     }
     return found;
   }
 
-  /** Every object header in the file. */
-  scannedHeaders(): number[] {
-    return this.headers;
+  /**
+   * Reads every object header found by the scan that is not read yet, wherever it is (also inside a string
+   * or another object's stream data, where a reader that rebuilds a broken file may find it). A header that
+   * is not valid, or an object that does not parse, is `DAMAGED`.
+   */
+  *readScannedHeaders(): Generator<void, number, void> {
+    let found = 0;
+    for (const offset of this.headers) {
+      if (this.tried.has(offset) || this.defsAt.has(offset)) continue;
+      yield;
+      const h = this.lexer.headerAt(offset);
+      if (!h) continue;
+      if (!h.valid) throw damaged('an object header has no valid object number', offset);
+      if (this.defsAt.has(h.start)) continue;
+      found += this.readHidden(h.start);
+    }
+    return found;
   }
 
-  /** Every in-use offset the cross-reference tables and streams give. */
-  xrefOffsets(): number[] {
-    const out: number[] = [];
-    for (const s of this.sections) for (const e of s.entries.values()) if (e.type === 1) out.push(e.offset);
-    return out;
+  /** Reads a definition at `offset` that the sequence of objects did not reach. */
+  private readHidden(offset: number): number {
+    if (this.tried.has(offset)) return 0;
+    this.tried.add(offset);
+    this.work.object();
+    let parsed: ParsedObject | undefined;
+    try {
+      parsed = this.lexer.objectAt(offset);
+    } catch (error) {
+      if (error instanceof PdfToolsError) throw error;
+      throw damaged('an object cannot be read', offset);
+    }
+    if (!parsed) return 0;
+    this.addParsed(parsed, offset, true);
+    return 1;
+  }
+
+  /** Every definition of object `num`, in every revision, hidden ones and those in object streams too. */
+  definitionsOf(num: number): Definition[] {
+    return this.byNum.get(num) ?? [];
   }
 
   /** Reads every cross-reference stream among the definitions not read yet. */
@@ -330,11 +370,12 @@ export class Reader {
       }
     } else ranges.push([0, size]);
     const total = ranges.reduce((n, [, c]) => n + c, 0);
-    if (total > this.work.limits.maxObjects) throw limitError('maxObjects', this.work.limits.maxObjects, 'too many cross-reference entries');
     const { names, parms } = filtersOf(dict, (v) => this.resolve(v));
     const data = decode(dict.stream!.data, names, parms, this.work);
     const rows = Math.floor(data.length / rowWidth);
     if (rows < total) this.repaired = true;
+    // Entries are charged for what the data holds, not for what /Index or /Size declares.
+    this.work.xrefEntries(Math.min(rows, total));
     const field = (at: number, width: number): number => {
       let v = 0;
       for (let k = 0; k < width; k += 1) v = v * 256 + data[at + k];
@@ -349,13 +390,13 @@ export class Reader {
         const second = field(at + w0, w1);
         const third = field(at + w0 + w1, w2);
         const num = first + k;
+        if ((row & 65535) === 65535) this.work.checkpoint();
         if (entries.has(num)) continue;
         if (type === 0) entries.set(num, { type: 0 });
         else if (type === 1) entries.set(num, { type: 1, offset: second });
         else if (type === 2) entries.set(num, { type: 2, stream: second, index: third });
       }
     }
-    this.work.checkpoint();
     const section: Section = { kind: 'stream', offset: d.offset, entries, trailer: dict };
     this.sections.push(section);
     this.sectionAt.set(d.offset, section);
@@ -533,6 +574,7 @@ export class Reader {
       if (!num || !off) throw damaged('an object stream has a wrong header', d.offset);
       pairs.push([num.value, off.value]);
       at = off.end;
+      if ((i & 4095) === 4095) this.work.checkpoint();
     }
     const lexer = new Lexer(data, this.work);
     for (let i = 0; i < pairs.length; i += 1) {
@@ -596,34 +638,6 @@ export class Reader {
       value = definition ? definition.value : null;
     }
     return { value, definition };
-  }
-
-  /** Every value `v` can end in, following references through every definition of each object. */
-  resolveAll(values: PdfValue[]): Resolved {
-    const out: PdfValue[] = [];
-    let unresolved = false;
-    let budget = 1024;
-    const seen = new Set<number>();
-    let frontier: { v: PdfValue; hops: number }[] = values.map((v) => ({ v, hops: 0 }));
-    while (frontier.length > 0) {
-      const next: typeof frontier = [];
-      for (const { v, hops } of frontier) {
-        if (!(v instanceof PdfRef)) {
-          out.push(v);
-          continue;
-        }
-        if (hops >= this.work.limits.maxDepth || seen.has(v.num) || (budget -= 1) < 0) {
-          unresolved = true;
-          continue;
-        }
-        seen.add(v.num);
-        const list = this.byNum.get(v.num);
-        if (!list || list.length === 0) out.push(null);
-        else for (const d of list) next.push({ v: d.value, hops: hops + 1 });
-      }
-      frontier = next;
-    }
-    return { values: out, unresolved };
   }
 
   /** Definitions that a later definition of the same object replaces (hidden ones are not counted). */

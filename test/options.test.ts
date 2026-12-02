@@ -54,10 +54,11 @@ describe('arguments', () => {
     expect(defaultLimits).toEqual({
       maxBytes: 20_000_000,
       maxPages: 2_000,
-      maxObjects: 500_000,
-      maxValues: 5_000_000,
-      maxInflateBytes: 200_000_000,
-      maxStreamBytes: 50_000_000,
+      maxObjects: 250_000,
+      maxValues: 2_000_000,
+      maxObjectValues: 100_000,
+      maxInflateBytes: 100_000_000,
+      maxStreamBytes: 20_000_000,
       maxDepth: 64,
       timeoutMs: 10_000,
     });
