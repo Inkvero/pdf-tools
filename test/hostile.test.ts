@@ -4,6 +4,9 @@
 // Hostile and broken files, all made here in code. Every one ends in a result or a PdfToolsError with the
 // right code, within bounded time.
 
+import { execFile } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { inspect, PdfToolsError } from '../src/index.ts';
 import { appendUpdate, buildPdf, doc, flate, latin1, text } from './support/build.ts';
@@ -309,6 +312,40 @@ describe('broken files', () => {
     const runLength = new Uint8Array([body.length - 1, ...latin1(body), 128]);
     expectActive(await inspect(doc({ objects: [{ num: 20, dict: '/Type /ObjStm /N 1 /First 4 /Filter /RunLengthDecode', stream: runLength }] })), { javascript: 1 });
     expectActive(await inspect(doc({ objects: [{ num: 20, dict: '/Type /ObjStm /N 1 /First 4 /Filter /LZWDecode', stream: lzw(latin1(body)) }] })), { javascript: 1 });
+  });
+});
+
+describe('memory', () => {
+  // pdf-lib keeps every name and reference it parses in global pools that only grow. The parser here does
+  // not use them, so files full of distinct names leave nothing behind. Measured in a separate Node process
+  // with --expose-gc, which runs the TypeScript source directly (Node with type stripping).
+  const strips = Boolean((process.features as { typescript?: unknown }).typescript);
+  it.skipIf(!strips)('keeps nothing from one file to the next', async () => {
+    const root = join(import.meta.dirname, '..');
+    const cache = join(root, 'node_modules', '.cache', 'pdf-tools-test');
+    mkdirSync(cache, { recursive: true });
+    const dir = mkdtempSync(join(cache, 'memory-'));
+    try {
+      const script = join(dir, 'memory.mjs');
+      writeFileSync(script, `
+import { inspect } from ${JSON.stringify(join(root, 'src', 'index.ts'))};
+const head = '%PDF-1.7\\n1 0 obj\\n<< /Type /Catalog /Pages 2 0 R >>\\nendobj\\n2 0 obj\\n<< /Type /Pages /Kids [] /Count 0 >>\\nendobj\\n';
+const file = (k) => new Uint8Array(Buffer.from(head + '3 0 obj\\n[' + Array.from({ length: 200000 }, (_, i) => '/n' + k + '_' + i + ' ' + (k * 1000000 + i) + ' 0 R').join(' ') + ']\\nendobj\\n', 'latin1'));
+await inspect(file(0));
+global.gc();
+const before = process.memoryUsage().heapUsed;
+for (let k = 1; k <= 4; k += 1) await inspect(file(k));
+global.gc();
+console.log(process.memoryUsage().heapUsed - before);
+`);
+      const out = await new Promise<string>((resolve, reject) => {
+        execFile(process.execPath, ['--expose-gc', script], { cwd: root }, (error, stdout, stderr) => (error ? reject(new Error(stderr)) : resolve(stdout)));
+      });
+      // Four files of 200 000 distinct names and references each: pooled, they would keep tens of megabytes.
+      expect(Number(out.trim())).toBeLessThan(5_000_000);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
