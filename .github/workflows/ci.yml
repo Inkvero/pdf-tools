@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24, 26]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      # qpdf and Poppler's pdfinfo are the readers the differential tests compare
+      # against; qpdf also writes the linearised, object-stream and encrypted test
+      # files. In CI a missing tool fails the tests instead of skipping them.
+      - name: Test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qpdf poppler-utils
+          qpdf --version
+          pdfinfo -v
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+  # Shows what merging would release, and dry-runs the publish.
+  release:
+    name: Release dry run
+    runs-on: ubuntu-latest
+    steps:
+      # On a pull_request, HEAD is the test merge commit and HEAD~1 is the
+      # base branch tip, so the release check below previews what merging
+      # this pull request would do.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci
+
+      - name: Release script unit tests
+        run: npm run test:release
+
+      - name: Release preview (what merging this would publish)
+        run: node scripts/release-check.mjs --package .
+
+      - run: npm run build
+
+      # A private package (before the first release) cannot be published, not even as a dry run.
+      - name: npm publish --dry-run
+        run: |
+          if [ "$(node -p "require('./package.json').private === true")" = "true" ]; then
+            echo "package is private: no publish dry run"
+            exit 0
+          fi
+          name="$(node -p "require('./package.json').name")"
+          version="$(node -p "require('./package.json').version")"
+          tag=latest
+          case "$version" in *-*) tag=next ;; esac
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            # npm refuses even a dry run over a version that is already on
+            # npm, so dry-run a throwaway prerelease of it instead (this
+            # checkout is discarded after the job).
+            npm version prerelease --preid dryrun --no-git-tag-version --ignore-scripts
+            tag=next
+          fi
+          npm publish --dry-run --tag "$tag"

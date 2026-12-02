@@ -1,0 +1,191 @@
+# @inkvero/pdf-tools
+
+A Node library that opens a PDF under strict limits and reports what it contains: pages, version, encryption,
+declared PDF/A conformance, how the file is put together, and **active content** such as JavaScript, embedded
+files, launch actions, forms that submit data and XFA forms.
+
+It is made for checking untrusted uploads. It reads parsed objects, never raw bytes, so a compressed stream that
+happens to contain the bytes `/JavaScript` is not reported, while a script hidden in an object stream, behind an
+escaped name, in an encrypted file or in an earlier revision of the file is.
+
+```ts
+import { inspect, PdfToolsError } from '@inkvero/pdf-tools';
+
+try {
+  const report = await inspect(bytes); // a Uint8Array or a Buffer
+  const active = Object.entries(report.active).filter(([, n]) => n > 0);
+  if (active.length > 0) refuse(`active content: ${active.map(([kind]) => kind).join(', ')}`);
+  else accept(report.pages);
+} catch (error) {
+  // Not a PDF, damaged, encrypted, over a limit, too slow: refuse the file.
+  if (error instanceof PdfToolsError) refuse(error.code);
+  else throw error;
+}
+```
+
+Version 0.1 inspects only. Merging, page operations, stamping and removing metadata or active content are planned
+for later versions.
+
+## Install
+
+```sh
+npm install @inkvero/pdf-tools
+```
+
+Node 22 or later. ES modules only. The one runtime dependency is [pdf-lib](https://github.com/Hopding/pdf-lib)
+1.17.1 (MIT), whose parser reads the values in the file (see [How a file is read](#how-a-file-is-read)).
+
+## What you get
+
+`inspect(bytes, options?)` resolves to an `Inspection`:
+
+```ts
+{
+  version: '1.7',
+  pages: 2,
+  pageSizes: [{ w: 595.28, h: 841.89, rotate: 0 }, { w: 612, h: 792, rotate: 90 }],
+  encrypted: null,                         // or { revision: 6, userPassword: true }
+  pdfa: { part: 2, conformance: 'B' },     // what the XMP metadata declares; not validated
+  structure: {
+    revisions: 1, xrefStreams: true, objectStreams: true, linearized: false,
+    shadowedObjects: 0, hiddenObjects: 0, repaired: false,
+  },
+  metadata: { infoFields: ['Title', 'Producer'], customInfoFields: 0, xmp: true },
+  active: {
+    javascript: 0, launch: 0, uri: 0, submitForm: 0, importData: 0, embeddedFile: 0, xfa: 0, richMedia: 0,
+    openAction: 0, additionalActions: 0, goToRemote: 0, goToEmbedded: 0, media: 0, threeD: 0,
+  },
+}
+```
+
+The inspection holds **counts and flags only**. It never contains a script, a URI, a file name, a metadata value or
+any other text from the file, and neither do error messages. The text of the metadata is available separately, and
+only on request, from `open(...)` then `doc.readMetadata()`.
+
+`open(bytes, options?)` resolves to a `PdfDoc` with `pageCount`, `inspect()` and `readMetadata()`. All the reading
+happens in `open`, under the limits; the methods only return copies of what was read.
+
+The full API is in [docs/api.md](docs/api.md).
+
+## Active content
+
+Each count is the number of dictionaries of that kind found in the file:
+
+| Kind | What is counted |
+| --- | --- |
+| `javascript` | an action with `/S /JavaScript`, or any dictionary with a `/JS` entry |
+| `launch` | `/S /Launch` actions (start a program or open a file) |
+| `uri` | `/S /URI` actions (open a web address), including ordinary links |
+| `submitForm` | `/S /SubmitForm` actions (send form data somewhere) |
+| `importData` | `/S /ImportData` actions (load form data from a file) |
+| `embeddedFile` | embedded files: `/Type /EmbeddedFile` streams and the files `/EF` entries refer to, each file once |
+| `xfa` | dictionaries with an `/XFA` entry (XFA forms, which can carry their own scripts) |
+| `richMedia` | `/Subtype /RichMedia` annotations and `/S /RichMediaExecute` actions (Flash and other media) |
+| `openAction` | an `/OpenAction` that is an action (a destination, which only opens a page, is not counted) |
+| `additionalActions` | dictionaries with an `/AA` entry (actions run on events: opening a page, focusing a field, closing the document...) |
+| `goToRemote` | `/S /GoToR` actions (open another PDF file) |
+| `goToEmbedded` | `/S /GoToE` actions (open a PDF embedded in this one) |
+| `media` | `/S /Sound`, `/S /Movie` and `/S /Rendition` actions |
+| `threeD` | 3D annotations and artwork (`/Subtype /3D`, `/U3D`, `/PRC`), and `/OnInstantiate` scripts |
+
+What counts as found:
+
+- **every object in every revision**: an incremental update that replaces an object does not hide the earlier
+  version; `structure.shadowedObjects` says how many replaced versions there are;
+- **every object in every object stream**, including streams that lack `/Type /ObjStm` but are used as one;
+- **every object definition anywhere in the file**, also one placed inside another object's stream data or reachable
+  only through a cross-reference offset (`structure.hiddenObjects`);
+- **references are followed** through every version of the object referred to, so `/S 12 0 R` with object 12 being
+  `/JavaScript` counts; an action type that cannot be resolved (a reference loop, or a chain longer than `maxDepth`)
+  counts as `javascript`;
+- **escaped names** (`/J#61vaScript`, `/#4aS`, in upper or lower case hex) are decoded before they are compared;
+- when a dictionary repeats a key, every value of it is looked at.
+
+Strings and stream data are never searched: `(/JavaScript)` in a string, or the words in a content stream, are not
+active content.
+
+A count says that something is there, not that it is harmful: `uri` counts ordinary links too. A strict upload
+check refuses a file when any count is above zero; a looser one can allow `uri`.
+
+## Limits
+
+Every call is bounded. Past a limit it rejects with `PdfToolsError('LIMIT_EXCEEDED')` (`TIMEOUT` for the time),
+`details.limit` naming the limit and `details.value` its value. The defaults suit untrusted uploads of up to 20 MB:
+
+| Limit | Default | Bounds |
+| --- | --- | --- |
+| `maxBytes` | 20 000 000 | the size of the input, checked before anything is parsed |
+| `maxPages` | 2 000 | pages in the page tree |
+| `maxObjects` | 500 000 | object definitions read, in every revision and object stream, and cross-reference entries |
+| `maxValues` | 5 000 000 | values parsed (numbers, names, strings, arrays, dictionaries), all objects together |
+| `maxInflateBytes` | 200 000 000 | bytes produced by decompression, all streams together |
+| `maxStreamBytes` | 50 000 000 | bytes one decompressed stream may have |
+| `maxDepth` | 64 | nesting of arrays and dictionaries, and the length of a chain of references |
+| `timeoutMs` | 10 000 | time for the whole call |
+
+```ts
+await inspect(bytes, { limits: { maxPages: 50, timeoutMs: 2_000 }, signal: AbortSignal.timeout(5_000) });
+```
+
+Only the streams the library must read are decompressed: object streams, cross-reference streams and the XMP
+metadata stream. Page contents, images and fonts are never decoded. The work runs in short slices and gives the
+event loop a turn between them, so an `AbortSignal` stops it at the next checkpoint (one large step, such as
+decompressing a big stream, finishes first).
+
+## Encrypted files
+
+Files protected with the standard security handler (revisions 2 to 6: RC4 40 to 128 bit, AES-128, AES-256) are
+read with a password. Without one, only the empty password is tried, which opens files that have an owner password
+only (restrictions on printing or copying); `encrypted.userPassword` is then `false`.
+
+- a password is needed and none was given: `ENCRYPTED`
+- the password does not fit: `WRONG_PASSWORD`
+- certificate (public-key) security, or an unknown revision or method: `UNSUPPORTED_SECURITY`
+
+With the right password, everything inside is inspected, object streams included.
+
+## Errors
+
+Every failure is a `PdfToolsError` with a `code` and bounded `details` (numbers and fixed words only):
+
+| Code | Meaning |
+| --- | --- |
+| `NOT_PDF` | no `%PDF-x.y` header in the first 1024 bytes |
+| `DAMAGED` | an object, an object stream, a cross-reference stream or the page tree cannot be read |
+| `ENCRYPTED`, `WRONG_PASSWORD`, `UNSUPPORTED_SECURITY` | see above |
+| `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED` | a limit, the time limit or the abort signal |
+| `INVALID_ARGUMENT` | the input is not a `Uint8Array`, or an option is wrong (`details.path` names it) |
+| `INTERNAL` | a defect in this library or in pdf-lib: please report it |
+
+The library **fails closed**: anything it cannot interpret within the limits is an error, never an empty report.
+Junk between objects, a wrong stream `/Length` or a broken cross-reference chain are tolerated, as PDF readers
+tolerate them, and reported as `structure.repaired`.
+
+## What it does not do
+
+- **It does not render.** It never decodes page contents, images or fonts, so it does not find malformed images or
+  fonts made to attack a viewer's decoders.
+- **It does not validate PDF/A.** `pdfa` is what the file claims in its XMP metadata. Use veraPDF to validate.
+- **It does not check signatures** (planned).
+- **It does not look inside embedded files.** An embedded file is counted, not opened.
+- **It does not run or analyse scripts.** A script is counted, whatever it does.
+- **It does not change the file.** Removing active content comes in a later version.
+
+## How a file is read
+
+The values in the file (numbers, strings, names, arrays, dictionaries and the extent of each stream) are parsed by
+pdf-lib's object parser. Around it, this library adds what an inspection of untrusted files needs: the byte limit
+before parsing, limits on values, nesting and objects, capped decompression, time checkpoints and abort, a parser
+that keeps no global state between files, and its own reading of the file structure, which collects object
+definitions from the sequence of objects, from every cross-reference offset, from every object header anywhere in the
+file and from every object stream. [SECURITY.md](SECURITY.md) describes the threat model and what the tests compare
+against other readers (qpdf, Poppler and pdf.js).
+
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Please report security problems privately, as described in
+[SECURITY.md](SECURITY.md).
+
+## Licence
+
+[Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for the dependency's licence.

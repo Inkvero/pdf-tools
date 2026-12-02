@@ -1,0 +1,92 @@
+# Publishes to npm when a merge to main changes the package version.
+#
+# npm trusted publishing (OIDC) authenticates this exact file name, so it must
+# stay `release.yml`, must not be called through workflow_call, and needs no
+# NPM_TOKEN. Provenance is attached automatically. See RELEASING.md.
+#
+# workflow_dispatch is the recovery path: a manual run on main publishes the
+# current version if it is not on npm yet, even when it did not change in the
+# last commit (for example after a push whose release job failed before
+# publishing). Dispatching runs this same file, which is what trusted
+# publishing checks.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write # git tag + GitHub Release
+  id-token: write # npm trusted publishing
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Release
+    # The npm environment is limited to main as well; this keeps a dispatch
+    # from another branch from even starting.
+    if: github.ref == 'refs/heads/main' && github.repository == 'Inkvero/pdf-tools'
+    runs-on: ubuntu-latest
+    environment: npm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          registry-url: https://registry.npmjs.org
+
+      - name: Detect release
+        id: release
+        run: node scripts/release-check.mjs --package . --event "${{ github.event_name }}" --notes-out "$RUNNER_TEMP/notes.md"
+
+      - name: Install
+        if: steps.release.outputs.release == 'true'
+        run: npm ci
+
+      # Same as ci.yml: the readers the differential tests compare against.
+      - name: Test tools
+        if: steps.release.outputs.release == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qpdf poppler-utils
+
+      - name: Verify (typecheck, lint, test, build)
+        if: steps.release.outputs.release == 'true'
+        run: |
+          npm run typecheck
+          npm run lint
+          npm test
+          npm run build
+
+      - name: Publish to npm
+        if: steps.release.outputs.release == 'true'
+        run: npm publish --tag "${{ steps.release.outputs.dist-tag }}"
+
+      # Runs whenever the version changed (or on a manual run), not only when
+      # this run published: a re-run after a successful publish but a failed
+      # `gh release create` then still creates the tag and Release. Already
+      # there: no-op.
+      - name: Tag and GitHub Release
+        if: steps.release.outputs.tag == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+          PRERELEASE: ${{ steps.release.outputs.prerelease }}
+        run: |
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "Release v$VERSION already exists"
+            exit 0
+          fi
+          notes="$RUNNER_TEMP/notes.md"
+          [ -s "$notes" ] || echo "Release $VERSION." > "$notes"
+          flags=()
+          if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); else flags+=(--latest); fi
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" \
+            --notes-file "$notes" "${flags[@]}"
