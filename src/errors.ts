@@ -1,0 +1,65 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import type { Limits } from './types.ts';
+
+export type PdfToolsErrorCode =
+  /** The bytes are not a PDF: no `%PDF-` header in the first 1024 bytes. */
+  | 'NOT_PDF'
+  /** The file is a PDF but cannot be read completely: an object, a compressed stream or the page tree is broken. */
+  | 'DAMAGED'
+  /** The file needs a password to open, and none was given. */
+  | 'ENCRYPTED'
+  /** The password given does not open the file. */
+  | 'WRONG_PASSWORD'
+  /** The file is encrypted with certificates, or with a method this library does not read. */
+  | 'UNSUPPORTED_SECURITY'
+  /** A limit was reached; `details.limit` names it and `details.value` is the limit in force. */
+  | 'LIMIT_EXCEEDED'
+  /** The time limit (`limits.timeoutMs`) passed. */
+  | 'TIMEOUT'
+  /** The abort signal fired. */
+  | 'ABORTED'
+  /** The arguments are not valid; `details.path` names the one at fault. */
+  | 'INVALID_ARGUMENT'
+  /** A defect in this library or a dependency, not a problem with the input: please report it. */
+  | 'INTERNAL';
+
+/**
+ * Extra context of an error. Never holds text taken from the file: only numbers and the fixed names below.
+ */
+export interface PdfToolsErrorDetails {
+  /** The limit that was reached (`LIMIT_EXCEEDED`). */
+  limit?: keyof Limits;
+  /** The limit in force (`LIMIT_EXCEEDED`, `TIMEOUT`). */
+  value?: number;
+  /** A byte offset in the file, where one helps (`DAMAGED`). */
+  offset?: number;
+  /** What was broken or not supported (`DAMAGED`, `UNSUPPORTED_SECURITY`), from a fixed list of words. */
+  reason?: string;
+  /** The security handler revision (`ENCRYPTED`, `WRONG_PASSWORD`, `UNSUPPORTED_SECURITY`). */
+  revision?: number;
+  /** The option at fault (`INVALID_ARGUMENT`). */
+  path?: string;
+}
+
+/** The error thrown (as a rejection) for every problem this library reports. */
+export class PdfToolsError extends Error {
+  readonly code: PdfToolsErrorCode;
+  readonly details: PdfToolsErrorDetails;
+
+  constructor(code: PdfToolsErrorCode, message: string, details: PdfToolsErrorDetails = {}) {
+    super(message);
+    this.name = 'PdfToolsError';
+    this.code = code;
+    this.details = details;
+  }
+}
+
+/** A `LIMIT_EXCEEDED` error for `limit`. */
+export const limitError = (limit: keyof Limits, value: number, what: string): PdfToolsError =>
+  new PdfToolsError('LIMIT_EXCEEDED', `${what} (limit ${limit} = ${value})`, { limit, value });
+
+/** A `DAMAGED` error with a reason from a fixed list. */
+export const damaged = (reason: string, offset?: number): PdfToolsError =>
+  new PdfToolsError('DAMAGED', `the file is damaged: ${reason}${offset === undefined ? '' : ` at byte ${offset}`}`, offset === undefined ? { reason } : { reason, offset });

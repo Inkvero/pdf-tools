@@ -1,0 +1,138 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+/**
+ * Bounds on the work and memory of one `open` or `inspect`. Each is a whole number of at least 0 (`timeoutMs`
+ * at least 1). Past one, the call rejects with `PdfToolsError('LIMIT_EXCEEDED')` (`TIMEOUT` for the time),
+ * `details.limit` naming the field and `details.value` the limit in force. The defaults suit untrusted
+ * uploads of up to 20 MB.
+ */
+export interface Limits {
+  /** Size of the input in bytes. Default 20 000 000. Checked before anything is parsed. */
+  maxBytes: number;
+  /** Pages the document may have. Default 2 000. */
+  maxPages: number;
+  /** Object definitions read, in every revision and inside object streams. Default 500 000. */
+  maxObjects: number;
+  /**
+   * Values parsed (numbers, names, strings, arrays, dictionaries...), in every object together. Default
+   * 5 000 000. This bounds the memory a file of many small values can take.
+   */
+  maxValues: number;
+  /** Bytes produced by decompression, all streams together. Default 200 000 000. */
+  maxInflateBytes: number;
+  /** Bytes one decompressed stream may have. Default 50 000 000. */
+  maxStreamBytes: number;
+  /** How deep arrays and dictionaries may nest, and how long a chain of indirect references may be. Default 64. */
+  maxDepth: number;
+  /** Time for the whole call, in milliseconds. Default 10 000. */
+  timeoutMs: number;
+}
+
+export interface OpenOptions {
+  /** Changes to the default limits. */
+  limits?: Partial<Limits>;
+  /** Stops the work: the call rejects with `ABORTED` at its next checkpoint. */
+  signal?: AbortSignal;
+  /**
+   * The password of an encrypted file (the user or the owner password). Without one, only the empty
+   * password is tried, which opens files that are protected by an owner password only.
+   */
+  password?: string;
+}
+
+/**
+ * The kinds of active content that are counted. Each count is the number of dictionaries of that kind found
+ * in the file (see the README for exactly what is counted).
+ */
+export type ActiveKind =
+  | 'javascript'
+  | 'launch'
+  | 'uri'
+  | 'submitForm'
+  | 'importData'
+  | 'embeddedFile'
+  | 'xfa'
+  | 'richMedia'
+  | 'openAction'
+  | 'additionalActions'
+  | 'goToRemote'
+  | 'goToEmbedded'
+  | 'media'
+  | 'threeD';
+
+export type ActiveCounts = Record<ActiveKind, number>;
+
+export interface PageSize {
+  /** Width of the media box in points (1/72 inch), before rotation. */
+  w: number;
+  /** Height of the media box in points, before rotation. */
+  h: number;
+  /** Clockwise rotation when shown: 0, 90, 180 or 270. */
+  rotate: 0 | 90 | 180 | 270;
+}
+
+/** The standard Info dictionary entries. */
+export type InfoField = 'Title' | 'Author' | 'Subject' | 'Keywords' | 'Creator' | 'Producer' | 'CreationDate' | 'ModDate' | 'Trapped';
+
+export interface Inspection {
+  /** The PDF version: the header's, or the catalog's `/Version` when that is later. */
+  version: string;
+  /** Number of pages, counted in the page tree. */
+  pages: number;
+  pageSizes: PageSize[];
+  /** `null` for a file that is not encrypted. */
+  encrypted: null | {
+    /** The standard security handler revision (2 to 6). */
+    revision: number;
+    /** Whether a password is needed to open the file (`false`: only an owner password is set). */
+    userPassword: boolean;
+  };
+  /** The PDF/A part and conformance the file's XMP metadata declares. Declared, not validated. */
+  pdfa: null | { part: 1 | 2 | 3 | 4; conformance: 'A' | 'B' | 'U' | 'F' | 'E' | null };
+  structure: {
+    /** Revisions: the original file plus each incremental update. */
+    revisions: number;
+    /** Whether the file has cross-reference streams. */
+    xrefStreams: boolean;
+    /** Whether the file has object streams. */
+    objectStreams: boolean;
+    /** Whether the file says it is linearised ("fast web view"). */
+    linearized: boolean;
+    /** Object definitions that a later definition of the same object replaces (for example in an incremental update). */
+    shadowedObjects: number;
+    /**
+     * Object definitions found only inside other objects' data or at a cross-reference offset, not in the
+     * file's normal sequence of objects. A sign of an unusual or crafted file.
+     */
+    hiddenObjects: number;
+    /** Whether the file had to be repaired to be read: junk between objects, wrong stream lengths, a broken cross-reference chain. */
+    repaired: boolean;
+  };
+  metadata: {
+    /** The standard Info entries that are present (their values are returned by `readMetadata`, never here). */
+    infoFields: InfoField[];
+    /** How many other Info entries there are. */
+    customInfoFields: number;
+    /** Whether the document has an XMP metadata stream. */
+    xmp: boolean;
+  };
+  /** Active content, counted in every object of every revision, including replaced ones and those in object streams. */
+  active: ActiveCounts;
+}
+
+/** Text taken from the file. Treat it as untrusted input. */
+export interface Metadata {
+  info: Partial<Record<InfoField, string>>;
+  /** The XMP packet as text, or `null` when there is none. */
+  xmp: string | null;
+}
+
+/** An opened PDF. */
+export interface PdfDoc {
+  readonly pageCount: number;
+  /** What the file contains: counts and flags only, never text from the file. */
+  inspect(): Inspection;
+  /** The document's metadata: text from the file. */
+  readMetadata(): Metadata;
+}

@@ -1,0 +1,10 @@
+Inkvero PDF tools
+Copyright 2026 The Inkvero Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product depends on the following package, which npm installs next to
+it. It is not included in this package, and is distributed under its own
+licence, as stated by the package:
+
+- pdf-lib 1.17.1: MIT License, Copyright (c) 2019 Andrew Dillon
