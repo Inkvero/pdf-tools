@@ -206,12 +206,10 @@ describe('cross-reference trouble', () => {
     expect(result.pages).toBe(1);
   });
 
-  it('reads a file with a startxref that points nowhere', async () => {
+  it('refuses a file with a startxref that points past its end (nothing reachable is skipped)', async () => {
     const t = text(doc());
     const bytes = latin1(t.replace(/startxref\s+\d+/, 'startxref\n999999'));
-    const result = await inspect(bytes);
-    expect(result.pages).toBe(1);
-    expect(result.structure.repaired).toBe(true);
+    await expectCode(inspect(bytes), 'DAMAGED');
   });
 
   it('reads a file without any cross-reference section', async () => {

@@ -84,6 +84,71 @@ export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
     },
   },
   {
+    // A /Prev chain of 300 000 empty cross-reference tables.
+    name: 'a /Prev chain of 300 000 empty tables',
+    make: () => {
+      const parts: string[] = [head];
+      let size = head.length;
+      let prev = -1;
+      for (let i = 0; i < 300_000; i += 1) {
+        const t = `xref\n0 0\ntrailer\n<< /Root 1 0 R${prev >= 0 ? ` /Prev ${prev}` : ''} >>\n`;
+        prev = size;
+        parts.push(t);
+        size += t.length;
+      }
+      parts.push(`startxref\n${prev}\n%%EOF\n`);
+      return latin1(parts.join(''));
+    },
+  },
+  {
+    // 20 000 cross-reference streams inside the data of an unused stream, each reachable only through an entry
+    // of the one before (their headers have comments between the tokens, which the header scan does not
+    // read), and 100 000 more object headers in another stream.
+    name: '20 000 cross-reference streams found one through another',
+    make: () => {
+      const n = 20_000;
+      const row = (offset: number) => String.fromCharCode(1, (offset >>> 24) & 255, (offset >>> 16) & 255, (offset >>> 8) & 255, offset & 255, 0, 0);
+      const objectText = (num: number, next: number) =>
+        `${num} %c\n0 obj\n<< /Type /XRef /Size ${num + 2} /W [1 4 2] /Index [${num + 1} 1] /Length 7 >>\nstream\n${row(next)}\nendstream\nendobj\n`;
+      const filler = Array.from({ length: 100_000 }, (_, i) => `${500_000 + i} 0 obj null endobj\n`).join('');
+      const fillerObject = `8 0 obj\n<< /Length ${filler.length} >>\nstream\n${filler}\nendstream\nendobj\n`;
+      // Every object text has the same length for numbers of the same width; work out offsets in one pass.
+      const start = head.length + fillerObject.length;
+      const prefix = `7 0 obj\n<< /Length LLLLLLLLLL >>\nstream\n`;
+      const offsets: number[] = [];
+      let at = start + prefix.length;
+      for (let i = 0; i < n; i += 1) {
+        offsets.push(at);
+        at += objectText(10 + i, 0).length;
+      }
+      const inner = Array.from({ length: n }, (_, i) => objectText(10 + i, i + 1 < n ? offsets[i + 1] : 0)).join('');
+      const unused = `${prefix.replace('LLLLLLLLLL', String(inner.length).padStart(10, '0'))}${inner}\nendstream\nendobj\n`;
+      const main = head.length + fillerObject.length + unused.length;
+      const mainObject = `9 0 obj\n<< /Type /XRef /Size 11 /W [1 4 2] /Index [10 1] /Root 1 0 R /Length 7 >>\nstream\n${row(offsets[0])}\nendstream\nendobj\n`;
+      return latin1(`${head}${fillerObject}${unused}${mainObject}startxref\n${main}\n%%EOF\n`);
+    },
+  },
+  {
+    // 124 000 object streams of one object each.
+    name: '124 000 one-object object streams',
+    make: () => {
+      const parts: string[] = [head];
+      for (let i = 0; i < 124_000; i += 1) {
+        parts.push(`${10 + i} 0 obj\n<< /Type /ObjStm /N 1 /First 9 /Length 13 >>\nstream\n${String(200_000 + i)} 0 null\nendstream\nendobj\n`);
+      }
+      parts.push(tail);
+      return latin1(parts.join(''));
+    },
+  },
+  {
+    name: 'one comment of 19 MB',
+    make: () => latin1(`${head}%${'x'.repeat(19_000_000)}\n${tail}`),
+  },
+  {
+    name: 'a string of 19 MB of nested parentheses',
+    make: () => latin1(`${head}4 0 obj\n${'('.repeat(9_500_000)}${')'.repeat(9_500_000)}\nendobj\n${tail}`),
+  },
+  {
     name: '800 000 tiny objects',
     make: () => latin1(head + Array.from({ length: 800_000 }, (_, i) => `${10 + i} 0 obj null endobj\n`).join('') + tail),
   },

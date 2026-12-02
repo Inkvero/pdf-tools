@@ -10,6 +10,7 @@ import { buildPdf, rawPdf, text, latin1 } from './support/build.ts';
 import { core, coreEntries, GLITCHES, HEADER_FORMS, INVALID_FORMS, inSequence, inStream, launch } from './support/forms.ts';
 import { expectActive } from './support/kinds.ts';
 import { expectCode } from './support/tools.ts';
+import { streamFile } from './support/streams.ts';
 
 /** Expects the launch action to be counted, or the file refused as DAMAGED. */
 async function countedOrRefused(bytes: Uint8Array): Promise<Inspection | undefined> {
@@ -106,5 +107,66 @@ describe('hybrid-reference files (/XRefStm)', () => {
     expectActive(result, { javascript: 1, openAction: 1 });
     expect(result.pages).toBe(1);
     expect(result.structure.repaired).toBe(false);
+  });
+});
+
+describe('object streams and cross-reference streams written loosely', () => {
+  const both = { javascript: 1, openAction: 1 };
+
+  it('the test file reads normally when written properly', async () => {
+    expectActive(await inspect(streamFile()), both);
+  });
+
+  it('an object stream typed /XRef, which the cross-reference stream points into', async () => {
+    expectActive(await inspect(streamFile({ objStmType: '/Type /XRef', objStmExtra: '/W [1 1 1] /Size 0' })), both);
+    expectActive(await inspect(streamFile({ objStmType: '/Type /XRef', objStmExtra: '/W [1 0 0] /Index []' })), both);
+  });
+
+  it('an object stream typed /XRef that nothing points into, read for its /N and /First', async () => {
+    expectActive(await inspect(streamFile({ objStmType: '/Type /XRef', objStmExtra: '/W [1 1 1] /Size 0', pointsIn: false, catalog: '' })), { javascript: 1 });
+  });
+
+  it('an object stream with another type or none', async () => {
+    expectActive(await inspect(streamFile({ objStmType: '/Type /Foo' })), both);
+    expectActive(await inspect(streamFile({ objStmType: '' })), both);
+  });
+
+  it('a cross-reference stream without /Type', async () => {
+    expectActive(await inspect(streamFile({ xrefTyped: false })), both);
+  });
+
+  it('a cross-reference stream without /Type and an untyped object stream with /N and /First by reference', async () => {
+    expectActive(await inspect(streamFile({ xrefTyped: false, objStmType: '', structural: 'indirect' })), both);
+    expectActive(await inspect(streamFile({ xrefTyped: false, objStmType: '', structural: 'indirect', pointsIn: false })), both);
+  });
+
+  it('an object stream whose /Length is a reference and whose data holds the word endstream', async () => {
+    const member = '<</Type/Action/S/JavaScript/JS(endstream)>>';
+    expectActive(await inspect(streamFile({ compress: false, indirectLength: true, member })), both);
+  });
+});
+
+describe('nothing reachable is skipped silently', () => {
+  it('a reference from the catalog to an object that does not exist is DAMAGED', async () => {
+    await expectCode(inspect(rawPdf(core.replace('/Pages 2 0 R', '/Pages 2 0 R /OpenAction 5 0 R'), coreEntries)), 'DAMAGED');
+  });
+
+  it('a reference from an annotation to an object that does not exist is DAMAGED', async () => {
+    await expectCode(inspect(rawPdf(core, coreEntries)), 'DAMAGED'); // /A 4 0 R, and no object 4
+  });
+
+  it('a compressed-object entry whose object stream does not hold that index is DAMAGED', async () => {
+    await expectCode(inspect(streamFile({ index: 3 })), 'DAMAGED');
+  });
+
+  it('a startxref that points at nothing readable is DAMAGED', async () => {
+    const t = text(rawPdf(`${core}4 0 obj\n${launch}\nendobj\n`, { ...coreEntries, 4: '4 0 obj' }));
+    await expectCode(inspect(latin1(t.replace(/startxref\s+\d+/, 'startxref\n12'))), 'DAMAGED');
+  });
+
+  it('a /Prev or /XRefStm that points at nothing readable is DAMAGED', async () => {
+    const plain = (extra: string) => rawPdf(`${core}4 0 obj\n${launch}\nendobj\n`, { ...coreEntries, 4: '4 0 obj' }, `/Root 1 0 R ${extra}`);
+    await expectCode(inspect(plain('/Prev 12')), 'DAMAGED');
+    await expectCode(inspect(plain('/XRefStm 12')), 'DAMAGED');
   });
 });
