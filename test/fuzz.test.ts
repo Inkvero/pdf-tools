@@ -1,0 +1,115 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// A short, seeded mutation fuzz. Every mutated file ends in a result or a PdfToolsError, quickly; and an
+// action written into a file is never missed: the result counts it, or the call fails.
+
+import { inspect, PdfToolsError, type ActiveKind } from '../src/index.ts';
+import { appendUpdate, doc, latin1 } from './support/build.ts';
+import { CASES, caseParts } from './support/kinds.ts';
+
+/** mulberry32: a small seeded generator, so a failure can be replayed from its seed. */
+function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const SEED = Number(process.env.FUZZ_SEED ?? 20261202);
+const CASES_TO_RUN = Number(process.env.FUZZ_CASES ?? 3000);
+const BUDGET_MS = 15_000;
+
+const bases: Uint8Array[] = [
+  doc(),
+  doc({ xref: 'stream', predictor: true }),
+  doc({ compressCore: true }),
+  doc({ objectStreams: [{ num: 20, plain: true, members: [{ num: 9, body: '<< /Title (x) /Kids [1 2 3] >>' }, { num: 10, body: '[/A /B (c) <0d0a>]' }] }] }),
+  appendUpdate(doc(caseParts(CASES[0])), { objects: [{ num: 9, body: '<< >>' }] }),
+  doc({ ...caseParts(CASES[10]), encrypt: { user: '', owner: 'o' } }),
+];
+
+/** Actions that can be written into a file, with the kind each one is counted as. */
+const INJECTIONS: { kind: ActiveKind; body: string }[] = [
+  { kind: 'javascript', body: '<< /S /JavaScript /JS (x) >>' },
+  { kind: 'launch', body: '<< /S /Launch /F (a) >>' },
+  { kind: 'uri', body: '<< /S /URI /URI (u) >>' },
+  { kind: 'submitForm', body: '<< /S /SubmitForm /F (f) >>' },
+  { kind: 'goToRemote', body: '<< /S /GoToR /F (r) /D [0 /Fit] >>' },
+  { kind: 'xfa', body: '<< /XFA [] >>' },
+  { kind: 'additionalActions', body: '<< /AA << >> >>' },
+  { kind: 'javascript', body: '<< /S /J#61vaScript >>' },
+];
+
+function mutate(base: Uint8Array, r: () => number): { bytes: Uint8Array; injected?: ActiveKind } {
+  const bytes = base.slice();
+  const at = Math.floor(r() * bytes.length);
+  const pick = r();
+  if (pick < 0.25) {
+    // flip a few bytes
+    const n = 1 + Math.floor(r() * 8);
+    for (let i = 0; i < n; i += 1) bytes[Math.floor(r() * bytes.length)] = Math.floor(r() * 256);
+    return { bytes };
+  }
+  if (pick < 0.4) {
+    // cut out a range
+    const len = Math.floor(r() * 64);
+    return { bytes: new Uint8Array([...bytes.subarray(0, at), ...bytes.subarray(at + len)]) };
+  }
+  if (pick < 0.5) {
+    // repeat a range
+    const len = Math.floor(r() * 200);
+    return { bytes: new Uint8Array([...bytes.subarray(0, at + len), ...bytes.subarray(at, at + len), ...bytes.subarray(at + len)]) };
+  }
+  if (pick < 0.6) {
+    // truncate
+    return { bytes: bytes.subarray(0, at) };
+  }
+  if (pick < 0.7) {
+    // insert PDF tokens
+    const tokens = ['<<', '>>', '[', ']', '(', ')', '/S', '/JS', '0 R', '1 0 obj', 'endobj', 'stream\n', 'endstream', 'xref', 'trailer', 'startxref', '%%EOF', '#', '\\', '99999999999', '-1'];
+    const t = Array.from({ length: 1 + Math.floor(r() * 6) }, () => tokens[Math.floor(r() * tokens.length)]).join(' ');
+    return { bytes: new Uint8Array([...bytes.subarray(0, at), ...latin1(` ${t} `), ...bytes.subarray(at)]) };
+  }
+  // write an action object into the file at a random place
+  const inj = INJECTIONS[Math.floor(r() * INJECTIONS.length)];
+  const num = 700 + Math.floor(r() * 100);
+  const object = latin1(`\n${num} 0 obj\n${inj.body}\nendobj\n`);
+  return { bytes: new Uint8Array([...bytes.subarray(0, at), ...object, ...bytes.subarray(at)]), injected: inj.kind };
+}
+
+describe('mutation fuzz', () => {
+  it(`never hangs, throws only PdfToolsError, and never misses a written-in action (seed ${SEED})`, async () => {
+    const r = rng(SEED);
+    const started = performance.now();
+    let run = 0;
+    let injected = 0;
+    let errors = 0;
+    const codes = new Map<string, number>();
+    for (; run < CASES_TO_RUN && performance.now() - started < BUDGET_MS; run += 1) {
+      const base = bases[run % bases.length];
+      const m = mutate(base, r);
+      const t0 = performance.now();
+      try {
+        const result = await inspect(m.bytes, { limits: { timeoutMs: 2_000 } });
+        if (m.injected) {
+          injected += 1;
+          expect(result.active[m.injected], `case ${run}: ${m.injected} written in but not counted`).toBeGreaterThanOrEqual(1);
+        }
+      } catch (error) {
+        if (!(error instanceof PdfToolsError)) throw new Error(`case ${run} (seed ${SEED}) threw ${String(error)}`);
+        expect(error.code, `case ${run}`).not.toBe('INTERNAL');
+        errors += 1;
+        codes.set(error.code, (codes.get(error.code) ?? 0) + 1);
+      }
+      expect(performance.now() - t0, `case ${run} took too long`).toBeLessThan(2_500);
+    }
+    expect(run).toBeGreaterThanOrEqual(Math.min(CASES_TO_RUN, 1000));
+    expect(injected).toBeGreaterThan(50);
+    expect(errors).toBeLessThan(run);
+  });
+});

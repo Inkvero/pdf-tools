@@ -1,0 +1,187 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The same files read by other readers: qpdf (page count, and every object as JSON, counted here by the
+// same rules), Poppler's pdfinfo (page count) and pdf.js (page count, attachments, JavaScript actions).
+// Skipped when a tool is missing; required in CI.
+
+import { PDFDocument } from 'pdf-lib';
+import { inspect, type ActiveCounts, type Inspection } from '../src/index.ts';
+import { appendUpdate, doc } from './support/build.ts';
+import { CASES, KINDS, caseParts, escaped, zero } from './support/kinds.ts';
+import { hasTool, qpdfTransform, runOn } from './support/tools.ts';
+
+// ---- the corpus -------------------------------------------------------------------------------------------
+
+async function corpus(): Promise<{ name: string; bytes: Uint8Array }[]> {
+  const files: { name: string; bytes: Uint8Array }[] = [];
+  for (const c of CASES) {
+    files.push({ name: `${c.kind} plain`, bytes: doc(caseParts(c)) });
+    files.push({ name: `${c.kind} in an object stream`, bytes: doc(caseParts(c, undefined, 'objectStream')) });
+    files.push({ name: `${c.kind} escaped`, bytes: doc(caseParts(c, escaped)) });
+  }
+  const js = '<< /S /JavaScript /JS {{x}} >>';
+  files.push({ name: 'open action', bytes: doc({ catalog: `/OpenAction ${js}` }) });
+  files.push({ name: 'page AA', bytes: doc({ page: `/AA << /O ${js} >>` }) });
+  files.push({ name: 'names tree', bytes: doc({ catalog: '/Names << /JavaScript << /Names [{{a}} 9 0 R] >> >>', objects: [{ num: 9, body: js }] }) });
+  files.push({ name: 'catalog in an object stream', bytes: doc({ compressCore: true }) });
+  files.push({ name: 'xref stream with predictor', bytes: doc({ xref: 'stream', predictor: true }) });
+
+  const d = await PDFDocument.create();
+  for (let i = 0; i < 4; i += 1) d.addPage([300 + i, 400]);
+  d.addJavaScript('a', 'app.alert(1)');
+  await d.attach(new Uint8Array([1, 2, 3]), 'a.bin');
+  files.push({ name: 'pdf-lib with object streams', bytes: await d.save() });
+  files.push({ name: 'pdf-lib without object streams', bytes: await d.save({ useObjectStreams: false }) });
+
+  if (hasTool('qpdf')) {
+    const plainBytes = await d.save({ useObjectStreams: false });
+    files.push({ name: 'qpdf object streams', bytes: qpdfTransform(plainBytes, ['--object-streams=generate']) });
+    files.push({ name: 'qpdf linearised', bytes: qpdfTransform(plainBytes, ['--linearize']) });
+    for (const c of CASES) files.push({ name: `${c.kind} rewritten by qpdf`, bytes: qpdfTransform(doc(caseParts(c)), ['--object-streams=generate']) });
+  }
+  return files;
+}
+
+// ---- counting qpdf's JSON by the same rules ----------------------------------------------------------------
+
+type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+
+function countFromQpdf(json: { qpdf: [unknown, Record<string, Json>] }): ActiveCounts {
+  const objects = json.qpdf[1];
+  const valueOf = (entry: Json): Json => {
+    const e = entry as { value?: Json; stream?: { dict: Json } };
+    return e && typeof e === 'object' && 'stream' in e ? (e.stream!.dict as Json) : (e.value as Json);
+  };
+  const isRef = (v: Json): v is string => typeof v === 'string' && /^\d+ \d+ R$/.test(v);
+  const resolve = (v: Json): Json => {
+    for (let i = 0; i < 32 && isRef(v); i += 1) {
+      const entry = objects[`obj:${v}`];
+      if (entry === undefined) return null;
+      v = valueOf(entry);
+    }
+    return v;
+  };
+  const counts = zero();
+  const files = new Set<string>();
+  let anonymous = 0;
+  const visit = (v: Json, self: string): void => {
+    if (Array.isArray(v)) return v.forEach((x) => visit(x, self));
+    if (!v || typeof v !== 'object') return;
+    const d = v as Record<string, Json>;
+    const s = resolve(d['/S'] ?? null);
+    const sub = resolve(d['/Subtype'] ?? null);
+    const type = resolve(d['/Type'] ?? null);
+    if (s === '/JavaScript' || '/JS' in d) counts.javascript += 1;
+    if (s === '/Launch') counts.launch += 1;
+    if (s === '/URI') counts.uri += 1;
+    if (s === '/SubmitForm') counts.submitForm += 1;
+    if (s === '/ImportData') counts.importData += 1;
+    if (s === '/GoToR') counts.goToRemote += 1;
+    if (s === '/GoToE') counts.goToEmbedded += 1;
+    if (s === '/Sound' || s === '/Movie' || s === '/Rendition') counts.media += 1;
+    if (sub === '/RichMedia' || s === '/RichMediaExecute') counts.richMedia += 1;
+    if (sub === '/3D' || sub === '/U3D' || sub === '/PRC' || '/OnInstantiate' in d) counts.threeD += 1;
+    if ('/XFA' in d) counts.xfa += 1;
+    if ('/OpenAction' in d) {
+      const o = resolve(d['/OpenAction']);
+      if (o !== null && !Array.isArray(o)) counts.openAction += 1;
+    }
+    if ('/AA' in d && resolve(d['/AA']) !== null) counts.additionalActions += 1;
+    if (type === '/EmbeddedFile') files.add(self);
+    if ('/EF' in d) {
+      const ef = resolve(d['/EF']);
+      if (ef && typeof ef === 'object' && !Array.isArray(ef)) {
+        for (const f of Object.values(ef)) files.add(isRef(f) ? f : `anonymous ${(anonymous += 1)}`);
+      } else files.add(`anonymous ${(anonymous += 1)}`);
+    }
+    for (const x of Object.values(d)) visit(x, self);
+  };
+  for (const [key, entry] of Object.entries(objects)) {
+    if (!key.startsWith('obj:') || key === 'obj:trailer') continue;
+    visit(valueOf(entry), key.slice(4));
+  }
+  counts.embeddedFile = files.size;
+  return counts;
+}
+
+// ---- the tests ----------------------------------------------------------------------------------------------
+
+const results = new Map<string, Inspection>();
+let files: { name: string; bytes: Uint8Array }[] = [];
+
+beforeAll(async () => {
+  files = await corpus();
+  for (const f of files) results.set(f.name, await inspect(f.bytes));
+});
+
+describe.skipIf(!hasTool('qpdf'))('against qpdf', () => {
+  it('page counts agree with qpdf --show-npages', () => {
+    for (const f of files) {
+      const n = Number(runOn('qpdf', (p) => ['--show-npages', p], f.bytes).trim());
+      expect(results.get(f.name)!.pages, f.name).toBe(n);
+    }
+  });
+
+  it('active-content counts agree with the objects qpdf --json lists', () => {
+    let compared = 0;
+    for (const f of files) {
+      const json = JSON.parse(runOn('qpdf', (p) => ['--json=2', '--json-key=qpdf', p], f.bytes));
+      expect(results.get(f.name)!.active, f.name).toEqual(countFromQpdf(json));
+      compared += 1;
+    }
+    expect(compared).toBeGreaterThan(50);
+  });
+
+  it('counts at least what qpdf sees when an update replaces objects', async () => {
+    for (const c of CASES) {
+      const base = doc(caseParts(c));
+      const updated = appendUpdate(base, { objects: [{ num: 9, body: c.kind === 'openAction' ? '<< /Type /Catalog /Pages 2 0 R >>' : '<< >>' }], trailer: c.kind === 'openAction' ? '/Root 9 0 R' : '' });
+      const json = JSON.parse(runOn('qpdf', (p) => ['--json=2', '--json-key=qpdf', p], updated));
+      const theirs = countFromQpdf(json);
+      const ours = await inspect(updated);
+      for (const k of KINDS) expect(ours.active[k], `${c.kind}: ${k}`).toBeGreaterThanOrEqual(theirs[k]);
+      // qpdf shows only the objects in force; the replaced action is counted here only.
+      if (c.kind !== 'embeddedFile') expect(ours.active[c.kind], c.kind).toBeGreaterThan(theirs[c.kind]);
+    }
+  });
+});
+
+describe.skipIf(!hasTool('pdfinfo'))('against pdfinfo', () => {
+  it('page counts agree', () => {
+    for (const f of files) {
+      const out = runOn('pdfinfo', (p) => [p], f.bytes);
+      const n = Number(/^Pages:\s+(\d+)/m.exec(out)![1]);
+      expect(results.get(f.name)!.pages, f.name).toBe(n);
+    }
+  });
+});
+
+describe('against pdf.js (legacy build, in Node)', () => {
+  it('page counts agree, and what pdf.js finds as attachments or scripts is counted', async () => {
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    let attachments = 0;
+    let scripts = 0;
+    for (const f of files) {
+      const task = pdfjs.getDocument({ data: f.bytes.slice(), verbosity: 0, stopAtErrors: false });
+      try {
+        const d = await task.promise;
+        const ours = results.get(f.name)!;
+        expect(ours.pages, f.name).toBe(d.numPages);
+        const found = await d.getAttachments();
+        if (found && found.size > 0) {
+          attachments += 1;
+          expect(ours.active.embeddedFile, f.name).toBeGreaterThan(0);
+        }
+        if (await d.hasJSActions()) {
+          scripts += 1;
+          expect(ours.active.javascript, f.name).toBeGreaterThan(0);
+        }
+      } finally {
+        await task.destroy();
+      }
+    }
+    expect(attachments).toBeGreaterThan(0);
+    expect(scripts).toBeGreaterThan(0);
+  });
+});
