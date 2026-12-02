@@ -59,7 +59,8 @@ describe('what an upload check needs', () => {
     d.catalog.getOrCreateAcroForm().dict.set(PDFName.of('XFA'), d.context.register(xfa));
     d.setTitle('SECRET-TITLE');
     d.catalog.set(PDFName.of('Lang'), PDFString.of('en'));
-    const result = await inspect(await d.save());
+    // pdf-lib drops XFA whenever it reads the form, which saving does unless appearances are left alone.
+    const result = await inspect(await d.save({ updateFieldAppearances: false }));
     expectActive(result, { xfa: 1 });
   });
 });

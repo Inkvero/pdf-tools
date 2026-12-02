@@ -58,6 +58,13 @@ export const flate = (data: Uint8Array | string): Uint8Array =>
 
 const concat = (parts: Uint8Array[]): Uint8Array => new Uint8Array(Buffer.concat(parts));
 
+/** The largest number, or 0 (without spreading, which fails for very long lists). */
+const maxOf = (values: Iterable<number>): number => {
+  let m = 0;
+  for (const v of values) if (v > m) m = v;
+  return m;
+};
+
 /** `{{text}}` as a literal string, with `(`, `)` and `\` escaped. */
 const plainStrings = (body: string): string =>
   body.replace(/\{\{([\s\S]*?)\}\}/g, (_, s: string) => `(${s.replace(/[\\()]/g, (c) => `\\${c}`)})`);
@@ -123,7 +130,7 @@ function writeSection(w: Writer, section: Section, crypt: Encryption | undefined
   if (!/\/Root\b/.test(trailer)) trailer = `/Root 1 0 R ${trailer}`;
   if (crypt && !/\/Encrypt\b/.test(trailer)) trailer += ` /Encrypt ${crypt.ref} /ID [<${crypt.idHex}> <${crypt.idHex}>]`;
   if (prev !== undefined) trailer += ` /Prev ${prev}`;
-  const maxNum = Math.max(0, ...w.offsets.keys());
+  const maxNum = maxOf(w.offsets.keys());
   const size = Math.max(maxNum, w.floor) + 1;
 
   if (xref === 'table') {
@@ -204,7 +211,7 @@ export function buildPdf(options: BuildOptions): Uint8Array {
   let crypt: Encryption | undefined;
   let objects = options.objects ?? [];
   if (options.encrypt) {
-    const maxNum = Math.max(0, ...objects.map((o) => o.num), ...(options.objectStreams ?? []).map((s) => s.num), ...(options.objectStreams ?? []).flatMap((s) => s.members.map((m) => m.num)));
+    const maxNum = maxOf([...objects.map((o) => o.num), ...(options.objectStreams ?? []).map((s) => s.num), ...(options.objectStreams ?? []).flatMap((s) => s.members.map((m) => m.num))]);
     crypt = encryptionFor(options.encrypt.user, options.encrypt.owner, maxNum + 1);
     objects = [...objects, { num: maxNum + 1, body: crypt.dictionary }];
   }
