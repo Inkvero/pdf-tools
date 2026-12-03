@@ -167,8 +167,11 @@ The file as a whole:
   strings, neither a hex string with a character that is neither a hex digit nor white space (pdf.js skips it, qpdf
   refuses the `/ID`);
 - the catalog's `/Pages` is a page tree node (a dictionary, not a stream, with `/Type /Pages`);
-- no cross-reference stream says its data is in another file (`/F`, `/FFilter`, `/FDecodeParms`), and each holds
-  exactly as much data as its entries declare;
+- no cross-reference stream says its data is in another file (`/F`, `/FFilter`, `/FDecodeParms`), each has
+  `/Type /XRef` and a `/Length` that fits its data, and each holds exactly as much data as its entries declare;
+- every cross-reference table entry is written as ten digits, five digits and `n` or `f`, with single spaces between
+  them and an end of line after (qpdf rebuilds a table otherwise), and no trailer has syntax that pdf.js and qpdf
+  read differently;
 - in an encrypted file, the encryption dictionary has one reading, `/Filter /Standard`, whole numbers `/V`, `/R` and
   `/P` (a version that goes with the revision: 1 with 2; 1, 2 or 3 with 3; 4 with 4; 5 with 5 and 6), a boolean `/EncryptMetadata` if any, a key `/Length` (if any) of 256 for version 5 and a multiple of 8 from 40
   to 128 otherwise, `/O` and `/U` of 32 bytes (revisions 2 to 4) or 48 bytes with `/OE` and `/UE` of 32 bytes and,
@@ -184,7 +187,8 @@ Every object read on the way (the catalog, the root of the page tree, the `/Name
 specification and the object that holds it, each `/EF` dictionary and stream, the encryption dictionary, and every
 object a value used is referred through):
 
-- has one definition only, not one pdf.js gives up on, and no second reading of its syntax that differs;
+- has one definition only, not one pdf.js gives up on, and no syntax that pdf.js and qpdf read differently (a key
+  that is not a name, a key without a value, a vertical tab), even where both readings hold the same entries;
 - is the one an in-use cross-reference entry leads to, and the references to it, its header and its entry (written
   with a 10-digit offset and a 5-digit generation) give one generation (0 for a member of an object stream);
 - if it lies in an object stream, that stream does not say its data is in another file.
