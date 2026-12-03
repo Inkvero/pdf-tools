@@ -46,27 +46,60 @@ export interface Definition {
 /** A cross-reference entry; for an object in use, `odd` when its fields are not written in 10 and 5 digits. */
 type Entry = { type: 0 } | { type: 1; offset: number; gen: number; odd?: boolean } | { type: 2; stream: number; index: number };
 
+/** White space or a delimiter: where a name or number token ends. */
+const tokenEnds = (c: number | undefined): boolean =>
+  c === undefined || c === 0x00 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d || c === 0x20 || c === 0x2f || c === 0x3c || c === 0x3e || c === 0x5b || c === 0x5d || c === 0x28 || c === 0x29 || c === 0x25;
+const isSpace = (c: number | undefined): boolean => c === 0x00 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d || c === 0x20;
+
 /**
  * Whether the integers of dictionary `dict`, written as `text`, are written as every reader reads them: each of
  * `keys` present at most once, as a whole number in digits, directly (not a reference, not `6.0` or `+6`), and
  * each of `arrays` an array of such numbers. qpdf refuses a trailer whose /Size is a reference or a real
  * number; other readers read an offset or a count written otherwise differently, or not at all.
  */
-function plainIntegers(dict: PdfDict, text: Uint8Array, keys: string[], arrays: string[] = []): boolean {
-  const t = Buffer.from(text).toString('latin1');
+export function plainIntegers(dict: PdfDict, text: Uint8Array, keys: string[], arrays: string[] = []): boolean {
+  const buf = Buffer.from(text.buffer, text.byteOffset, text.length);
+  /** Each place `/key` is written, as a whole name: the offset after it and its white space. */
+  const places = (key: string): number[] => {
+    const out: number[] = [];
+    for (let i = buf.indexOf(`/${key}`, 0, 'latin1'); i >= 0; i = buf.indexOf(`/${key}`, i + 1, 'latin1')) {
+      let j = i + 1 + key.length;
+      if (!tokenEnds(buf[j])) continue;
+      while (isSpace(buf[j])) j += 1;
+      out.push(j);
+    }
+    return out;
+  };
+  /** Whether the token at `at` is digits only, and where it ends. */
+  const digitsAt = (at: number): number => {
+    let j = at;
+    while (j < buf.length && buf[j] >= 0x30 && buf[j] <= 0x39) j += 1;
+    return j > at && tokenEnds(buf[j]) ? j : -1;
+  };
   for (const key of keys) {
     const all = dict.all(key);
     if (all.length === 0) continue;
     if (all.length !== 1 || typeof all[0] !== 'number') return false;
-    const found = [...t.matchAll(new RegExp(`/${key}(?![^\\s/<>[\\]()%])\\s*([^\\s/<>[\\]()%]*)`, 'g'))];
-    if (found.length === 0 || !found.every((m) => /^\d+$/.test(m[1]))) return false;
+    const at = places(key);
+    if (at.length === 0 || at.some((x) => digitsAt(x) < 0)) return false;
   }
   for (const key of arrays) {
     const all = dict.all(key);
     if (all.length === 0) continue;
     if (all.length !== 1 || !Array.isArray(all[0]) || !all[0].every((x) => typeof x === 'number')) return false;
-    const found = [...t.matchAll(new RegExp(`/${key}(?![^\\s/<>[\\]()%])\\s*\\[([^\\]]*)\\]`, 'g'))];
-    if (found.length === 0 || !found.every((m) => m[1].trim().split(/[\0\t\n\f\r ]+/).every((x) => x === '' || /^\d+$/.test(x)))) return false;
+    const at = places(key);
+    if (at.length === 0) return false;
+    for (const x of at) {
+      if (buf[x] !== 0x5b) return false;
+      let j = x + 1;
+      for (;;) {
+        while (isSpace(buf[j])) j += 1;
+        if (buf[j] === 0x5d) break;
+        const e = digitsAt(j);
+        if (e < 0) return false;
+        j = e;
+      }
+    }
   }
   return true;
 }
@@ -1289,6 +1322,8 @@ export class Reader {
       if (combos.length === 0) throw damaged('an object stream has a wrong header', d.offset);
       yield;
       this.objectStreams = true;
+      if (!isName(dict.get('Type'), 'ObjStm') || dict.all('Type').length !== 1) this.objectStreamSelf = true;
+      if (d.container || !plainIntegers(dict, this.bytes.subarray(d.offset, dict.stream.start), ['N', 'First'])) this.trailerSize = true;
       const variants = this.variants(d, dict);
       for (let c = 0; c < combos.length; c += 1) {
         for (let v = 0; v < variants.length; v += 1) {
@@ -1333,8 +1368,6 @@ export class Reader {
       throw damaged('an object stream has a wrong header', d.offset);
     }
     this.work.announce(n);
-    if (!isName(dict.get('Type'), 'ObjStm') || dict.all('Type').length !== 1) this.objectStreamSelf = true;
-    if (d.container || !dict.stream || !plainIntegers(dict, this.bytes.subarray(d.offset, dict.stream.start), ['N', 'First'])) this.trailerSize = true;
     const data = this.streamData(d, dict, raw);
     const pairs: [number, number][] = [];
     let at = 0;

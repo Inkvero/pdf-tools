@@ -17,7 +17,7 @@
 
 import { PdfToolsError } from './errors.ts';
 import { inflateWhole } from './filters.ts';
-import type { Definition, Reader } from './reader.ts';
+import { plainIntegers, type Definition, type Reader } from './reader.ts';
 import { plainText, stringBytes, textOf } from './text.ts';
 import type { EmbeddedFile, EmbeddedFiles } from './types.ts';
 import { isName, PdfDict, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
@@ -44,8 +44,18 @@ const isXmlType = (type: string | null): boolean => {
  */
 function plainHeader(b: Uint8Array, at: number, num: number, gen: number): boolean {
   if (at > 0 && b[at - 1] !== 0x0a && b[at - 1] !== 0x0d) return false;
-  const m = /^(\d+) (\d+) obj(?:[\0\t\n\f\r ]|[<[/(%]|$)/.exec(Buffer.from(b.subarray(at, at + 48)).toString('latin1'));
-  return m !== null && Number(m[1]) === num && Number(m[2]) === gen;
+  const digits = (from: number): { value: number; end: number } | null => {
+    let i = from;
+    let value = 0;
+    while (i < b.length && i - from < 20 && b[i] >= 0x30 && b[i] <= 0x39) value = value * 10 + b[i++] - 0x30;
+    return i === from ? null : { value, end: i };
+  };
+  const n = digits(at);
+  if (!n || n.value !== num || b[n.end] !== 0x20) return false;
+  const g = digits(n.end + 1);
+  if (!g || g.value !== gen || b[g.end] !== 0x20 || b[g.end + 1] !== 0x6f || b[g.end + 2] !== 0x62 || b[g.end + 3] !== 0x6a) return false;
+  const c = b[g.end + 4];
+  return c === undefined || c === 0x00 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d || c === 0x20 || c === 0x3c || c === 0x5b || c === 0x2f || c === 0x28 || c === 0x25;
 }
 
 /**
@@ -179,9 +189,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       return body !== null && /^\s*\d+\s*$/.test(body[1]);
     }
     // The dictionary's text, from the header to the stream data: every /Length in it followed by digits only.
-    const dictText = text(d.offset, dict.stream.start);
-    const found = [...dictText.matchAll(/\/Length(?![\w#.-])\s*([^\s/<>[\]()]+)/g)];
-    return found.length > 0 && found.every((m) => /^\d+$/.test(m[1]));
+    return dict.has('Length') && plainIntegers(dict, reader.bytes.subarray(d.offset, dict.stream.start), ['Length']);
   };
 
   /** Whether a structural stream has one /Length, a number (or a reference to one) that is the length of its data. */

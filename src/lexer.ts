@@ -198,6 +198,15 @@ export function plainGap(b: Uint8Array, from: number, to: number): boolean {
 /** Space, tab, CR or LF: the white space every reader skips alike. */
 const isPlainSpace = (c: number): boolean => c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d;
 
+/** Whether a key of `entries` is written twice. */
+function repeatsKey(entries: [string, PdfValue][]): boolean {
+  if (entries.length <= 12) {
+    for (let i = 1; i < entries.length; i += 1) for (let j = 0; j < i; j += 1) if (entries[i][0] === entries[j][0]) return true;
+    return false;
+  }
+  return new Set(entries.map((e) => e[0])).size !== entries.length;
+}
+
 /** Whether `b` from `start` to `end` is space, tab, CR and LF only. */
 function spaceOnly(b: Uint8Array, start: number, end: number): boolean {
   for (let i = start; i < end; i += 1) if (!isPlainSpace(b[i])) return false;
@@ -739,7 +748,6 @@ export class Lexer {
           if (k instanceof PdfName) entries.push([k.name, i + 1 < items.length ? items[i + 1] : null]);
         }
       }
-      const keys = new Set<string>();
       while (!this.qpdf && !isCmd(this.buf1, '>>') && this.buf1.k !== EOF) {
         if (this.buf1.k !== NAME) {
           // pdf.js: "key must be a name object"; the token is skipped.
@@ -750,15 +758,14 @@ export class Lexer {
           continue;
         }
         const key = this.buf1.v;
-        // A key written twice: readers keep the first or the last.
-        if (keys.has(key)) this.irregular = true;
-        keys.add(key);
         this.shift();
         if ((this.buf1 as Token).k === EOF) break;
         // A key without a value: pdf.js takes `>>` as its value and reads on; qpdf ends the dictionary.
         if (isCmd(this.buf1, '>>')) this.ambiguous = true;
         entries.push([key, this.getObj()]);
       }
+      // A key written twice: readers keep the first or the last.
+      if (entries.length > 1 && repeatsKey(entries)) this.irregular = true;
       const d = new PdfDict(entries);
       if (this.buf1.k === EOF) {
         this.odd = true;
