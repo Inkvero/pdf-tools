@@ -987,3 +987,46 @@ describe('each rule of completeness, on its own', () => {
     expect(r.files.files.map((f) => f.size)).toEqual([null, null]);
   });
 });
+
+describe('readings other readers make: structure that strict readers refuse', () => {
+  const edit = (bytes: Uint8Array, from: string, to: string): Uint8Array => {
+    const t = Buffer.from(bytes).toString('latin1');
+    expect(t).toContain(from);
+    expect(to).toHaveLength(from.length);
+    return latin1(t.replace(from, to));
+  };
+
+  it('a cross-reference stream whose data is said to be in another file (/F)', async () => {
+    const r = await report(edit(invoiceDoc(FACTUR, { xref: 'stream' }), '/Type /XRef', '/F () /XRef'));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an object stream holding a file specification, said to be in another file', async () => {
+    const r = await report(edit(invoiceDoc(FACTUR, { objectStream: true }), '/Type /ObjStm', '/F (abcdefgh)'));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a cross-reference stream with more data than its /Size declares', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR, { xref: 'stream' })).toString('latin1');
+    const size = /\/Type \/XRef \/Size (\d+)/.exec(t)!;
+    const r = await report(edit(latin1(t), size[0], `/Type /XRef /Size ${Number(size[1]) - 1}`));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a first /ID with a character that is not a hex digit (qpdf refuses it)', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR, { encrypt: { user: '', owner: 'o' } })).toString('latin1');
+    const r = await report(latin1(t.replace('/ID [<', '/ID [<z')));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an encryption version that does not go with its revision', async () => {
+    const r = await report(edit(invoiceDoc(FACTUR, { encrypt: { user: '', owner: 'o' } }), '/V 5 /R 6', '/V 4 /R 6'));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a catalog whose /Pages is not a page tree node', async () => {
+    const r = await report(edit(invoiceDoc(FACTUR), '/Pages 2 0 R', '/Pages 3 0 R'));
+    expect(r.inspection.pages).toBe(1);
+    expect(r.files.complete).toBe(false);
+  });
+});
