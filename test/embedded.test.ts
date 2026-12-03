@@ -1113,3 +1113,39 @@ describe('/AF listing one file specification twice', () => {
     expect(r.files.complete).toBe(true);
   });
 });
+
+describe('each rule of completeness, on its own (trailers, names, XMP)', () => {
+  const encrypted = (): string => Buffer.from(invoiceDoc(FACTUR, { encrypt: { user: '', owner: 'o' } })).toString('latin1');
+  const enc = (t: string): string => /\/Encrypt (\d+ \d+ R)/.exec(t)![0];
+  const id = (t: string): RegExpExecArray => /\/ID \[(<[0-9a-f]+>) (<[0-9a-f]+>)\]/.exec(t)!;
+
+  it('a trailer that repeats /Encrypt', async () => {
+    const t = encrypted();
+    const r = await report(latin1(t.replace(enc(t), `${enc(t)} ${enc(t)}`)));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a trailer that repeats /ID', async () => {
+    const t = encrypted();
+    const r = await report(latin1(t.replace(id(t)[0], `${id(t)[0]} ${id(t)[0]}`)));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an /ID of one string', async () => {
+    const t = encrypted();
+    const r = await report(latin1(t.replace(id(t)[0], `/ID [${id(t)[1]}]`)));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a name with a UTF-16LE byte order mark and no NUL after it', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'x', f: '<FFFE2D4E8765>', uf: '<FFFE2D4E8765>', inNameTree: false }] }));
+    expect(r.files.files).toHaveLength(1);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an XMP packet with two rdf:RDF elements gives no declaration', async () => {
+    const extra = '</rdf:RDF><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">';
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], xmp: invoiceXmp({ extra }) }));
+    expect(r.eInvoice).toBeNull();
+  });
+});
