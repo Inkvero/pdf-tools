@@ -954,7 +954,7 @@ describe('each rule of completeness, on its own', () => {
       () => attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], objects: [{ num: 40, body: '<< /Type /Filespec /F (n) /UF (n) /EF null >>' }] }),
     ],
     ['an /EF with a key other than /F and /UF', () => one({ ef: '<< /F $S 0 R /UF $S 0 R /DOS $S 0 R >>' })],
-    ['a stream with /DecodeParms and /DP', () => one({ streamExtra: '/DecodeParms << >> /DP << >>' })],
+    ['a stream with /DecodeParms and /DP (both null)', () => one({ streamExtra: '/DecodeParms null /DP null' })],
     ['a stream /Type other than /EmbeddedFile', () => edit(one(), '/Type /EmbeddedFile /Subtype', '/Type /EmbeddedFilX /Subtype')],
     ['a stream /Subtype that is not a name', () => one({ mediaType: null, streamExtra: '/Subtype (text/xml)' })],
     [

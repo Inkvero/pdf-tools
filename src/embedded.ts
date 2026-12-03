@@ -481,6 +481,17 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       }
       // A /Crypt filter decides how the data is decrypted; readers apply it differently, or not at all.
       if (filterNames.includes('Crypt')) incomplete('crypt-filter');
+      // /Filter written directly: a name, or an array of names (readers resolve references in it differently).
+      const filter = once(s, 'Filter');
+      if (filter !== undefined && filter !== null && !(filter instanceof PdfName) && !(Array.isArray(filter) && filter.every((x) => x instanceof PdfName))) {
+        incomplete('filter-form');
+      }
+      // Decode parameters: readers apply them differently (partial rows, a shape that is not /Filter's, indirect
+      // or non-integer values, /DP), and an embedded file never needs them. Only null, or an array of nulls.
+      for (const key of ['DecodeParms', 'DP']) {
+        const parms = once(s, key);
+        if (parms !== undefined && parms !== null && !(Array.isArray(parms) && parms.every((x) => x === null))) incomplete('decode-parms');
+      }
       let size: number | null = null;
       let xml: EmbeddedFile['xml'] = null;
       if (decoding) {
