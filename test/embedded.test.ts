@@ -1203,3 +1203,31 @@ describe('files qpdf reads otherwise at their end', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('numbers qpdf reads otherwise', () => {
+  const page = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>';
+
+  it('a stream /Length written as a real number (qpdf ignores it and looks for endstream)', async () => {
+    const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'a.csv', content: 'ends with cr\r', plain: true, mediaType: 'text/csv' }] })).toString('latin1');
+    const dict = /\/Type \/EmbeddedFile \/Subtype \/text#2Fcsv \/Params << \/Size 13 >> \/Length 13 >>/.exec(t)!;
+    // Two bytes longer in /Length, two spaces fewer in the same dictionary, so that no offset moves.
+    const r = await report(latin1(t.replace(dict[0], '/Type /EmbeddedFile/Subtype /text#2Fcsv/Params << /Size 13 >> /Length 13.0 >>')));
+    expect(r.files.files[0].size).toBe(13);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an indirect stream /Length whose object holds a real number', async () => {
+    const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'a.csv', content: 'ends with cr\r', plain: true, mediaType: 'text/csv', lengthRef: 41 }] })).toString('latin1');
+    expect(t).toContain('41 0 obj\n13\nendobj');
+    const r = await report(latin1(t.replace('41 0 obj\n13\nendobj', '41 0 obj\n13.\nendobj')));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an update whose trailer /Size is below the number of an object read (qpdf takes the newest /Size)', async () => {
+    const t = Buffer.from(appendUpdate(invoiceDoc(FACTUR), { objects: [{ num: 3, body: page }] })).toString('latin1');
+    const last = t.lastIndexOf('trailer');
+    const size = /\/Size (\d\d)/.exec(t.slice(last))!;
+    const r = await report(latin1(t.slice(0, last) + t.slice(last).replace(size[0], '/Size 10')));
+    expect(r.files.complete).toBe(false);
+  });
+});
