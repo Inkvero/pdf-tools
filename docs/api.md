@@ -189,6 +189,8 @@ object a value used is referred through):
 
 - has one definition only, not one pdf.js gives up on, and no syntax that pdf.js and qpdf read differently (a key
   that is not a name, a key without a value, a vertical tab), even where both readings hold the same entries;
+- has a header written as every reader reads it (the numbers, then `obj`, with only spaces, tabs and ends of line
+  between them: pdf.js takes a vertical tab or a form feed as part of a token);
 - is the one an in-use cross-reference entry leads to, and the references to it, its header and its entry (written
   with a 10-digit offset and a 5-digit generation) give one generation (0 for a member of an object stream);
 - if it lies in an object stream, that stream does not say its data is in another file.

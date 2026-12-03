@@ -37,6 +37,12 @@ const isXmlType = (type: string | null): boolean => {
   return t === 'text/xml' || t === 'application/xml' || /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*\+xml$/.test(t);
 };
 
+/** Whether the bytes at `at` are `num gen obj`, written in digits with spaces, tabs or ends of line between. */
+function plainHeader(b: Uint8Array, at: number, num: number, gen: number): boolean {
+  const m = /^(\d+)[ \t\r\n]+(\d+)[ \t\r\n]+obj/.exec(Buffer.from(b.subarray(at, at + 64)).toString('latin1'));
+  return m !== null && Number(m[1]) === num && Number(m[2]) === gen;
+}
+
 /** Byte order of two strings, as name-tree keys are sorted. */
 const compareBytes = (a: Uint8Array, b: Uint8Array): number => {
   const n = Math.min(a.length, b.length);
@@ -577,6 +583,9 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     }
     // Covered by 'unresolved' (detection counts every undecodable definition); kept as the reason.
     if (primary[0].undecodable) incomplete('undecodable');
+    // A header written as every reader reads it: the numbers, then `obj`, with only spaces, tabs and ends of line
+    // between them (pdf.js takes a vertical tab or a form feed as part of a token).
+    if (!primary[0].container && !plainHeader(reader.bytes, primary[0].offset, num, primary[0].gen)) incomplete('header');
     // Syntax pdf.js and qpdf read differently, even where both readings hold the same entries: qpdf may still
     // insert keys of its own or refuse the object.
     if (defs.some((x) => x.syntax)) incomplete('syntax');
