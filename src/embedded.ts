@@ -43,6 +43,16 @@ function plainHeader(b: Uint8Array, at: number, num: number, gen: number): boole
   return m !== null && Number(m[1]) === num && Number(m[2]) === gen;
 }
 
+/** How far from the end of the file qpdf looks for `startxref`. */
+const TAIL = 1024;
+
+/** How many bytes before the end of the file the last `startxref` starts (more than TAIL when it is not in the last TAIL + 9). */
+function lastStartxrefFromEnd(b: Uint8Array): number {
+  const tail = Buffer.from(b.buffer, b.byteOffset + Math.max(0, b.length - TAIL), Math.min(b.length, TAIL));
+  const at = tail.lastIndexOf('startxref', tail.length, 'latin1');
+  return at < 0 ? TAIL + 1 : tail.length - at;
+}
+
 /** Byte order of two strings, as name-tree keys are sorted. */
 const compareBytes = (a: Uint8Array, b: Uint8Array): number => {
   const n = Math.min(a.length, b.length);
@@ -122,6 +132,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   // cipher blocks, offsets counted from the file or from the header): such a file is never complete.
   if (reader.security || reader.trailer.Encrypt !== undefined || reader.trailerDicts().some((t) => t.has('Encrypt'))) incomplete('encrypted');
   if (reader.headerOffset !== 0) incomplete('header-offset');
+  // qpdf looks for the last startxref in the final 1024 bytes, and rebuilds a file with more after it.
+  if (lastStartxrefFromEnd(reader.bytes) > TAIL) incomplete('trailing-data');
   if (unresolved !== 0) incomplete('unresolved');
   // A file that had to be repaired is read from what a rebuilding reader finds, which another reader may not.
   if (reader.repaired) incomplete('repaired');
@@ -503,8 +515,15 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   if (described.size !== counted.size || [...counted].some((k) => !described.has(k))) incomplete('counted');
 
   // ---- every object read has one reading ----
+  // The largest /Size of a trailer: qpdf ignores objects whose number is not below it.
+  let size = 0;
+  for (const t of reader.trailerDicts()) {
+    const n = t.get('Size');
+    if (typeof n === 'number' && n > size) size = n;
+  }
   for (const [num, gens] of used) {
     if (tick()) yield;
+    if (num >= size) incomplete('size');
     const defs = reader.definitionsOf(num);
     const primary = defs.filter((x) => !x.alternateOf);
     // A reader that follows the cross-reference chain must find this very definition, under one generation:
