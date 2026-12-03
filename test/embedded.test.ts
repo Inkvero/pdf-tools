@@ -1183,3 +1183,23 @@ function runLength(b: Uint8Array): Uint8Array {
   out.push(128);
   return new Uint8Array(out);
 }
+
+describe('files qpdf reads otherwise at their end', () => {
+  it('up to about 1 KB after the last %%EOF: complete', async () => {
+    const r = await report(new Uint8Array(Buffer.concat([Buffer.from(invoiceDoc(FACTUR)), Buffer.from(`\n${'x'.repeat(900)}\n`)])));
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('more than 1 KB after the last startxref (qpdf no longer finds it, and rebuilds the file)', async () => {
+    const r = await report(new Uint8Array(Buffer.concat([Buffer.from(invoiceDoc(FACTUR)), Buffer.from(`\n${'x'.repeat(2000)}\n`)])));
+    expect(r.files.files).toEqual([file('factur-x.xml')]);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a trailer /Size not greater than an object number read (qpdf ignores the object)', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const size = /\/Size (\d+)/.exec(t.slice(t.lastIndexOf('trailer')))!;
+    const r = await report(latin1(t.replace(size[0], `/Size ${String(specNum(0)).padStart(size[1].length, '0')}`)));
+    expect(r.files.complete).toBe(false);
+  });
+});
