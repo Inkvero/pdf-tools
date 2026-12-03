@@ -88,7 +88,7 @@ export function attachmentDoc(o: AttachmentDocOptions): Uint8Array {
     if (o.objectStream) inStream.push({ num, body });
     else objects.push({ num, body });
   };
-  const treeItems: string[] = [];
+  const treeItems: { sort: string; item: string }[] = [];
   const af: string[] = [];
   const annots: string[] = [];
   o.attachments.forEach((a, i) => {
@@ -114,11 +114,13 @@ export function attachmentDoc(o: AttachmentDocOptions): Uint8Array {
       ...(a.lengthRef === undefined ? {} : { length: `${a.lengthRef} 0 R` }),
     });
     if (a.lengthRef !== undefined) objects.push({ num: a.lengthRef, body: String(data.length) });
-    if (a.inNameTree ?? true) treeItems.push(`${a.key ?? `{{${a.name}}}`} ${sp} 0 R`);
+    if (a.inNameTree ?? true) treeItems.push({ sort: a.name, item: `${a.key ?? `{{${a.name}}}`} ${sp} 0 R` });
     if (a.inAF ?? true) af.push(`${sp} 0 R`);
     if (a.onAnnotation) annots.push(`<< /Type /Annot /Subtype /FileAttachment /Rect [10 10 30 30] /Contents {{file}} /FS ${sp} 0 R >>`);
   });
-  put(10, `<< /Names [${treeItems.join(' ')}] >>`);
+  // Name-tree keys are sorted by their bytes, as the format requires.
+  treeItems.sort((x, y) => Buffer.compare(Buffer.from(x.sort, 'latin1'), Buffer.from(y.sort, 'latin1')));
+  put(10, `<< /Names [${treeItems.map((t) => t.item).join(' ')}] >>`);
   put(11, `[${af.join(' ')}]`);
   let catalog = o.catalog ?? '';
   if (!o.noNames) catalog += ' /Names << /EmbeddedFiles 10 0 R >>';

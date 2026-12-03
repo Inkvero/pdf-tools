@@ -36,6 +36,13 @@ const isXmlType = (type: string | null): boolean => {
   return t === 'text/xml' || t === 'application/xml' || /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*\+xml$/.test(t);
 };
 
+/** Byte order of two strings, as name-tree keys are sorted. */
+const compareBytes = (a: Uint8Array, b: Uint8Array): number => {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i += 1) if (a[i] !== b[i]) return a[i] - b[i];
+  return a.length - b.length;
+};
+
 const bytesEqual = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
 
 /**
@@ -138,7 +145,12 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     if (all.length > 1) incomplete('repeated-key');
     return all.at(-1);
   };
-  const text = (f: Found): string | null => (f.value instanceof PdfString ? textOf(stringBytes(reader, f.value, f.holder)) : null);
+  /** The bytes of a string found, decrypted; null for anything else. */
+  const keyBytes = (f: Found): Uint8Array | null => (f.value instanceof PdfString ? stringBytes(reader, f.value, f.holder) : null);
+  const text = (f: Found): string | null => {
+    const b = keyBytes(f);
+    return b === null ? null : textOf(b);
+  };
 
   // ---- the catalog: the one the trailer names, named the same by every trailer ----
   const root = follow(reader.trailer.Root, undefined);
@@ -168,22 +180,46 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   if (reader.security && ids.size > 1) incomplete('trailer-id');
 
   // ---- the /EmbeddedFiles name tree: each listing, with its key ----
+  // Readers list the tree in order (pdf.js keeps one entry per key), or search it by /Limits; so the keys
+  // must be unique (also once decoded), in order, and within the /Limits of every node above them.
   const listed = new Map<PdfDict, string[]>();
   const names = follow(once(catalog, 'Names'), catalogHolder);
   if (names.value instanceof PdfDict) {
     const tree = follow(once(names.value, 'EmbeddedFiles'), names.holder);
     if (tree.value !== null) {
-      const stack: { node: Found; depth: number }[] = [{ node: tree, depth: 0 }];
+      type Frame = { node: Found; depth: number } | { limits: [Uint8Array, Uint8Array]; from: number };
+      const stack: Frame[] = [{ node: tree, depth: 0 }];
       const seen = new Set<PdfDict>();
+      const keys: Uint8Array[] = [];
+      const texts = new Set<string>();
       while (stack.length > 0) {
         if (tick()) yield;
-        const { node, depth } = stack.pop()!;
+        const frame = stack.pop()!;
+        if ('limits' in frame) {
+          const [lo, hi] = frame.limits;
+          for (let k = frame.from; k < keys.length; k += 1) {
+            if (compareBytes(lo, keys[k]) > 0 || compareBytes(keys[k], hi) > 0) incomplete('tree-limits');
+          }
+          continue;
+        }
+        const { node, depth } = frame;
         // Not a node, a node met twice (a loop, or one shared by two parents), or too deep: readers differ.
         if (!(node.value instanceof PdfDict) || seen.has(node.value) || depth > maxDepth) {
           incomplete('tree-node');
           continue;
         }
         seen.add(node.value);
+        // /Limits: two strings in order, required below the root; checked when the node's subtree is done.
+        const limits = once(node.value, 'Limits');
+        if (limits !== undefined) {
+          const l = follow(limits, node.holder);
+          const lo = Array.isArray(l.value) && l.value.length === 2 ? keyBytes(follow(l.value[0], l.holder)) : null;
+          const hi = Array.isArray(l.value) && l.value.length === 2 ? keyBytes(follow(l.value[1], l.holder)) : null;
+          if (lo === null || hi === null || compareBytes(lo, hi) > 0) incomplete('tree-limits');
+          else stack.push({ limits: [lo, hi], from: keys.length });
+        } else if (depth > 0) {
+          incomplete('tree-limits');
+        }
         const kids = once(node.value, 'Kids');
         const items = once(node.value, 'Names');
         if (kids !== undefined && items !== undefined) incomplete('kids-and-names');
@@ -200,15 +236,21 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
           }
           for (let i = 0; i + 1 < list.value.length; i += 2) {
             if (tick()) yield;
-            const key = text(follow(list.value[i], list.holder));
+            const keyFound = follow(list.value[i], list.holder);
+            const bytes = keyBytes(keyFound);
             const spec = follow(list.value[i + 1], list.holder).value;
-            if (key === null || !(spec instanceof PdfDict)) {
+            if (bytes === null || !(spec instanceof PdfDict)) {
               incomplete('tree-entry');
               continue;
             }
-            const keys = listed.get(spec) ?? [];
-            keys.push(key);
-            listed.set(spec, keys);
+            const key = textOf(bytes);
+            if (keys.length > 0 && compareBytes(keys[keys.length - 1], bytes) >= 0) incomplete('tree-order');
+            if (texts.has(key)) incomplete('tree-duplicate');
+            keys.push(bytes);
+            texts.add(key);
+            const listings = listed.get(spec) ?? [];
+            listings.push(key);
+            listed.set(spec, listings);
           }
         }
       }
