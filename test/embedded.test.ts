@@ -1731,3 +1731,39 @@ describe('the newest trailer names the catalog', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('a file without embedded files is checked for the one form too', () => {
+  it('written plainly: complete, with no files', async () => {
+    const r = await report(doc());
+    expect(r.files).toEqual({ files: [], complete: true });
+  });
+
+  it('a catalog header with a vertical tab (pdf.js does not open the file)', async () => {
+    const r = await report(swap(doc(), '\n1 0 obj', '\n1\u000b0 obj'));
+    expect(r.files).toEqual({ files: [], complete: false });
+  });
+
+  it('a literal string with an unknown escape in the page', async () => {
+    const r = await report(doc({ page: '/X (a\\qb)' }));
+    expect(r.files).toEqual({ files: [], complete: false });
+  });
+});
+
+describe('comments and white space qpdf and pypdf read otherwise', () => {
+  it('a comment inside a reference', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const r = await report(latin1(t.replace(/(trailer\n<< \/Size \d+ )\/Root 1 0 R/, '$1/Root 1 0%c\nR')));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a comment elsewhere in a trailer, as ReportLab writes one: complete', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const r = await report(latin1(t.replace(/(trailer\n<< \/Size \d+ )/, '$1\n% a comment\n')));
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('a hex string with a vertical tab inside', async () => {
+    const r = await report(invoiceDoc(FACTUR, { objects: [{ num: 40, body: '<< /A <41\u000b42> >>' }] }));
+    expect(r.files.complete).toBe(false);
+  });
+});
