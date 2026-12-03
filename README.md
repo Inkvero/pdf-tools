@@ -117,7 +117,10 @@ Where a reference leads nowhere:
   through its own rebuilt table. What could be read of it is inspected too. The one exception is an object header
   followed by nothing at all, which holds nothing to read;
 - in a trailer, a `/Root`, `/Encrypt`, `/Prev` or `/XRefStm` that leads nowhere, loops, or leads to an object that
-  cannot be read counts as `unresolved` (a missing `/Info` does not: it holds only metadata text). A `/Root` that
+  cannot be read counts as `unresolved` (a missing `/Info` does not: it holds only metadata text). A file whose
+  `/Encrypt` names an object defined nowhere is read as not encrypted, as pdf.js reads it;
+- a stream after a nested dictionary (not an object's top-level value) counts as `unresolved` always, and is read
+  every way readers read it. A `/Root` that
   names an object that cannot be read is never replaced by another catalog; without a usable catalog the file is
   `DAMAGED`.
 
