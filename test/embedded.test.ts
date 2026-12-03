@@ -1767,3 +1767,14 @@ describe('comments and white space qpdf and pypdf read otherwise', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('cross-reference entries point at their objects exactly', () => {
+  it('an entry giving the end of line before its object (pypdf drops the object)', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const at = t.indexOf('\n20 0 obj') + 1;
+    const entry = `${String(at).padStart(10, '0')} 00000 n `;
+    expect(t).toContain(entry);
+    const r = await report(latin1(t.replace(entry, `${String(at - 1).padStart(10, '0')} 00000 n `)));
+    expect(r.files.complete).toBe(false);
+  });
+});
