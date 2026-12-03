@@ -15,6 +15,7 @@
 // conservative: when in doubt the report is not complete.
 
 import { PdfToolsError } from './errors.ts';
+import type { DecodeNotes } from './filters.ts';
 import type { Definition, Reader } from './reader.ts';
 import { plainText, stringBytes, textOf } from './text.ts';
 import type { EmbeddedFile, EmbeddedFiles } from './types.ts';
@@ -414,7 +415,9 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       if (decoding) {
         try {
           // The data is decoded to be measured (and an XML file checked), and not kept.
-          const decoded = reader.streamData(def, s, extent ? data.subarray(0, length as number) : data);
+          const notes: DecodeNotes = {};
+          const decoded = reader.streamData(def, s, extent ? data.subarray(0, length as number) : data, notes);
+          if (notes.oddHex) incomplete('odd-hex');
           size = decoded.length;
           if (isXmlType(mediaType)) xml = yield* checkXml(decoded, () => work.checkpoint());
         } catch (error) {

@@ -130,7 +130,13 @@ function lzw(data: Uint8Array, earlyChange: number, work: Work): Uint8Array {
   return out.done();
 }
 
-function asciiHex(data: Uint8Array, work: Work): Uint8Array {
+/** What decoding noticed that readers read differently, for a caller that asks. */
+export interface DecodeNotes {
+  /** ASCIIHex data with an odd number of digits: the standard reads the last as followed by 0, pdf.js drops it. */
+  oddHex?: boolean;
+}
+
+function asciiHex(data: Uint8Array, work: Work, notes?: DecodeNotes): Uint8Array {
   const out = new Out(work, data.length / 2 + 1);
   let high = -1;
   for (const c of data) {
@@ -144,7 +150,10 @@ function asciiHex(data: Uint8Array, work: Work): Uint8Array {
       high = -1;
     }
   }
-  if (high >= 0) out.push(high * 16);
+  if (high >= 0) {
+    out.push(high * 16);
+    if (notes) notes.oddHex = true;
+  }
   return out.done();
 }
 
@@ -270,7 +279,7 @@ export function filtersOf(dict: PdfDict, resolve: (v: PdfValue | undefined) => P
 }
 
 /** Decodes `data` through `names` (in order), within the budget. */
-export function decode(data: Uint8Array, names: string[], parms: (PdfDict | undefined)[], work: Work): Uint8Array {
+export function decode(data: Uint8Array, names: string[], parms: (PdfDict | undefined)[], work: Work, notes?: DecodeNotes): Uint8Array {
   let out = data;
   names.forEach((name, i) => {
     const parm = parms[i];
@@ -285,7 +294,7 @@ export function decode(data: Uint8Array, names: string[], parms: (PdfDict | unde
         break;
       case 'ASCIIHexDecode':
       case 'AHx':
-        out = asciiHex(out, work);
+        out = asciiHex(out, work, notes);
         break;
       case 'ASCII85Decode':
       case 'A85':
