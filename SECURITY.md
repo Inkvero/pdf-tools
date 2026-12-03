@@ -40,7 +40,7 @@ Structural values (`/N`, `/First`, `/Length`, `/W`, `/Index`, `/Size`, `/Filter`
 
 - *Running out of time or memory.* The input size is checked before parsing. Every value parsed (in total and per object), every object definition, every cross-reference entry of all sections together, and every cross-reference section is counted; nothing is allocated from a count the file declares (`/Size`, `/Index`, `/N`, `/Count`); nesting is limited; every decompression is capped (zlib with `maxOutputLength`, and the same caps for LZW, ASCIIHex, ASCII85 and RunLength) per stream and in total. The time limit is checked inside every loop whose length the input controls, also while a long string is scanned; the work gives the event loop a turn every few milliseconds, so an abort takes effect at the next turn. What a reference leads to is worked out once per object, so detection is linear in the size of the file. Only object streams, cross-reference streams and the XMP metadata stream are ever decompressed. Reference chains, page-tree loops and cross-reference loops are detected.
 - *Memory kept between files.* The parser keeps nothing in global state (pdf-lib's parser, by contrast, keeps every name and reference it parses in pools that never shrink); a test checks that inspecting files full of distinct names keeps nothing.
-- *Active content that hides.* Detection looks at parsed objects only, never at raw bytes, and at every object definition the file holds: every revision (replaced objects included), every object stream (also those without `/Type /ObjStm` that a cross-reference entry points into, as some readers accept), every definition at a cross-reference offset and every object header anywhere in the file (also inside another object's stream data or a string). Object headers are read as number tokens, as other readers read them (`+4 0 obj`, `4.0 0 obj`, `00000000004 0 obj`, `4 000000 obj`, `4 -0 obj`, any whitespace including vertical tab, and comments). Names are compared after their `#xx` escapes are decoded; references are followed through every candidate definition of the object; repeated keys are all looked at. With the password, encrypted files are decrypted before their object streams are read.
+- *Active content that hides.* Detection looks at parsed objects only, never at raw bytes, and at every object definition the file holds: every revision (replaced objects included), every object stream (also those without `/Type /ObjStm` that a cross-reference entry points into, as some readers accept), every definition at a cross-reference offset and every object header anywhere in the file (also inside another object's stream data or a string). Object headers are read as the union of what pdf.js, qpdf, Poppler and Ghostscript accept ([docs/syntax.md](docs/syntax.md#object-headers)): numbers split as pdf.js's lexer splits them, of any length (`5 0obj`, `+4+0 obj`, `0000…5 0 obj`), with whitespace (vertical tab included) and comments between the tokens; an in-use cross-reference entry whose object is defined nowhere, and skipped bytes that hold `obj`, count as `unresolved`. Names are compared after their `#xx` escapes are decoded; references are followed through every candidate definition of the object; repeated keys are all looked at. With the password, encrypted files are decrypted before their object streams are read.
 - *Leaks of file content.* The inspection and every error carry counts, flags, offsets and fixed words only, never a script, a URI, a file name or a metadata value. `readMetadata()` returns metadata text, and only when it is called.
 - *Silent failure.* Anything that cannot be read within the limits is an error (`DAMAGED`, `LIMIT_EXCEEDED`, `TIMEOUT`...), never an empty report. A caller that refuses on any error and on any active count fails closed.
 
@@ -66,29 +66,31 @@ The hostile files of `test/support/reproducers.ts`, each inspected under the def
 
 | File | Size | Time | Longest gap | Peak RSS (start) | Result |
 | --- | --- | --- | --- | --- | --- |
-| 40 cross-reference streams, `/Index [0 499000]` each | 26 KB | 3 ms | 0 ms | 104 MB (103) | `LIMIT_EXCEEDED` maxObjects |
-| 20 000 definitions of one object, 20 000 references to it | 0.7 MB | 90 ms | 12 ms | 160 MB (110) | inspected |
-| one array of 4.9 million empty dictionaries | 19.6 MB | 22 ms | 0 ms | 185 MB (163) | `LIMIT_EXCEEDED` maxObjectValues |
-| 1.9 million headers opening unterminated strings | 19.0 MB | 665 ms | 100 ms | 430 MB (160) | `LIMIT_EXCEEDED` maxObjects |
-| 0.9 million headers opening strings closed at the end | 9.9 MB | 493 ms | 41 ms | 362 MB (133) | `LIMIT_EXCEEDED` maxObjects |
-| 1.8 million headers opening hex strings closed at the end | 18.0 MB | 670 ms | 32 ms | 380 MB (158) | `LIMIT_EXCEEDED` maxObjects |
-| 20 objects of 99 000 empty dictionaries (just under maxValues) | 7.9 MB | 445 ms | 76 ms | 398 MB (127) | inspected |
-| object streams decompressing to 100 MB | 0.1 MB | 337 ms | 77 ms | 195 MB (123) | `LIMIT_EXCEEDED` maxInflateBytes |
-| a `/Prev` chain of 300 000 empty tables | 14.8 MB | 115 ms | 14 ms | 243 MB (212) | `LIMIT_EXCEEDED` maxSections |
-| 20 000 cross-reference streams, each found through the one before | 4.8 MB | 285 ms | 11 ms | 247 MB (143) | `LIMIT_EXCEEDED` maxSections |
-| 124 000 object streams of one object each | 11.8 MB | 966 ms | 68 ms | 502 MB (172) | inspected |
-| one `/EF` behind 600 definitions of a 90 000-entry dictionary | 1.3 MB | 85 ms | 41 ms | 176 MB (119) | inspected |
-| one comment of 19 MB | 19.0 MB | 164 ms | 11 ms | 163 MB (161) | inspected |
-| a string of 19 MB of nested parentheses | 19.0 MB | 136 ms | 132 ms | 409 MB (160) | inspected |
-| comments ended by CR only: 400 000 in an array | 0.8 MB | 9 ms | 9 ms | 109 MB (105) | inspected |
-| comments ended by CR only: 9.4 million in an array | 18.8 MB | 82 ms | 80 ms | 164 MB (163) | inspected |
-| comments ended by CR only: 9.4 million between objects | 18.8 MB | 147 ms | 77 ms | 164 MB (160) | inspected |
-| 300 000 headers with CR-only comments between their tokens | 3.0 MB | 42 ms | 11 ms | 127 MB (109) | inspected |
-| a cross-reference table of 200 000 entries with CR-only comments between them | 4.2 MB | 66 ms | 48 ms | 150 MB (116) | inspected |
-| 500 000 nested dictionaries followed by `stream` with no end of line | 5.5 MB | 41 ms | 15 ms | 137 MB (121) | `LIMIT_EXCEEDED` maxObjectValues |
-| 800 000 tiny objects | 19.9 MB | 620 ms | 20 ms | 343 MB (243) | `LIMIT_EXCEEDED` maxObjects |
+| many cross-reference streams with large /Index | 0.0 MB | 4 ms | 0 ms | 111 MB (109) | `LIMIT_EXCEEDED` maxObjects |
+| many definitions of one object, referred to many times | 0.7 MB | 95 ms | 19 ms | 175 MB (111) | inspected |
+| one array of 4.9 million empty dictionaries | 19.6 MB | 20 ms | 0 ms | 187 MB (167) | `LIMIT_EXCEEDED` maxObjectValues |
+| stream data full of headers that open unterminated strings | 19.0 MB | 749 ms | 98 ms | 470 MB (164) | `LIMIT_EXCEEDED` maxObjects |
+| stream data full of headers that open strings closed only at the end | 9.9 MB | 475 ms | 42 ms | 379 MB (136) | `LIMIT_EXCEEDED` maxObjects |
+| stream data full of headers that open hex strings closed only at the end | 18.0 MB | 766 ms | 32 ms | 384 MB (160) | `LIMIT_EXCEEDED` maxObjects |
+| twenty objects of 99 000 empty dictionaries | 7.9 MB | 437 ms | 77 ms | 400 MB (132) | inspected |
+| object streams decompressing to 100 MB of spaces | 0.1 MB | 336 ms | 86 ms | 192 MB (127) | `LIMIT_EXCEEDED` maxInflateBytes |
+| a /Prev chain of 300 000 empty tables | 14.8 MB | 138 ms | 14 ms | 251 MB (212) | `LIMIT_EXCEEDED` maxSections |
+| 20 000 cross-reference streams found one through another | 4.8 MB | 276 ms | 12 ms | 272 MB (143) | `LIMIT_EXCEEDED` maxSections |
+| 124 000 one-object object streams | 11.8 MB | 964 ms | 59 ms | 467 MB (172) | inspected |
+| one comment of 19 MB | 19.0 MB | 166 ms | 16 ms | 164 MB (163) | inspected |
+| a string of 19 MB of nested parentheses | 19.0 MB | 136 ms | 131 ms | 410 MB (164) | inspected |
+| 600 definitions behind one /EF, each to 90 000 entries | 1.3 MB | 85 ms | 43 ms | 177 MB (120) | inspected |
+| an array of 400 000 comments ended by CR only | 0.8 MB | 9 ms | 9 ms | 108 MB (105) | inspected |
+| 400 000 comments ended by CR only between objects | 0.8 MB | 13 ms | 12 ms | 108 MB (106) | inspected |
+| 9.4 million comments ended by CR only, in an array (measured as before this table, the code is unchanged) | 18.8 MB | 82 ms | 80 ms | 164 MB (163) | inspected |
+| 300 000 headers with CR-only comments between their tokens | 3.0 MB | 318 ms | 12 ms | 260 MB (108) | `LIMIT_EXCEEDED` maxObjects |
+| a cross-reference table of 200 000 entries with CR-only comments between them | 4.2 MB | 58 ms | 42 ms | 151 MB (118) | inspected |
+| 500 000 nested dictionaries followed by stream without an end of line | 5.5 MB | 40 ms | 9 ms | 139 MB (123) | `LIMIT_EXCEEDED` maxObjectValues |
+| 20 000 objects with nested streams and a four-way /Length | 3.6 MB | 210 ms | 11 ms | 249 MB (119) | `LIMIT_EXCEEDED` maxValues |
+| a stream with /Length by reference and 2 million 'endstrea ' in the file | 18.9 MB | 307 ms | 45 ms | 307 MB (163) | inspected |
+| 800 000 tiny objects | 19.9 MB | 626 ms | 15 ms | 345 MB (245) | `LIMIT_EXCEEDED` maxObjects |
 
-The largest growth is about 320 MB (124 000 object streams), and the largest process peak about 500 MB. The longest step is scanning a 19 MB string (about 150 ms, depending on load). In a worker run of three of these files the whole process peaked at about 700 MB; [docs/server.md](docs/server.md) explains why a child process is the setup that contains memory exhaustion. Lower `maxValues` and `maxObjects` to lower these. Every search over the input inside a loop (the end of a comment, the start of stream data, `endstream`, headers, keywords, trailers, hex strings, strings) reads no further than what it consumes or uses a list built once, so the work is linear in the size of the file. The budget tests require each of these files to end within 3 s and to settle within 300 ms of an abort fired at 200 ms.
+The largest growth is about 310 MB (2 million headers opening unterminated strings), and the largest process peak about 470 MB. In a worker run of three of these files the whole process peaked at about 700 MB; [docs/server.md](docs/server.md) explains why a child process is the setup that contains memory exhaustion. Lower `maxValues` and `maxObjects` to lower these. Every search over the input inside a loop (the end of a comment, the start of stream data, `endstream`, headers, keywords, trailers, hex strings, strings) reads no further than what it consumes or uses a list built once, so the work is linear in the size of the file. The budget tests require each of these files to end within 3 s and to settle within 300 ms of an abort fired at 200 ms.
 
 ## Supported versions
 

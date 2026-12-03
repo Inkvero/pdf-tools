@@ -130,10 +130,10 @@ What counts as found:
   version; `structure.shadowedObjects` says how many replaced versions there are;
 - **every object in every object stream**, including streams that lack `/Type /ObjStm` but are used as one;
 - **every object definition anywhere in the file**, also one placed inside another object's stream data or a string,
-  or reachable only through a cross-reference offset (`structure.hiddenObjects`); object headers are read as
-  readers read them (`+4 0 obj`, `4.0 0 obj`, `00004 0 obj`, `4 -0 obj`, comments and any whitespace between the
-  tokens), and one that is not a valid object number makes the file `DAMAGED`. Numbers written `--1` or `1e5`
-  are not read as numbers (pdf.js and qpdf do not agree on them), so a value holding one is not parsed;
+  or reachable only through a cross-reference offset (`structure.hiddenObjects`); object headers are read as the
+  union of what pdf.js, qpdf, Poppler and Ghostscript accept (`5 0obj`, `+4+0 obj`, numbers of any length, comments
+  between the tokens; see [docs/syntax.md](docs/syntax.md#object-headers)), and an in-use cross-reference entry
+  whose object is found nowhere counts as `unresolved`;
 - **every reading**: where pdf.js and qpdf read the syntax of an object differently in a way that changes what a
   dictionary holds (a key that is not a name, a key without a value, a vertical tab), both readings are inspected;
 - **every candidate**: where readers can disagree about which definition an object number means (by cross-reference

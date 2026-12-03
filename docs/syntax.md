@@ -41,9 +41,48 @@ most widely deployed tolerant reader. qpdf is the second reference. For each cas
 | bad tokens right after an object's value (pdf.js reads two tokens ahead and gives up on a bad one, such as a `)` after the final `>>`) | gives up on the object | reads the object | read, not counted (the library sees more) |
 | a comment | runs to the first CR or LF | the same | as pdf.js |
 | octal escapes `\400` to `\777` in a string | keeps the character code (above 255) | keeps the low byte | the low byte; strings never decide a kind (an action type must be a name), so this cannot hide anything |
-| object headers (`+4 0 obj`, `4.0 0 obj`, `00004 0 obj`, `4 -0 obj`, comments or whitespace between the tokens) | reads the numbers as numbers | the same, also with a vertical tab | as both; a header whose numbers are not a valid object number is `DAMAGED` |
+| object headers | see [Object headers](#object-headers) below | | |
 | two integers followed by `R` | a reference | a reference | as pdf.js |
 | `obj` followed by nothing at all | nothing to read | nothing to read | not counted |
 
 `test/syntax.test.ts` puts each of these into every position that holds or leads to an action, and
 `test/differential.test.ts` checks against pdf.js and qpdf that where either reader sees an action, it is counted.
+
+## Object headers
+
+An object header is two numbers and the keyword `obj`. What each reader accepts:
+
+- **pdf.js**, at a cross-reference offset: its lexer reads three tokens, and requires an integer equal to the
+  object number, an integer equal to the generation, and the keyword `obj`. Tokens are read as everywhere: a
+  number ends at any byte that cannot continue it, so `5 0obj` is 5, 0, `obj`, `+4+0 obj` is 4, 0, `obj`,
+  `0000…5` (any length) is 5; whitespace (SP, HT, CR, LF, FF, NUL) and comments may stand between the tokens, or
+  nothing where the tokens split by themselves.
+- **pdf.js**, rebuilding a broken file: it looks for `/^(\d+)\s+(\d+)\s+obj\b/` at each position where a
+  token may start, a subset of the above.
+- **qpdf**: reads the same tokens with its own tokenizer, takes the vertical tab as whitespace, and allows
+  comments between the tokens; its rebuild scans the file token by token and finds headers with comments
+  between the tokens too.
+- **Poppler and Ghostscript**: read headers with their own lexers, which split numbers and keywords as pdf.js
+  does.
+
+This library accepts the union, in every path (the sequence of objects, cross-reference offsets, and the scan
+for headers anywhere in the file):
+
+- the header is read forwards with pdf.js's number rules, any length (no cap rejects a header), with
+  whitespace (VT included) and comments allowed between the tokens and nothing required where the tokens split
+  by themselves, then `obj` followed by a delimiter, whitespace, a digit or the end of data;
+- the scan finds candidates before each `obj` keyword by looking back over whitespace and number characters,
+  and again also over comments (a `%` earlier on the same line, at most 8 lines), then reads each candidate
+  forwards as above;
+- a header whose numbers are not a valid object number and generation is `DAMAGED`.
+
+Two rules catch what any header rule might still miss:
+
+- an in-use cross-reference entry whose offset does not lead to a definition of its object, when that object
+  is defined nowhere else in the file, counts as `unresolved` (a reader with another header rule may read an
+  object there; when the object is found elsewhere, as after bytes inserted into a file, the file is only
+  repaired);
+- bytes the sequence of objects skips as junk that hold the keyword `obj` count as `unresolved`.
+
+A reference to an object that is defined nowhere and that no in-use entry claims stays null (ISO 32000
+§7.3.10), whatever its position, except in the action positions listed in the README.
