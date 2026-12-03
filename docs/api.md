@@ -154,51 +154,60 @@ Each file is decoded only to measure it (and to check it, for XML), and its data
 `maxInflateBytes`; a file over them, or damaged, has `size: null` and never makes `open` fail. After one file that
 cannot be decoded, no further file is decoded (their sizes are `null` too), so that many of them cannot add up.
 
-`complete` is `true` only when all of these hold. Each is a way in which readers were seen, or can be expected, to
-read the same file differently; the description is conservative, and a file it cannot vouch for is not complete.
+`complete` is `true` only for a plain file read one way. It is hardened by differential tests against pdf.js and qpdf
+on generated, mutated and real files; it is not a proof about every reader. It is conservative: a file it cannot
+vouch for is not complete.
 
-The file as a whole:
+**The profile.** First, the file must be:
+
+- not encrypted: no trailer has an `/Encrypt` entry, of any value (also null, or a reference that leads nowhere).
+  An encrypted file still lists its files, decrypted, but is never complete: readers differ in how they decrypt
+  partial cipher blocks and many other details;
+- written with `%PDF-` at byte 0 (offsets counted from there);
+- with its last `startxref` within its final 1024 bytes (qpdf rebuilds a file with more after it);
+- and store each embedded file without a filter, or as one `/FlateDecode` stream: `/Filter` absent, null, the name
+  `/FlateDecode` or a one-element array of it, written directly (not `/Fl`, which is meant for inline images), no
+  decode parameters (`/DecodeParms` and `/DP` absent, null or an array of nulls), and data that is one whole zlib
+  stream (header, final block and Adler-32 checksum; bytes or a second stream after it are ignored by every reader
+  alike). Every other filter or chain, data that ends early, a wrong checksum, a preset dictionary or a header that
+  is not zlib was seen, or can be expected, to be read differently.
+
+**One reading of everything used.** Then:
 
 - the files described are exactly the embedded files `inspect().active.embeddedFile` counts, and `active.unresolved`
   is 0;
 - the file did not need repair (`structure.repaired` is `false`);
-- every trailer names the same catalog (`/Root`, once each), and either none has `/Encrypt` or all name the same
-  encryption dictionary; in an encrypted file, all give the same first `/ID`; and every `/ID` is an array of two
-  strings, neither a hex string with a character that is neither a hex digit nor white space (pdf.js skips it, qpdf
-  refuses the `/ID`);
-- the catalog's `/Pages` is a page tree node (a dictionary, not a stream, with `/Type /Pages`);
-- no cross-reference stream says its data is in another file (`/F`, `/FFilter`, `/FDecodeParms`), each has
-  `/Type /XRef` and a `/Length` that fits its data, and each holds exactly as much data as its entries declare;
+- every trailer names the same catalog (`/Root`, once each), the newest trailer's `/Size` is greater than the number
+  of every object read and of every object stream that holds one (qpdf takes that `/Size` and ignores the others),
+  and the catalog's `/Pages` is a page tree node (a dictionary, not
+  a stream, with `/Type /Pages`);
+- no cross-reference stream says its data is in another file (`/F`, `/FFilter`, `/FDecodeParms`); each has
+  `/Type /XRef`, a `/Length` that fits its data, written as a whole number, exactly as much data as its entries declare, and no syntax that
+  pdf.js and qpdf read differently;
 - every cross-reference table entry is written as ten digits, five digits and `n` or `f`, with single spaces between
   them and an end of line after (qpdf rebuilds a table otherwise), and no trailer has syntax that pdf.js and qpdf
   read differently;
-- in an encrypted file, the encryption dictionary has one reading, `/Filter /Standard`, whole numbers `/V`, `/R` and
-  `/P` (a version that goes with the revision: 1 with 2; 1, 2 or 3 with 3; 4 with 4; 5 with 5 and 6), a boolean `/EncryptMetadata` if any, a key `/Length` (if any) of 256 for version 5 and a multiple of 8 from 40
-  to 128 otherwise, `/O` and `/U` of 32 bytes (revisions 2 to 4) or 48 bytes with `/OE` and `/UE` of 32 bytes and,
-  for revision 6, `/Perms` of 16 bytes (hex strings with no character but hex digits and white space); every crypt
-  filter it names (`/StmF`, `/StrF`, `/EFF`) is `/Identity` or one
-  that `/CF` defines with `/CFM` `/None`, `/V2`, `/AESV2` or `/AESV3`; and an `/EFF`, if any, is the same as
-  `/StmF` (readers that ignore `/EFF` decrypt embedded files with `/StmF`);
 - when a file is counted: no object in force has a header that gives another generation than its cross-reference
   entry, no reference in a definition in force has another generation than its object, and no dictionary with
   `/EF` is found in a definition that is not in force (another revision, a hidden or a free object).
 
-Every object read on the way (the catalog, the root of the page tree, the `/Names` dictionary, every name-tree node, the `/AF` array, each file
-specification and the object that holds it, each `/EF` dictionary and stream, the encryption dictionary, and every
+Every object read on the way (the catalog, the root of the page tree, the `/Names` dictionary, every name-tree node,
+the `/AF` array, each file specification and the object that holds it, each `/EF` dictionary and stream, and every
 object a value used is referred through):
 
 - has one definition only, not one pdf.js gives up on, and no syntax that pdf.js and qpdf read differently (a key
-  that is not a name, a key without a value, a vertical tab), even where both readings hold the same entries;
+  that is not a name, a key without a value, a vertical tab, a reference written as `11 0R`, `20 0.0 R` or
+  `11.0 0 R`), even where both readings hold the same entries;
 - has a header written as every reader reads it (the numbers, then `obj`, with only spaces, tabs and ends of line
   between them: pdf.js takes a vertical tab or a form feed as part of a token);
-- is the one an in-use cross-reference entry leads to, and the references to it, its header and its entry (written
-  with a 10-digit offset and a 5-digit generation) give one generation (0 for a member of an object stream);
-- if it lies in an object stream, that stream does not say its data is in another file.
+- is the one an in-use cross-reference entry leads to, and the references to it, its header and its entry give one
+  generation (0 for a member of an object stream);
+- if it lies in an object stream, that stream does not say its data is in another file, and has a `/Length` that
+  fits its data, written as a whole number.
 
 In every dictionary read, no key read is repeated (`/EF`, `/F`, `/UF`, `/AFRelationship`, `/Type`, `/Subtype`,
-`/Length`, `/Filter`, `/DecodeParms`, `/DP`, `/Names`, `/Kids`, `/Limits`, `/EmbeddedFiles`, `/AF`, `/Root`,
-`/Encrypt`, `/ID` and the entries of the encryption dictionary). The catalog's `/Names` is a dictionary and its
-`/AF` an array of dictionaries, if present.
+`/Length`, `/Filter`, `/DecodeParms`, `/DP`, `/Names`, `/Kids`, `/Limits`, `/EmbeddedFiles`, `/AF`, `/Root`). The
+catalog's `/Names` is a dictionary and its `/AF` an array of dictionaries, if present.
 
 The name tree:
 
@@ -227,27 +236,29 @@ Each file specification:
 Each stream:
 
 - is given by one file specification only, through a reference to the stream itself (not through a chain);
-- has no `/F`, `/FFilter` or `/FDecodeParms` (data in another file), not both `/DecodeParms` and `/DP`, and no
-  `/Crypt` filter in any form; its `/Type`, if any, is `/EmbeddedFile`, and its `/Subtype`, if any, a name;
-- has a `/Filter`, if any, written directly as a name or an array of names, and no decode parameters: `/DecodeParms`
-  and `/DP` absent, null or an array of nulls. pdf.js and qpdf apply parameters differently in many shapes (a
-  predictor over a partial last row, parameters that do not have the shape of `/Filter`, indirect or non-integer
-  values, `/DP`), and an attached file never needs them;
-- has a `/Length` that matches its data (up to an end of line before `endstream`); when a second reading of the
-  stream holds that end of line too (with a `/Length` by reference), compressed data must decode to the same bytes
-  from both readings, and unfiltered data differs in size by that end of line for a reader that ignores `/Length`
-  (pdf.js and qpdf use it);
-- was decoded (`size` is not `null`), and ASCIIHex data in it has an even number of digits (pdf.js drops an odd
-  last digit, the standard reads it as followed by 0).
+- has no `/F`, `/FFilter` or `/FDecodeParms` (data in another file), not both `/DecodeParms` and `/DP`; its
+  `/Type`, if any, is `/EmbeddedFile`, and its `/Subtype`, if any, a name;
+- has a `/Length` written as a whole number in digits, directly or in the object a reference leads to (qpdf ignores
+  `13.0` or `+13` and looks for `endstream`), that matches its data (up to an end of line before `endstream`); with
+  a `/Length` by reference,
+  the reading by `/Length` and the reading up to `endstream` may differ by that end of line, and unfiltered data then
+  differs in size by it for a reader that ignores `/Length` (pdf.js and qpdf use it);
+- was decoded (`size` is not `null`).
 
 When `complete` is `false`, another reader may see other files or other values: do not rely on `files`.
 
 Files that are fine but report `complete: false` by these rules, so that a caller is not surprised:
 
+- an encrypted file (PDF/A forbids encryption, so a PDF/A e-invoice is not affected);
+- a file with bytes before `%PDF-` (a mail header, for example);
+- a file whose embedded files are stored with a filter other than `/FlateDecode` (ASCIIHex, ASCII85, LZW,
+  RunLength, a chain);
 - a file with an incremental update that rewrites anything the description reads (a signature, or an edit by some
   invoice toolkits, often rewrites the catalog): the object then has two definitions;
-- an encrypted file that is also linearised: its first-page trailer and its main trailer differ on `/Encrypt`;
-- a file that needed repair, for example one whose stream lengths are wrong.
+- a file that needed repair, for example one whose stream lengths are wrong;
+- a file that embeds an uncompressed PDF: the scan for object headers finds that PDF's own objects and trailer in
+  the stream data, as a reader that rebuilds the file would, and reports the file as repaired or naming another
+  catalog.
 
 ## `Limits` and `defaultLimits`
 

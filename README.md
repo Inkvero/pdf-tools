@@ -185,21 +185,29 @@ const ok =
 ```
 
 **What `complete` promises.** Detection counts what *any* reading of the file holds; a description can follow only
-one reading, the document in force. `complete` is `true` only when that reading is the one every reader that follows
-the file's structure arrives at: the files described are exactly the files counted, nothing is `unresolved`, the
-file did not need repair, every trailer agrees on the catalog and the encryption, and every object, key, name and
-stream read on the way has one reading only. [docs/api.md](docs/api.md#embeddedfiles) lists every rule. When it is
-`false`, another reader may see other files or other values: do not rely on `files`.
+one reading, the document in force. `complete` is `true` only for a plain file that every reader following its
+structure reads the same way. First the profile: the file is not encrypted, starts with `%PDF-` at byte 0, ends
+within about 1 KB of its last `startxref`, and stores each embedded file uncompressed or as one whole `/FlateDecode`
+stream without parameters. Then one reading of everything used: the files described are exactly the files counted,
+nothing is `unresolved`, the file did not need repair, the trailers agree on the catalog, and every object, key,
+name and stream read on the way has one reading only. [docs/api.md](docs/api.md#embeddedfiles) lists every rule.
+When it is `false`, another reader may see other files or other values: do not rely on `files`. `complete` is
+hardened by differential tests against pdf.js and qpdf on generated, mutated and real files; it is not a proof
+about every reader.
 
 **What it does not promise.** It says nothing about what the files contain, beyond the XML check. It is
-conservative: **a signed or incrementally updated file whose update rewrites the catalog, the root of the page tree,
-a file specification or anything else the description reads reports `complete: false`**, as does an encrypted file
-that is also linearised (its two trailers differ on `/Encrypt`), and any file with damage, an unusual encoding of a
-name, a crypt filter or decode parameters on an embedded file.
+conservative. These fine files report `complete: false`: **encrypted files** (their files are still listed,
+decrypted; PDF/A forbids encryption), files with bytes before `%PDF-`, attachments stored with a filter other than
+Flate, **signed or incrementally updated files whose update rewrites the catalog, the root of the page tree, a file
+specification or anything else the description reads**, files that needed repair, and files that embed an
+uncompressed PDF (its own objects are found in the stream data, as a rebuilding reader would find them).
 
-Each file is decoded under `maxStreamBytes` and `maxInflateBytes`. A file that cannot be decoded within them, or is
-damaged, has `size: null` (and the report is not complete); it never makes `open` fail. After one such file, no
-further file is decoded.
+Each stream is decoded and checked once, however many file specifications give it, under `maxStreamBytes` and
+`maxInflateBytes`. A file that cannot be decoded within them, or is damaged, has `size: null` (and the report is not
+complete); it never makes `open` fail. After one such file, no further file is decoded. The work this adds to
+`open` is bounded by `maxInflateBytes` of decompressed data plus the uncompressed data in the file, each read once
+and, for XML, checked once: up to about 95 MB of XML from a file of a few hundred kB, about 1.5 s on the machine of
+the measurements. A caller with a time limit tighter than that may see `TIMEOUT` on such a file where 0.1 did not.
 
 The XML check is strict and reads no DTD: a document with a DOCTYPE is never well-formed (`doctype: true`), so no
 entity is expanded and nothing is fetched. It accepts UTF-8 and UTF-16 with a byte order mark, XML 1.0 only, the
@@ -273,8 +281,8 @@ declares (`/Size`, `/Index`, `/N`, `/Count`); what the data holds is counted ins
 
 The work runs in short steps and gives the event loop a turn every few milliseconds; the time limit is checked
 inside steps too. An `AbortSignal` takes effect at the next turn. With the default limits the longest step measured
-on the hostile test files was 130 ms (scanning a 19 MB string), the slowest file took 0.9 s (1.6 s with six large
-embedded XML files to measure and check), and an abort took effect at most 40 ms late (the numbers are in
+on the hostile test files was 130 ms (scanning a 19 MB string), the slowest file took 0.9 s (1.6 s with about 95 MB
+of embedded XML to measure and check), and an abort took effect at most 40 ms late (the numbers are in
 [SECURITY.md](SECURITY.md#measured-worst-cases)). On a server, run `inspect` in a child process with its own heap
 limit, as shown in [docs/server.md](docs/server.md); a worker thread keeps the main thread free but does not
 reliably contain memory exhaustion.
