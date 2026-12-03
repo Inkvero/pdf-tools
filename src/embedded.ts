@@ -16,7 +16,7 @@
 
 import { PdfToolsError } from './errors.ts';
 import type { Definition, Reader } from './reader.ts';
-import { stringBytes, textOf } from './text.ts';
+import { plainText, stringBytes, textOf } from './text.ts';
 import type { EmbeddedFile, EmbeddedFiles } from './types.ts';
 import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import { checkXml } from './xml.ts';
@@ -147,10 +147,6 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   };
   /** The bytes of a string found, decrypted; null for anything else. */
   const keyBytes = (f: Found): Uint8Array | null => (f.value instanceof PdfString ? stringBytes(reader, f.value, f.holder) : null);
-  const text = (f: Found): string | null => {
-    const b = keyBytes(f);
-    return b === null ? null : textOf(b);
-  };
 
   // ---- the catalog: the one the trailer names, named the same by every trailer ----
   const root = follow(reader.trailer.Root, undefined);
@@ -253,6 +249,9 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
               continue;
             }
             const key = textOf(bytes);
+            // Covered by the key having to be the file name, whose text is checked the same way; kept so that
+            // a key is never trusted on its own.
+            if (!plainText(bytes)) incomplete('key-encoding');
             if (keys.length > 0 && compareBytes(keys[keys.length - 1], bytes) >= 0) incomplete('tree-order');
             if (texts.has(key)) incomplete('tree-duplicate');
             keys.push(bytes);
@@ -329,9 +328,13 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       const raw = once(d, key);
       if (raw === undefined) return null;
       const found = follow(raw, spec.holder);
-      const s = text(found);
-      if (s === null && found.value !== null) incomplete('name-not-string');
-      return s;
+      const bytes = keyBytes(found);
+      if (bytes === null) {
+        if (found.value !== null) incomplete('name-not-string');
+        return null;
+      }
+      if (!plainText(bytes)) incomplete('name-encoding');
+      return textOf(bytes);
     };
     const uf = read('UF');
     const f = read('F');

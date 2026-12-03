@@ -34,3 +34,38 @@ export function stringBytes(reader: Reader, s: PdfString, holder: Definition | u
   const bytes = s.bytes();
   return holder && reader.security && reader.encrypted(holder) ? decryptString(reader.security, holder.num, holder.gen, bytes) : bytes;
 }
+
+/**
+ * Whether every reader is bound to show text string `b` as `textOf(b)`. Not when readers decode it
+ * differently: a UTF-16LE byte order mark (some readers take it, others read PDFDocEncoding), UTF-16BE of an
+ * odd length or with an unpaired surrogate, a UTF-8 byte order mark before bytes that are not UTF-8, or a
+ * PDFDocEncoding code that is not defined (0x7F, 0x9F, 0xAD); nor when the text holds a control character
+ * (C0, DEL or C1: language escapes and NULs are dropped or cut at by some readers) or a backslash (some
+ * readers show it as a path separator).
+ */
+export function plainText(b: Uint8Array): boolean {
+  if (b[0] === 0xff && b[1] === 0xfe) return false;
+  let text: string;
+  if (b[0] === 0xfe && b[1] === 0xff) {
+    if (b.length % 2 !== 0) return false;
+    try {
+      text = new TextDecoder('utf-16be', { fatal: true, ignoreBOM: true }).decode(b.subarray(2));
+    } catch {
+      return false;
+    }
+  } else if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) {
+    try {
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(b.subarray(3));
+    } catch {
+      return false;
+    }
+  } else {
+    for (const c of b) if (c === 0x7f || c === 0x9f || c === 0xad) return false;
+    text = textOf(b);
+  }
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i);
+    if (c < 0x20 || (c >= 0x7f && c <= 0x9f) || c === 0x5c) return false;
+  }
+  return true;
+}
