@@ -61,8 +61,9 @@ The inspection holds **counts and flags only**. It never contains a script, a UR
 any other text from the file, and neither do error messages. The text of the metadata is available separately, and
 only on request, from `open(...)` then `doc.readMetadata()`.
 
-`open(bytes, options?)` resolves to a `PdfDoc` with `pageCount`, `inspect()` and `readMetadata()`. All the reading
-happens in `open`, under the limits; the methods only return copies of what was read.
+`open(bytes, options?)` resolves to a `PdfDoc` with `pageCount`, `inspect()`, `readMetadata()` and
+`readEmbeddedFiles()`. All the reading happens in `open`, under the limits; the methods only return copies of what
+was read.
 
 The full API is in [docs/api.md](docs/api.md).
 
@@ -156,6 +157,49 @@ active content.
 A count says that something is there, not that it is harmful: `uri` counts ordinary links too. A strict upload
 check refuses a file when any count is above zero; a looser one can allow `uri`.
 
+## Embedded files and e-invoices
+
+`inspect()` counts embedded files. To decide about them one by one, `readEmbeddedFiles()` describes each embedded
+file of the document: its name, the media type and relationship the file declares, its size after decoding, and
+whether the document's attachment list (the `/EmbeddedFiles` name tree) and its associated files (the catalog's
+`/AF`) list it. `readMetadata().eInvoice` is what the XMP metadata declares about an embedded e-invoice in the
+Factur-X or ZUGFeRD extension schema (XRechnung included, in the Factur-X schema); like `pdfa`, it is declared, not
+validated.
+
+```ts
+const pdf = await open(bytes);
+const report = pdf.inspect();
+const { files, complete } = pdf.readEmbeddedFiles();
+const invoice = pdf.readMetadata().eInvoice;
+
+// Accept a PDF/A-3 e-invoice that carries its invoice XML and nothing else.
+const [xml] = files;
+const ok =
+  report.active.embeddedFile === 1 &&
+  complete &&
+  files.length === 1 &&
+  invoice !== null &&
+  xml.name === invoice.documentFileName &&
+  xml.mediaType === 'text/xml' &&
+  ['Data', 'Source', 'Alternative'].includes(xml.relationship ?? '') &&
+  xml.inNameTree &&
+  xml.inAssociatedFiles &&
+  report.pdfa?.part === 3;
+```
+
+Detection counts what *any* reading of the file holds; a description can follow only one reading, the document in
+force. `complete` says whether that is the whole story: `true` only when the files described are exactly the files
+counted, nothing counts as `unresolved`, the file did not need repair, and every object and key read on the way has
+one reading only (no other definition in an earlier revision or hidden in the file, no repeated key, `/F` and `/UF`
+giving the same name, one file specification for each stream, the name in the attachment list matching the file
+name, the stream's `/Length` matching its data). When it is `false`, another reader may see other files or other
+values: do not rely on `files`. A document signed or edited by an incremental update that rewrites an object on the
+way (the catalog, for example) is therefore not complete.
+
+Each file is decoded only to measure its size, under `maxStreamBytes` and `maxInflateBytes`; its data is not kept.
+A file that cannot be decoded within them, or is damaged, has `size: null` (and the report is not complete); it
+never makes `open` fail. After one such file, no further file is decoded.
+
 ## Limits
 
 Every call is bounded. Past a limit it rejects with `PdfToolsError('LIMIT_EXCEEDED')` (`TIMEOUT` for the time),
@@ -178,8 +222,8 @@ Every call is bounded. Past a limit it rejects with `PdfToolsError('LIMIT_EXCEED
 await inspect(bytes, { limits: { maxPages: 50, timeoutMs: 2_000 }, signal: AbortSignal.timeout(5_000) });
 ```
 
-Only the streams the library must read are decompressed: object streams, cross-reference streams and the XMP
-metadata stream. Page contents, images and fonts are never decoded. Nothing is allocated from a count the file
+Only the streams the library must read are decompressed: object streams, cross-reference streams, the XMP
+metadata stream, and embedded files (to measure them). Page contents, images and fonts are never decoded. Nothing is allocated from a count the file
 declares (`/Size`, `/Index`, `/N`, `/Count`); what the data holds is counted instead.
 
 The work runs in short steps and gives the event loop a turn every few milliseconds; the time limit is checked
@@ -238,7 +282,8 @@ sequence of objects find, which is every object a reader could reach.
   fonts made to attack a viewer's decoders.
 - **It does not validate PDF/A.** `pdfa` is what the file claims in its XMP metadata. Use veraPDF to validate.
 - **It does not check signatures** (planned).
-- **It does not look inside embedded files.** An embedded file is counted, not opened.
+- **It does not look inside embedded files.** An embedded file is counted and described, and decoded only to
+  measure its size; what it contains is not inspected.
 - **It does not run or analyse scripts.** A script is counted, whatever it does.
 - **It does not change the file.** Removing active content comes in a later version.
 

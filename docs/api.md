@@ -3,8 +3,8 @@
 ```ts
 import { open, inspect, defaultLimits, PdfToolsError } from '@inkvero/pdf-tools';
 import type {
-  PdfDoc, Inspection, Metadata, OpenOptions, Limits, ActiveKind, ActiveCounts, PageSize, InfoField,
-  PdfToolsErrorCode, PdfToolsErrorDetails,
+  PdfDoc, Inspection, Metadata, EInvoiceClaim, EmbeddedFiles, EmbeddedFile, OpenOptions, Limits, ActiveKind,
+  ActiveCounts, PageSize, InfoField, PdfToolsErrorCode, PdfToolsErrorDetails,
 } from '@inkvero/pdf-tools';
 ```
 
@@ -33,6 +33,7 @@ problem.
 | `pageCount: number` | the number of pages |
 | `inspect(): Inspection` | a fresh copy of the inspection |
 | `readMetadata(): Metadata` | a fresh copy of the metadata text |
+| `readEmbeddedFiles(): EmbeddedFiles` | a fresh copy of the description of the embedded files |
 
 The methods do no further parsing; everything was read by `open`.
 
@@ -76,6 +77,77 @@ Text from the file; treat it as untrusted input.
 | --- | --- |
 | `info` | `Partial<Record<InfoField, string>>`: the standard Info entries (`Title`, `Author`, `Subject`, `Keywords`, `Creator`, `Producer`, `CreationDate`, `ModDate`, `Trapped`), decrypted and decoded (UTF-16BE, UTF-8 or PDFDocEncoding) |
 | `xmp` | `string \| null`: the XMP packet |
+| `eInvoice` | `EInvoiceClaim \| null`: the e-invoice the XMP packet declares (see below) |
+
+### `EInvoiceClaim`
+
+The properties of an invoice extension schema in the XMP packet. Declared, not validated.
+
+| Field | |
+| --- | --- |
+| `schema` | the namespace the properties are in: `'factur-x'` (`urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#`: Factur-X 1.0, ZUGFeRD 2.1 and later, XRechnung in either), `'zugferd-2.0'` (`urn:zugferd:pdfa:CrossIndustryDocument:invoice:2p0#`) or `'zugferd-1.0'` (`urn:ferd:pdfa:CrossIndustryDocument:invoice:1p0#`) |
+| `documentType` | `string \| null`: `DocumentType`, for example `'INVOICE'` |
+| `documentFileName` | `string \| null`: `DocumentFileName`, the name of the embedded invoice XML, for example `'factur-x.xml'` |
+| `version` | `string \| null`: `Version` |
+| `conformanceLevel` | `string \| null`: `ConformanceLevel`, the profile, for example `'EN 16931'`, `'BASIC'` or `'XRECHNUNG'` |
+
+Any prefix bound to one of the namespaces counts, with the properties written as elements or as attributes. The
+namespace is compared without regard to case (early Factur-X samples spell it in lower case). Values are trimmed;
+entities in them are not decoded. Comments are skipped. Order-X (`urn:factur-x:pdfa:CrossIndustryDocument:1p0#`)
+declares an order, not an invoice, and is not read.
+
+`eInvoice` is `null` when the packet declares no invoice, and also when it does not say one thing for sure:
+properties in more than one of the namespaces, one property given twice with different values, an invoice
+namespace bound as the default namespace, a prefix bound both to an invoice namespace and to another one, a value
+that holds markup, or a packet with a CDATA section, a DOCTYPE or a tag that does not end.
+
+## `EmbeddedFiles`
+
+Text from the file; treat it as untrusted input.
+
+| Field | |
+| --- | --- |
+| `files` | `EmbeddedFile[]`: each embedded file stream that a file specification's `/EF` gives in the document in force, ordered by the object number of the stream. File specifications are found everywhere: in the `/EmbeddedFiles` name tree, in `/AF` arrays, on file attachment annotations, and in any other dictionary with an `/EF` entry. A file specification whose `/EF` gives one stream as `/F` and `/UF` is one file; if they lead to different streams, each is an entry |
+| `complete` | `boolean`: whether `files` is the whole story (see below) |
+
+`EmbeddedFile`:
+
+| Field | |
+| --- | --- |
+| `name` | `string \| null`: the file specification's `/UF`, else `/F`, decrypted and decoded (UTF-16BE, UTF-8 or PDFDocEncoding) |
+| `mediaType` | `string \| null`: the stream's `/Subtype`, for example `'text/xml'` |
+| `relationship` | `string \| null`: the file specification's `/AFRelationship`, for example `'Data'`, `'Source'`, `'Alternative'`, `'Supplement'` |
+| `size` | `number \| null`: bytes after decoding; `null` when the data cannot be decoded within `maxStreamBytes` and `maxInflateBytes`, is damaged or uses a filter this library does not decode |
+| `inNameTree` | `boolean`: the `/EmbeddedFiles` name tree (the document's list of attachments) lists the file specification |
+| `inAssociatedFiles` | `boolean`: the catalog's `/AF` array lists the file specification (a file associated with the whole document) |
+
+Each file is decoded only to measure it, and its data is not kept. Decoding counts against `maxStreamBytes` and
+`maxInflateBytes`; a file over them, or damaged, has `size: null` and never makes `open` fail. After one file that
+cannot be decoded, no further file is decoded (their sizes are `null` too), so that many of them cannot add up.
+
+`complete` is `true` only when all of these hold:
+
+- the files described are exactly the embedded files `inspect().active.embeddedFile` counts, and `active.unresolved`
+  is 0;
+- the file did not need repair (`structure.repaired` is `false`);
+- every object read on the way (the catalog, the name tree, the `/AF` array, each file specification and the object
+  that holds it, each `/EF` dictionary and stream, and every object a value used is referred through) has one
+  definition only, found through the cross-reference chain, and no second reading of its syntax that differs; and
+  every trailer names the same catalog;
+- no key read is repeated in its dictionary (`/EF`, `/F`, `/UF`, `/AFRelationship`, `/Type`, `/Subtype`,
+  `/Length`, `/Filter`, `/DecodeParms`, `/Names`, `/Kids`, `/EmbeddedFiles`, `/AF`);
+- each file specification has a name, and `/F` and `/UF` give the same one; it has no `/DOS`, `/Mac`, `/Unix`,
+  `/RF` or `/FS`; its `/EF` holds only `/F` and `/UF`, both references, leading to one stream; its `/Type`, if any,
+  is `/Filespec`;
+- the name tree is made of dictionaries without loops, no deeper than `maxDepth`, each node with `/Kids` or
+  `/Names` but not both; it lists each file specification once, under the file's name; it and `/AF` list only file
+  specifications described here, `/AF` each once;
+- each stream is given by one file specification only, has no `/F`, `/FFilter` or `/FDecodeParms` (data in another
+  file), its `/Type`, if any, is `/EmbeddedFile`, its `/Length` matches its data (up to an end of line before
+  `endstream`), and it was decoded (`size` is not `null`);
+- no dictionary with `/EF` is found in a definition that is not in force.
+
+When `complete` is `false`, another reader may see other files or other values: do not rely on `files`.
 
 ## `Limits` and `defaultLimits`
 
