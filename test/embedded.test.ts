@@ -35,15 +35,19 @@ async function report(bytes: Uint8Array, options?: OpenOptions): Promise<Report>
   return { files: pdf.readEmbeddedFiles(), eInvoice: pdf.readMetadata().eInvoice, inspection: pdf.inspect() };
 }
 
-const file = (name: string, more: Partial<EmbeddedFile> = {}): EmbeddedFile => ({
-  name,
-  mediaType: 'text/xml',
-  relationship: 'Data',
-  size: XML_SIZE,
-  inNameTree: true,
-  inAssociatedFiles: true,
-  ...more,
-});
+/** What the XML check says about INVOICE_XML. */
+const INVOICE_CHECK: EmbeddedFile['xml'] = {
+  wellFormed: true,
+  doctype: false,
+  root: { name: 'CrossIndustryInvoice', namespace: 'urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100' },
+};
+
+/** An entry as attachmentDoc writes it: the XML check is there for INVOICE_XML declared as text/xml and decoded. */
+const file = (name: string, more: Partial<EmbeddedFile> = {}): EmbeddedFile => {
+  const f: EmbeddedFile = { name, mediaType: 'text/xml', relationship: 'Data', size: XML_SIZE, inNameTree: true, inAssociatedFiles: true, xml: null, ...more };
+  if (!('xml' in more)) f.xml = f.mediaType === 'text/xml' && f.size === XML_SIZE ? INVOICE_CHECK : null;
+  return f;
+};
 
 const claim = (k: (typeof INVOICE_KINDS)[number]): EInvoiceClaim => ({
   schema: k.schema,

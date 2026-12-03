@@ -1,0 +1,299 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The well-formedness check of embedded XML files: a table of well-formed and malformed documents, documents
+// with a DOCTYPE (entities are never expanded), very deep and very large documents, encodings, and a seeded
+// differential fuzz against saxes, a strict non-validating parser: whatever saxes rejects is rejected here too.
+
+import { SaxesParser } from 'saxes';
+import { open, type EmbeddedFile, type OpenOptions } from '../src/index.ts';
+import { attachmentDoc, type Attachment } from './support/attachments.ts';
+import { expectCode } from './support/tools.ts';
+
+type Check = EmbeddedFile['xml'];
+
+const utf8 = (s: string): Uint8Array => new Uint8Array(Buffer.from(s, 'utf8'));
+const utf16 = (s: string, order: 'be' | 'le'): Uint8Array => {
+  const le = Buffer.from(s, 'utf16le');
+  if (order === 'be') le.swap16();
+  return new Uint8Array(Buffer.concat([Buffer.from(order === 'be' ? [0xfe, 0xff] : [0xff, 0xfe]), le]));
+};
+
+/** The XML checks of documents, each embedded as a file of `mediaType`, all in one PDF. */
+async function checks(docs: (string | Uint8Array)[], mediaType: string | null = 'text/xml', more: Partial<Attachment> = {}, options?: OpenOptions): Promise<Check[]> {
+  const attachments = docs.map((d, i) => ({ name: `f${i}.xml`, content: typeof d === 'string' ? utf8(d) : d, mediaType, ...more }));
+  const pdf = await open(attachmentDoc({ attachments }), options);
+  return pdf.readEmbeddedFiles().files.map((f) => f.xml);
+}
+const check = async (doc: string | Uint8Array, mediaType: string | null = 'text/xml'): Promise<Check> => (await checks([doc], mediaType))[0];
+
+const ok = (name: string, namespace: string | null = null): Check => ({ wellFormed: true, doctype: false, root: { name, namespace } });
+const BAD: Check = { wellFormed: false, doctype: false, root: null };
+const DOCTYPE: Check = { wellFormed: false, doctype: true, root: null };
+
+const WELL_FORMED: [string, string | Uint8Array, Check][] = [
+  ['an empty element', '<a/>', ok('a')],
+  ['an XML declaration', '<?xml version="1.0"?><a/>', ok('a')],
+  ['a full declaration', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<a/>\n', ok('a')],
+  ['a declaration in single quotes, lower-case encoding', "<?xml version='1.0' encoding='utf-8'?><a></a>", ok('a')],
+  ['comments and processing instructions everywhere', '<!-- c --><?pi data?>\n<a><!--x--><?p?></a><!-- end -->\n<?q?>', ok('a')],
+  ['CDATA with markup characters', '<a><![CDATA[<b>&]]]]></a>', ok('a')],
+  ['attributes with references', `<a x="1" y='2' z="&lt;&amp;&#65;&#x42;&quot;&apos;&gt;"/>`, ok('a')],
+  ['a prefixed root', '<inv:Invoice xmlns:inv="urn:example:invoice"><inv:Line/></inv:Invoice>', ok('Invoice', 'urn:example:invoice')],
+  ['a default namespace', '<a xmlns="urn:example:y"><b/></a>', ok('a', 'urn:example:y')],
+  ['an empty default namespace', '<a xmlns=""/>', ok('a')],
+  ['the xml prefix', '<a xml:lang="de">x</a>', ok('a')],
+  ['non-ASCII names and text', '<café été="ü">ß – 😀</café>', ok('café')],
+  [']] and > in text', '<a>]] > ] ]></a>'.replace(']]>', ']] >'), ok('a')],
+  ['character references beyond the BMP', '<a>&#x1F600;&#128512;</a>', ok('a')],
+  ['nested elements with text', '<a>t<b>u<c/>v</b>w</a>', ok('a')],
+  ['whitespace inside tags', '<a  x = "1"\n\ty="2" ></a >', ok('a')],
+  ['a UTF-8 byte order mark', new Uint8Array([0xef, 0xbb, 0xbf, ...utf8('<?xml version="1.0" encoding="UTF-8"?><a/>')]), ok('a')],
+  ['UTF-16BE with a byte order mark', utf16('<?xml version="1.0" encoding="UTF-16"?><a>é</a>', 'be'), ok('a')],
+  ['UTF-16LE with a byte order mark, no declaration', utf16('<a>é</a>', 'le'), ok('a')],
+  ['a DOCTYPE inside a comment is text', '<!-- <!DOCTYPE a> --><a/>', ok('a')],
+];
+
+const MALFORMED: [string, string | Uint8Array, Check][] = [
+  ['nothing', '', BAD],
+  ['only whitespace', ' \n', BAD],
+  ['text only', 'invoice', BAD],
+  ['an element not closed', '<a>', BAD],
+  ['mismatched tags', '<a></b>', BAD],
+  ['crossed tags', '<a><b></a></b>', BAD],
+  ['two roots', '<a/><b/>', BAD],
+  ['text after the root', '<a/>text', BAD],
+  ['a reference after the root', '<a/>&amp;', BAD],
+  ['text before the root', 'x<a/>', BAD],
+  ['a repeated attribute', '<a x="1" x="2"/>', BAD],
+  ['an unquoted attribute', '<a x=1/>', BAD],
+  ['an attribute without a value', '<a x/>', BAD],
+  ['attributes without space between them', '<a x="1"y="2"/>', BAD],
+  ['< in an attribute value', '<a x="<"/>', BAD],
+  ['an undeclared entity', '<a>&foo;</a>', BAD],
+  ['a bare &', '<a>&</a>', BAD],
+  ['& without ;', '<a>&amp</a>', BAD],
+  ['a character reference to NUL', '<a>&#0;</a>', BAD],
+  ['a character reference to a surrogate', '<a>&#xD800;</a>', BAD],
+  ['a character reference past Unicode', '<a>&#x110000;</a>', BAD],
+  ['an empty character reference', '<a>&#;</a>', BAD],
+  ['an empty hex character reference', '<a>&#x;</a>', BAD],
+  ['a huge character reference', `<a>&#${'9'.repeat(400)};</a>`, BAD],
+  [']]> in text', '<a>]]></a>', BAD],
+  ['-- in a comment', '<a><!-- a -- b --></a>', BAD],
+  ['a comment ending in --->', '<a><!-- a ---></a>', BAD],
+  ['a comment not closed', '<a/><!-- x', BAD],
+  ['CDATA not closed', '<a><![CDATA[x</a>', BAD],
+  ['CDATA outside the root', '<![CDATA[x]]><a/>', BAD],
+  ['XML 1.1', '<?xml version="1.1"?><a/>', BAD],
+  ['a declaration without a version', '<?xml encoding="UTF-8"?><a/>', BAD],
+  ['a declaration with entries out of order', '<?xml encoding="UTF-8" version="1.0"?><a/>', BAD],
+  ['a declared encoding this check does not read', '<?xml version="1.0" encoding="ISO-8859-1"?><a/>', BAD],
+  ['UTF-16 declared, UTF-8 bytes', '<?xml version="1.0" encoding="UTF-16"?><a/>', BAD],
+  ['UTF-8 declared, UTF-16 bytes', utf16('<?xml version="1.0" encoding="UTF-8"?><a/>', 'be'), BAD],
+  ['a declaration after whitespace', ' <?xml version="1.0"?><a/>', BAD],
+  ['a declaration after the root', '<a/><?xml version="1.0"?>', BAD],
+  ['a processing instruction named XML', '<a><?XML x?></a>', BAD],
+  ['a processing instruction without a target', '<a><? x?></a>', BAD],
+  ['invalid UTF-8', new Uint8Array([0x3c, 0x61, 0x3e, 0xff, 0x3c, 0x2f, 0x61, 0x3e]), BAD],
+  ['an overlong UTF-8 sequence', new Uint8Array([0x3c, 0x61, 0x3e, 0xc0, 0xbc, 0x3c, 0x2f, 0x61, 0x3e]), BAD],
+  ['UTF-16 without a byte order mark', utf16('<a/>', 'be').subarray(2), BAD],
+  ['UTF-16 with an odd number of bytes', new Uint8Array([...utf16('<a/>', 'be'), 0x00]), BAD],
+  ['a control character', '<a>\u0001</a>', BAD],
+  ['a NUL in text', '<a>\u0000</a>', BAD],
+  ['U+FFFE', '<a>￾</a>', BAD],
+  ['a name starting with a digit', '<1a/>', BAD],
+  ['a name starting with -', '<-a/>', BAD],
+  ['space after <', '< a/>', BAD],
+  ['an unbound prefix on the root', '<p:a/>', BAD],
+  ['a root name with two colons', '<a:b:c xmlns:a="urn:x"/>', BAD],
+  ['a root bound to the xmlns prefix', '<xmlns:a/>', BAD],
+  ['an end tag with attributes', '<a></a x="1">', BAD],
+];
+
+const DOCTYPES: [string, string][] = [
+  ['an external entity (XXE)', '<?xml version="1.0"?><!DOCTYPE a [<!ENTITY x SYSTEM "file:///etc/passwd">]><a>&x;</a>'],
+  [
+    'entity expansion (billion laughs)',
+    `<?xml version="1.0"?><!DOCTYPE lolz [<!ENTITY lol "lol">${Array.from({ length: 9 }, (_, i) => `<!ENTITY lol${i + 1} "${`&lol${i === 0 ? '' : i};`.repeat(10)}">`).join('')}]><lolz>&lol9;</lolz>`,
+  ],
+  ['an external DTD', '<!DOCTYPE a SYSTEM "http://example.invalid/a.dtd"><a/>'],
+  ['a plain DOCTYPE', '<!DOCTYPE a><a/>'],
+  ['a DOCTYPE after a comment', '<!-- x --><!DOCTYPE a []><a/>'],
+];
+
+describe('the XML check: well-formed documents', () => {
+  it.each(WELL_FORMED)('%s', async (_name, doc, expected) => {
+    expect(await check(doc)).toEqual(expected);
+  });
+});
+
+describe('the XML check: malformed documents', () => {
+  it.each(MALFORMED)('%s', async (_name, doc, expected) => {
+    expect(await check(doc)).toEqual(expected);
+  });
+});
+
+describe('the XML check: documents with a DOCTYPE are never well-formed, and nothing is expanded', () => {
+  it.each(DOCTYPES)('%s', async (_name, doc) => {
+    expect(await check(doc)).toEqual(DOCTYPE);
+  });
+});
+
+describe('which files are checked', () => {
+  const doc = '<a/>';
+  it('text/xml, application/xml and +xml types, in any case', async () => {
+    for (const type of ['text/xml', 'application/xml', 'application/vnd.example+xml', 'Text/XML', 'image/svg+xml']) {
+      expect(await check(doc, type), type).toEqual(ok('a'));
+    }
+  });
+
+  it('other types and no type are not checked', async () => {
+    for (const type of ['application/octet-stream', 'text/plain', 'application/xml-dtd', 'text/xmlx', null]) {
+      expect(await check(doc, type), String(type)).toBeNull();
+    }
+  });
+
+  it('a file that is not decoded is not checked', async () => {
+    const [x] = await checks(['<a/>'], 'text/xml', { raw: new Uint8Array([1, 2, 3]) });
+    expect(x).toBeNull();
+  });
+
+  it('the check is the same whether the data is compressed or not', async () => {
+    expect(await checks(['<a/>', '<a>'], 'text/xml', { plain: true })).toEqual(await checks(['<a/>', '<a>'], 'text/xml'));
+  });
+});
+
+describe('the XML check, bounded', () => {
+  it('100 000 levels of nesting', async () => {
+    const deep = `${'<a>'.repeat(100_000)}${'</a>'.repeat(100_000)}`;
+    expect(await check(deep)).toEqual(ok('a'));
+    expect(await check(`${'<a>'.repeat(100_000)}${'</a>'.repeat(99_999)}`)).toEqual(BAD);
+  });
+
+  it('a flat document of 19 MB within the default time limit', async () => {
+    const item = '<item id="1" kind="x">text &amp; more</item>\n';
+    const doc = `<?xml version="1.0"?><list xmlns="urn:example:list">${item.repeat(Math.floor(19_000_000 / item.length))}</list>`;
+    const started = performance.now();
+    expect(await check(doc)).toEqual(ok('list', 'urn:example:list'));
+    expect(performance.now() - started).toBeLessThan(10_000);
+  });
+
+  /** Six documents of 18 MB, each quick to decompress and slow to check: made before the clock starts. */
+  const slow = (): Uint8Array => {
+    const doc = utf8(`<a>${'<b x="1">t</b>'.repeat(1_200_000)}</a>`);
+    return attachmentDoc({ attachments: Array.from({ length: 6 }, (_, i) => ({ name: `f${i}.xml`, content: doc })) });
+  };
+
+  it('a timeout while XML is checked is a TIMEOUT', async () => {
+    const bytes = slow();
+    await expectCode(open(bytes, { limits: { timeoutMs: 300, maxInflateBytes: 1e9 } }), 'TIMEOUT');
+  });
+
+  it('an abort while XML is checked is ABORTED', async () => {
+    const bytes = slow();
+    await expectCode(open(bytes, { limits: { timeoutMs: 60_000, maxInflateBytes: 1e9 }, signal: AbortSignal.timeout(300) }), 'ABORTED');
+  });
+});
+
+// ---- against saxes --------------------------------------------------------------------------------------
+
+/** Whether saxes (strict, non-validating, namespaces not checked) reads the document without an error. */
+function saxesAccepts(text: string): boolean {
+  const parser = new SaxesParser({ xmlns: false });
+  let accepted = true;
+  parser.on('error', () => {
+    accepted = false;
+  });
+  try {
+    parser.write(text).close();
+  } catch {
+    accepted = false;
+  }
+  return accepted;
+}
+
+/**
+ * Where this check is stricter than saxes, by design: a DOCTYPE, an XML version other than 1.0, a declared
+ * encoding other than UTF-8 for UTF-8 bytes, and the namespace of the root (an unbound prefix, a name that is
+ * not a qualified name).
+ */
+function stricterByDesign(text: string): boolean {
+  if (/<!DOCTYPE/.test(text)) return true;
+  const decl = /^<\?xml\s[^]*?\?>/.exec(text)?.[0] ?? '';
+  if (/version\s*=\s*["'](?!1\.0["'])/.test(decl)) return true;
+  if (/encoding\s*=\s*["'](?!utf-8["'])/i.test(decl)) return true;
+  const root = /<([^\s/>!?]+)/.exec(text.replace(/<!--[^]*?-->|<\?[^]*?\?>/g, ''))?.[1] ?? '';
+  return root.includes(':');
+}
+
+function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const SEED = Number(process.env.FUZZ_SEED ?? 20261203);
+const CASES = Number(process.env.FUZZ_CASES ?? 3000);
+
+/** Pieces of XML, well-formed and not, that the generator puts together. */
+const PIECES = [
+  '<a>', '</a>', '<b x="1">', '</b>', '<c/>', '<p:d xmlns:p="urn:x">', '</p:d>', 'text', ' ', '\n', '&amp;', '&lt;', '&#65;', '&#x10FFFF;', '&#xFFFE;',
+  '&bogus;', '&', '<', '>', ']]>', '<![CDATA[', ']]>', '<!--', '-->', '--', '<?pi x?>', '<?xml version="1.0"?>', '<!DOCTYPE a>', 'é', '😀', '\u0001',
+  '<e a="1" a="2"/>', "<f g='h'/>", '<g h="<"/>', '"', "'", '=', '/', '<1/>', '<:a/>', '<a:b/>', '﻿', '\r\n', '<h xmlns="urn:y">', '</h>',
+];
+const SEEDS = ['<a/>', '<?xml version="1.0" encoding="UTF-8"?>\n<a x="1"><b>t</b><!-- c --><![CDATA[d]]></a>\n', '<r xmlns="urn:r"><s y="&amp;">&#x41;</s></r>'];
+
+function generate(r: () => number): string {
+  const pick = <T>(l: readonly T[]): T => l[Math.floor(r() * l.length)];
+  if (r() < 0.5) {
+    // Put pieces together.
+    let s = '';
+    const n = 1 + Math.floor(r() * 12);
+    for (let i = 0; i < n; i += 1) s += pick(PIECES);
+    return s;
+  }
+  // Mutate a well-formed document: insert, delete or repeat a piece.
+  let s = pick(SEEDS);
+  const rounds = 1 + Math.floor(r() * 3);
+  for (let k = 0; k < rounds; k += 1) {
+    const at = Math.floor(r() * (s.length + 1));
+    const op = r();
+    if (op < 0.5) s = s.slice(0, at) + pick(PIECES) + s.slice(at);
+    else if (op < 0.8) s = s.slice(0, at) + s.slice(at + 1 + Math.floor(r() * 4));
+    else s = s.slice(0, at) + s.slice(at, at + 6) + s.slice(at);
+  }
+  return s;
+}
+
+describe('the XML check against saxes', () => {
+  it(`${CASES} generated documents (seed ${SEED}): never more lenient than saxes; stricter only by design`, async () => {
+    const r = rng(SEED);
+    const docs = Array.from({ length: CASES }, () => generate(r));
+    const ours: Check[] = [];
+    // Many documents per PDF, so the test runs quickly.
+    for (let i = 0; i < docs.length; i += 100) ours.push(...(await checks(docs.slice(i, i + 100), 'text/xml', { plain: true })));
+    let accepted = 0;
+    let rejected = 0;
+    for (const [i, doc] of docs.entries()) {
+      const theirs = saxesAccepts(doc);
+      const mine = ours[i];
+      expect(mine, JSON.stringify(doc)).not.toBeNull();
+      if (!theirs) {
+        rejected += 1;
+        expect(mine!.wellFormed, `saxes rejects ${JSON.stringify(doc)}`).toBe(false);
+      } else {
+        accepted += 1;
+        if (!mine!.wellFormed) expect(stricterByDesign(doc), `only this check rejects ${JSON.stringify(doc)}`).toBe(true);
+      }
+    }
+    // Both kinds are well represented.
+    expect(accepted).toBeGreaterThan(CASES / 20);
+    expect(rejected).toBeGreaterThan(CASES / 4);
+  }, 120_000);
+});
