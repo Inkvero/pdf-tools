@@ -42,6 +42,9 @@ const WELL_FORMED: [string, string | Uint8Array, Check][] = [
   ['a prefixed root', '<inv:Invoice xmlns:inv="urn:example:invoice"><inv:Line/></inv:Invoice>', ok('Invoice', 'urn:example:invoice')],
   ['a default namespace', '<a xmlns="urn:example:y"><b/></a>', ok('a', 'urn:example:y')],
   ['an empty default namespace', '<a xmlns=""/>', ok('a')],
+  ['a namespace with references', '<a xmlns="urn:&#x61;&amp;b"/>', ok('a', 'urn:a&b')],
+  ['a namespace with white space, normalised', '<p:a xmlns:p="urn:a\tb\r\nc"/>', ok('a', 'urn:a b c')],
+  ['a namespace with a character reference to a tab, kept', '<a xmlns="urn:a&#9;b"/>', ok('a', 'urn:a\tb')],
   ['the xml prefix', '<a xml:lang="de">x</a>', ok('a')],
   ['non-ASCII names and text', '<café été="ü">ß – 😀</café>', ok('café')],
   [']] and > in text', '<a>]] > ] ]></a>'.replace(']]>', ']] >'), ok('a')],
@@ -213,6 +216,25 @@ function saxesAccepts(text: string): boolean {
   return accepted;
 }
 
+/** The root element as saxes with namespaces reports it, when saxes reads the document without an error. */
+function saxesRoot(text: string): { name: string; namespace: string | null } | null {
+  const parser = new SaxesParser({ xmlns: true });
+  let root: { name: string; namespace: string | null } | null = null;
+  let accepted = true;
+  parser.on('error', () => {
+    accepted = false;
+  });
+  parser.on('opentag', (tag) => {
+    root ??= { name: tag.local ?? tag.name, namespace: tag.uri || null };
+  });
+  try {
+    parser.write(text).close();
+  } catch {
+    accepted = false;
+  }
+  return accepted ? root : null;
+}
+
 /**
  * Where this check is stricter than saxes, by design: a DOCTYPE, an XML version other than 1.0, a declared
  * encoding other than UTF-8 for UTF-8 bytes, and the namespace of the root (an unbound prefix, a name that is
@@ -245,7 +267,7 @@ const CASES = Number(process.env.FUZZ_CASES ?? 3000);
 const PIECES = [
   '<a>', '</a>', '<b x="1">', '</b>', '<c/>', '<p:d xmlns:p="urn:x">', '</p:d>', 'text', ' ', '\n', '&amp;', '&lt;', '&#65;', '&#x10FFFF;', '&#xFFFE;',
   '&bogus;', '&', '<', '>', ']]>', '<![CDATA[', ']]>', '<!--', '-->', '--', '<?pi x?>', '<?xml version="1.0"?>', '<!DOCTYPE a>', 'é', '😀', '\u0001',
-  '<e a="1" a="2"/>', "<f g='h'/>", '<g h="<"/>', '"', "'", '=', '/', '<1/>', '<:a/>', '<a:b/>', '\ufeff', '\r\n', '<h xmlns="urn:y">', '</h>',
+  'xmlns="urn:&#x61;"', 'xmlns:p="a&amp;\tb"', ' xmlns="u\r\nv"', '<e a="1" a="2"/>', "<f g='h'/>", '<g h="<"/>', '"', "'", '=', '/', '<1/>', '<:a/>', '<a:b/>', '\ufeff', '\r\n', '<h xmlns="urn:y">', '</h>',
 ];
 const SEEDS = ['<a/>', '<?xml version="1.0" encoding="UTF-8"?>\n<a x="1"><b>t</b><!-- c --><![CDATA[d]]></a>\n', '<r xmlns="urn:r"><s y="&amp;">&#x41;</s></r>'];
 
@@ -296,6 +318,8 @@ describe('the XML check against saxes', () => {
       const theirs = saxesAccepts(doc);
       const mine = ours[i];
       expect(mine, JSON.stringify(doc)).not.toBeNull();
+      const named = saxesRoot(doc);
+      if (named && mine!.wellFormed) expect(mine!.root, `root of ${JSON.stringify(doc)}`).toEqual(named);
       if (!theirs) {
         rejected += 1;
         expect(mine!.wellFormed, `saxes rejects ${JSON.stringify(doc)}`).toBe(false);
