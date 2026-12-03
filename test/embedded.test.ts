@@ -1006,10 +1006,12 @@ describe('readings other readers make: structure that strict readers refuse', ()
     expect(r.files.complete).toBe(false);
   });
 
-  it('a cross-reference stream without a /Length (pdf.js then lists no attachment)', async () => {
-    const t = Buffer.from(invoiceDoc(FACTUR, { xref: 'stream' })).toString('latin1');
+  it('a cross-reference stream without a /Length, below an update (pdf.js then lists no attachment)', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR, { objectStream: true })).toString('latin1');
     const at = t.lastIndexOf('/Length ');
-    const r = await report(latin1(`${t.slice(0, at)}/LengthB${t.slice(at + 8)}`));
+    const base = latin1(`${t.slice(0, at)}/LengthB${t.slice(at + 8)}`);
+    const page = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>';
+    const r = await report(appendUpdate(base, { objects: [{ num: 3, body: page }] }));
     expect(r.files.complete).toBe(false);
   });
 
