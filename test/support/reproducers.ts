@@ -226,6 +226,25 @@ export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
     make: () => latin1(`${head}4 0 obj\n<< /Length 0 >>\nstream\n${'(%) 7 %c\n0 obj\n'.repeat(1_200_000)}endstream endobj\n${tail}`),
   },
   {
+    // Every line offers two numbers that may end a header: one before a comment and one inside it.
+    name: "2.4 million '1 %2' lines, each followed by '0 obj'",
+    make: () => latin1(`${head}4 0 obj\n<< /Length 0 >>\nstream\n${'1 %2\n0 obj\n'.repeat(1_600_000)}endstream endobj\n${tail}`),
+  },
+  {
+    // Digits, signs, % and line ends in a fixed pseudo-random soup with obj keywords.
+    name: 'digits, % and obj soup',
+    make: () => {
+      let s = 1;
+      const parts = ['1', '23', ' ', '%', '\n', '\r', '+', '-', '.', ' obj ', '0', '%9 ', '\n7 '];
+      let soup = '';
+      while (soup.length < 18_000_000) {
+        s = (s * 1103515245 + 12345) % 2147483648;
+        soup += parts[s % parts.length];
+      }
+      return latin1(`${head}4 0 obj\n<< /Length 0 >>\nstream\n${soup}\nendstream endobj\n${tail}`);
+    },
+  },
+  {
     name: '800 000 tiny objects',
     make: () => latin1(head + Array.from({ length: 800_000 }, (_, i) => `${10 + i} 0 obj null endobj\n`).join('') + tail),
   },

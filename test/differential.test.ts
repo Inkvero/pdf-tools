@@ -406,3 +406,55 @@ describe('hidden pages behind odd header lines, against Ghostscript, qpdf, Poppl
     expect(unreached).toEqual([]);
   });
 });
+
+describe('which object a header defines, with digits in comments, against qpdf, Ghostscript and pdf.js', () => {
+  it.skipIf(!hasTool('qpdf') && !hasTool('gs'))('whenever a reader takes the hidden /Launch, it is flagged', async () => {
+    const { hiddenNameFile, reachesLaunch } = await import('./support/hidden.ts');
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const latin1Text = (b: Uint8Array): string => Buffer.from(b).toString('latin1');
+    const headers = ['9 %c 8\n0 obj', '9 %8\n0 obj', '9\n%c 8\n0 obj', '9\x00%8\n0 obj', '9 %c\n%d 8\n0 obj', '9 0 %7\nobj', '9 %8 1\n0 obj', '9 0 obj'];
+    let reached = 0;
+    for (const header of headers) {
+      for (const where of ['stream', 'eof', 'junk'] as const) {
+        for (const decoy of ['before', 'after', 'none'] as const) {
+          const bytes = hiddenNameFile({ header, where, decoy });
+          const readers: string[] = [];
+          if (hasTool('qpdf')) {
+            try {
+              if (runOn('qpdf', (p) => ['--show-object=9', p], bytes).includes('/Launch')) readers.push('qpdf');
+            } catch {
+              // qpdf could not read it
+            }
+          }
+          if (hasTool('gs')) {
+            try {
+              const out = withTempDir((dir) => {
+                const a = join(dir, 'in.pdf');
+                const b = join(dir, 'out.pdf');
+                writeFileSync(a, bytes);
+                spawnSync('gs', ['-q', '-dNOPAUSE', '-dBATCH', '-sDEVICE=pdfwrite', `-sOutputFile=${b}`, a], { stdio: 'ignore', timeout: 30_000 });
+                return new Uint8Array(readFileSync(b));
+              });
+              if (hasTool('qpdf') ? latin1Text(qpdfTransform(out, ['--qdf', '--object-streams=disable'])).includes('/Launch') : (await inspect(out)).active.launch > 0) readers.push('gs');
+            } catch {
+              // Ghostscript wrote nothing readable
+            }
+          }
+          const task = pdfjs.getDocument({ data: bytes.slice(), verbosity: 0, stopAtErrors: false });
+          try {
+            if (await reachesLaunch(await task.promise)) readers.push('pdf.js');
+          } catch {
+            // pdf.js could not open it
+          } finally {
+            await task.destroy();
+          }
+          if (readers.length === 0) continue;
+          reached += 1;
+          const r = await inspect(bytes);
+          expect(r.active.launch + r.active.unresolved, `${JSON.stringify(header)} ${where} decoy ${decoy}: ${readers.join(',')}`).toBeGreaterThan(0);
+        }
+      }
+    }
+    expect(reached).toBeGreaterThan(5);
+  });
+});

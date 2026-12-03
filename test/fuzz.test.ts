@@ -10,7 +10,7 @@ import { CASES, caseParts } from './support/kinds.ts';
 import { GLITCHES, HEADER_FORMS } from './support/forms.ts';
 import { ODDITIES } from './support/oddities.ts';
 import { mismatchFile, streamFile, type StreamFileOptions } from './support/streams.ts';
-import { hiddenFile, reachesScript } from './support/hidden.ts';
+import { hiddenFile, hiddenNameFile, reachesScript } from './support/hidden.ts';
 
 /** mulberry32: a small seeded generator, so a failure can be replayed from its seed. */
 function rng(seed: number): () => number {
@@ -409,5 +409,35 @@ describe('glued headers (N+Gobj) with prefixes and single-byte mutations, agains
       }
     }
     expect(reached).toBeGreaterThan(0);
+  });
+});
+
+describe('hidden names behind headers with digits in comments, seeded (superset)', () => {
+  it(`never a clean zero (seed ${SEED})`, async () => {
+    const r = rng(SEED + 7);
+    const pick = <T>(xs: T[]): T => xs[Math.floor(r() * xs.length)];
+    const ws = ['\x00', '\t', '\n', '\x0b', '\x0c', '\r', ' '];
+    const junkChars = ['0', '7', '8', '12', '-3', '+4', '.5', '%', '(', ')', 'obj', 'a', ' '];
+    const comment = () => `%${Array.from({ length: Math.floor(r() * 6) }, () => pick(junkChars)).join('')}${pick(['\n', '\r'])}`;
+    const gap = () => {
+      let s = pick(ws);
+      const lines = r() < 0.3 ? 0 : 1 + Math.floor(r() * 6);
+      for (let i = 0; i < lines; i += 1) s += comment() + (r() < 0.5 ? pick(ws) : '');
+      return s;
+    };
+    const prefixes = ['', '(%) ', 'x\n', 'endobj\n', '[(%)] ', '\x9c\x01%'];
+    const started = performance.now();
+    let run = 0;
+    for (; run < 600 && performance.now() - started < BUDGET_MS; run += 1) {
+      const header = `9${gap()}0${gap()}obj`;
+      const o = { header, prefix: pick(prefixes), where: pick(['junk', 'stream', 'string', 'eof'] as const), decoy: pick(['before', 'after'] as const), xref: pick(['none', 'wrong'] as const) };
+      try {
+        const result = await inspect(hiddenNameFile(o), { limits: { timeoutMs: 2_000 } });
+        expect(result.active.launch + result.active.unresolved, `${run}: ${JSON.stringify(o)}`).toBeGreaterThan(0);
+      } catch (error) {
+        if (!(error instanceof PdfToolsError) || error.code === 'INTERNAL') throw error;
+      }
+    }
+    expect(run).toBeGreaterThan(200);
   });
 });

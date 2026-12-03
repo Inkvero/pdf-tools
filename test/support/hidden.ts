@@ -81,3 +81,60 @@ export async function reachesScript(d: PdfjsDocument): Promise<boolean> {
   }
   return false;
 }
+
+export interface NameOptions {
+  /** The header of the hidden definition of object 9, for example `9 %c 8\n0 obj`. */
+  header: string;
+  prefix?: string;
+  where: HiddenPlace;
+  /** Where the harmless definition of 9 (`/GoTo`) stands: before the hidden one, after it, or nowhere. */
+  decoy: 'before' | 'after' | 'none';
+  xref?: 'none' | 'wrong';
+}
+
+/**
+ * Object 9 is the action type `/Launch`, used by reference from a link's action (`/S 9 0 R`); a harmless
+ * definition of 9 (`/GoTo`) stands elsewhere. Readers that rebuild the file may take the hidden one.
+ */
+export function hiddenNameFile(o: NameOptions): Uint8Array {
+  const hidden = `${o.prefix ?? ''}${o.header}\n/Launch\nendobj\n`;
+  let body = '%PDF-1.7\n%\xe2\xe3\xcf\xd3\n';
+  const offsets = new Map<number, number>();
+  const add = (num: number, text: string): void => {
+    offsets.set(num, body.length);
+    body += `${num} 0 obj\n${text}\nendobj\n`;
+  };
+  add(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  add(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
+  add(3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [<< /Type /Annot /Subtype /Link /Rect [0 0 300 300] /A 10 0 R >>] >>');
+  if (o.decoy === 'before') add(9, '/GoTo');
+  add(10, '<< /S 9 0 R /D [3 0 R /Fit] /F (calc.exe) >>');
+  if (o.where === 'junk') body += hidden;
+  if (o.where === 'stream') {
+    const data = `x\nendstream\n${hidden}`;
+    add(6, `<< /Length ${data.length} >>\nstream\n${data}\nendstream`);
+  }
+  if (o.where === 'string') add(6, `(${hidden.replace(/[()\\]/g, (c) => `\\${c}`)})`);
+  if (o.where === 'hex') add(6, `<${hidden}>`);
+  if (o.decoy === 'after') add(9, '/GoTo');
+  if (o.xref === 'wrong') {
+    const at = body.length;
+    let xref = 'xref\n0 1\n0000000000 65535 f \n';
+    for (const n of [...offsets.keys()].sort((a, b) => a - b)) xref += `${n} 1\n${String(offsets.get(n)).padStart(10, '0')} 00000 n \n`;
+    body += `${xref}trailer\n<< /Size 11 /Root 1 0 R >>\nstartxref\n${at}\n%%EOF\n`;
+  } else {
+    body += 'trailer\n<< /Root 1 0 R >>\nstartxref\n999\n%%EOF\n';
+  }
+  if (o.where === 'eof') body += hidden;
+  return latin1(body);
+}
+
+/** Whether pdf.js takes the hidden `/Launch`: it turns a launch action's /F into the link's URL. */
+export async function reachesLaunch(d: PdfjsDocument): Promise<boolean> {
+  try {
+    const annotations = (await (await d.getPage(1)).getAnnotations()) as { unsafeUrl?: string; url?: string }[];
+    return annotations.some((a) => `${a.unsafeUrl ?? ''}${a.url ?? ''}`.includes('calc.exe'));
+  } catch {
+    return false;
+  }
+}

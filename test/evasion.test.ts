@@ -11,7 +11,7 @@ import { core, coreEntries, GLITCHES, HEADER_FORMS, INVALID_FORMS, inSequence, i
 import { expectActive } from './support/kinds.ts';
 import { expectCode } from './support/tools.ts';
 import { mismatchFile, streamFile } from './support/streams.ts';
-import { hiddenFile } from './support/hidden.ts';
+import { hiddenFile, hiddenNameFile } from './support/hidden.ts';
 
 /** Expects the launch action to be counted, the reference to it to count as unresolved, or the file refused as DAMAGED. */
 async function countedOrRefused(bytes: Uint8Array): Promise<Inspection | undefined> {
@@ -346,4 +346,37 @@ describe('a commented header after a % inside a string or other data on its line
 it('19 MB of the pattern in stream data is unresolved, not a clean zero', async () => {
   const r = await inspect(hiddenFile({ header: `7 %c\n0 obj\n${'(%) 7 %c\n0 obj\n'.repeat(2_000)}`, prefix: '(%) ', where: 'stream', xref: 'none' }));
   expect(r.active.javascript + r.active.unresolved).toBeGreaterThan(0);
+});
+
+describe('digits inside a comment between the numbers of a header: which object it defines (qpdf and Ghostscript read 9)', () => {
+  const headers = ['9 %c 8\n0 obj', '9 %8\n0 obj', '9\n%c 8\n0 obj', '9\x00%8\n0 obj', '9 %c\n%d 8\n0 obj', '9 0 %7\nobj', '9 %8 1\n0 obj'];
+  for (const header of headers) {
+    for (const where of ['stream', 'eof', 'junk'] as const) {
+      it(`${JSON.stringify(header)}, ${where}`, async () => {
+        for (const decoy of ['before', 'after'] as const) {
+          for (const xref of ['none', 'wrong'] as const) {
+            const r = await inspect(hiddenNameFile({ header, where, decoy, xref }));
+            expect(r.active.launch + r.active.unresolved, `${decoy} ${xref}`).toBeGreaterThan(0);
+          }
+        }
+      });
+    }
+  }
+
+  it('the reproducer as reviewed: a launch or unresolved, never all zero', async () => {
+    const r = await inspect(hiddenNameFile({ header: '9 %c 8\n0 obj', where: 'stream', decoy: 'before' }));
+    expect(r.active.launch + r.active.unresolved).toBeGreaterThan(0);
+  });
+
+  it('in junk after other bytes', async () => {
+    for (const prefix of ['x\n', 'endobj\n']) {
+      const r = await inspect(hiddenNameFile({ header: '9 %8\n0 obj', prefix, where: 'eof', decoy: 'before' }));
+      expect(r.active.launch + r.active.unresolved, prefix).toBeGreaterThan(0);
+    }
+  });
+
+  it('a top-level header with a comment between its tokens is unresolved (a reader may take another number)', async () => {
+    const r = await inspect(latin1('%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 %c 5\n0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n'));
+    expect(r.active.unresolved).toBeGreaterThan(0);
+  });
 });
