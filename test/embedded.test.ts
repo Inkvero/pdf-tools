@@ -906,3 +906,84 @@ describe('readings other readers make: ASCIIHex data', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('each rule of completeness, on its own', () => {
+  // Each file breaks one rule only and is otherwise a complete description: the invoice, listed in the name
+  // tree and in /AF, with its XMP declaration.
+  const S0 = `${specNum(0)} 0 R`;
+  const one = (more: Partial<Attachment> = {}, doc: Partial<Parameters<typeof attachmentDoc>[0]> = {}): Uint8Array =>
+    attachmentDoc({ attachments: [{ name: 'factur-x.xml', ...more }], xmp: invoiceXmp(), ...doc });
+  const edit = (bytes: Uint8Array, from: string, to: string): Uint8Array => {
+    const t = Buffer.from(bytes).toString('latin1');
+    expect(t).toContain(from);
+    expect(to).toHaveLength(from.length);
+    return latin1(t.replace(from, to));
+  };
+  const page = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>';
+
+  const CASES: [string, () => Uint8Array][] = [
+    ['an unresolved reference elsewhere in the document', () => one({}, { catalog: '/OpenAction 99 0 R' })],
+    ['a file that needed repair elsewhere (another stream with a wrong /Length)', () => one({}, { objects: [{ num: 45, dict: '/Type /XObject', stream: 'abcdefgh', length: 5 }] })],
+    [
+      'an older trailer that names another catalog as well',
+      () => {
+        const t = Buffer.from(invoiceDoc(FACTUR, { objects: [{ num: 41, body: '<< /Type /Catalog /Pages 2 0 R >>' }] })).toString('latin1');
+        return appendUpdate(latin1(t.replace('trailer\n<< /Size', 'trailer\n<< /Root 41 0 R /Size')), { objects: [{ num: 3, body: page }], trailer: '/Root 1 0 R' });
+      },
+    ],
+    ['a name-tree kid that is not a dictionary', () => one({ inNameTree: false }, { noNames: true, catalog: `/Names << /EmbeddedFiles << /Kids [30 0 R 5] >> >>`, objects: [{ num: 30, body: `<< /Limits [{{factur-x.xml}} {{factur-x.xml}}] /Names [{{factur-x.xml}} ${S0}] >>` }] })],
+    ['a name-tree node with /Kids and /Names', () => one({ inNameTree: false }, { noNames: true, catalog: `/Names << /EmbeddedFiles << /Kids [] /Names [{{factur-x.xml}} ${S0}] >> >>` })],
+    ['/Kids that is not an array', () => one({ inNameTree: false }, { noNames: true, catalog: `/Names << /EmbeddedFiles << /Kids 5 >> >>` })],
+    ['/Names that is not an array of pairs', () => one({ inNameTree: false }, { noNames: true, catalog: `/Names << /EmbeddedFiles << /Names [{{factur-x.xml}} ${S0} {{z}}] >> >>` })],
+    ['a name-tree key that is not a string', () => one({ inNameTree: false }, { noNames: true, catalog: `/Names << /EmbeddedFiles << /Names [5 ${S0}] >> >>` })],
+    ['a catalog /Names that is not a dictionary', () => one({ inNameTree: false }, { noNames: true, catalog: '/Names 5' })],
+    ['an /AF item that is not a dictionary', () => one({ inAF: false }, { noAF: true, catalog: `/AF [${S0} 5]` })],
+    ['an /AF that is not an array', () => one({ inAF: false }, { noAF: true, catalog: '/AF 5' })],
+    ['/AF listing a file specification without /EF', () => one({ inAF: false }, { noAF: true, catalog: `/AF [${S0} 40 0 R]`, objects: [{ num: 40, body: '<< /Type /Filespec /F (x) >>' }] })],
+    ['the name tree listing a file specification without /EF', () => one({ inNameTree: false }, { noNames: true, catalog: `/Names << /EmbeddedFiles << /Names [{{factur-x.xml}} ${S0} {{zz}} 40 0 R] >> >>`, objects: [{ num: 40, body: '<< /Type /Filespec /F (zz) >>' }] })],
+    ['/AF listing the file specification twice', () => one({ inAF: false }, { noAF: true, catalog: `/AF [${S0} ${S0}]` })],
+    ['a file specification /Type other than /Filespec', () => edit(one(), '/Type /Filespec', '/Type /Filespex')],
+    ['an /F that is not a string', () => one({ f: '5' })],
+    ['no name at all', () => one({ f: null, uf: null, inNameTree: false })],
+    ['a name readers decode differently', () => one({ f: '(a\\\\b.xml)', uf: '(a\\\\b.xml)', inNameTree: false })],
+    ['a name-tree key readers decode differently (same text)', () => one({ key: `<FEFF${Buffer.from('factur-x.xml', 'utf16le').swap16().toString('hex')}00>` })],
+    ['an /AFRelationship that is not a name', () => one({ relationship: null, specExtra: '/AFRelationship (Data)' })],
+    ['a key repeated with the same value', () => one({ specExtra: '/AFRelationship /Data' })],
+    [
+      'an /EF that is not a dictionary (another file counted)',
+      () => attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], objects: [{ num: 40, body: '<< /Type /Filespec /F (n) /UF (n) /EF null >>' }] }),
+    ],
+    ['an /EF with a key other than /F and /UF', () => one({ ef: '<< /F $S 0 R /UF $S 0 R /DOS $S 0 R >>' })],
+    ['a stream with /DecodeParms and /DP', () => one({ streamExtra: '/DecodeParms << >> /DP << >>' })],
+    ['a stream /Type other than /EmbeddedFile', () => edit(one(), '/Type /EmbeddedFile /Subtype', '/Type /EmbeddedFilX /Subtype')],
+    ['a stream /Subtype that is not a name', () => one({ mediaType: null, streamExtra: '/Subtype (text/xml)' })],
+    [
+      'an indirect /Length that is not the length of the data',
+      () => {
+        const t = Buffer.from(one({ lengthRef: 41 })).toString('latin1');
+        const m = /41 0 obj\n(\d+)\n/.exec(t)!;
+        return edit(latin1(t), m[0], `41 0 obj\n${String(Number(m[1]) - 7).padStart(m[1].length, '0')}\n`);
+      },
+    ],
+    ['an object nothing refers to whose header gives another generation than its entry', () => edit(one({}, { objects: [{ num: 45, body: '<< >>' }] }), '\n45 0 obj', '\n45 1 obj')],
+    ['an object read with an earlier definition (an update rewrites /AF as it was)', () => appendUpdate(one(), { objects: [{ num: 11, body: `[${S0}]` }] })],
+  ];
+
+  it.each(CASES)('%s', async (_name, make) => {
+    const r = await report(make());
+    expect(r.files.files.length).toBeGreaterThan(0);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('after a file that cannot be decoded, no further file is decoded', async () => {
+    const r = await report(
+      attachmentDoc({
+        attachments: [
+          { name: 'a.xml', raw: latin1('not compressed data') },
+          { name: 'b.xml' },
+        ],
+      }),
+    );
+    expect(r.files.files.map((f) => f.size)).toEqual([null, null]);
+  });
+});
