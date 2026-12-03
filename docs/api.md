@@ -166,8 +166,8 @@ about every reader.
   partial cipher blocks and many other details;
 - written with `%PDF-` at byte 0 (offsets counted from there), on a first line of `%PDF-`, a version of one digit,
   a point and one digit, and an end of line;
-- ended exactly: `startxref`, white space, the offset the file is read from in digits, white space, `%%EOF`, then at
-  most one end of line (LF, CR LF or CR) and nothing else. Readers look for the last `startxref` from the end, each
+- ended exactly: `startxref` at the start of a line, an end of line, the offset the file is read from in digits, an
+  end of line, `%%EOF`, then at most one end of line (LF, CR LF or CR) and nothing else. Readers look for the last `startxref` from the end, each
   over its own distance and skipping other bytes differently: a comment after `%%EOF` (even one that holds another
   `startxref`), a second `%%EOF`, a missing `%%EOF`, or any other trailing byte is not complete;
 - and store each embedded file without a filter, or as one `/FlateDecode` stream: `/Filter` absent, the name
@@ -191,10 +191,12 @@ file, or reads an object stream whole), or one that makes a reader refuse the fi
 - no definition, trailer or cross-reference stream dictionary holds syntax readers read differently: a literal
   string with an escape that is not defined (`\q`, `\8`) or an octal code above `\377`; a hex string with a
   character that is neither a hex digit nor white space; a key that is not a name, a key without a value, or a key
-  written twice in one dictionary; a word where a value should be (a stray `R`, `}`, `)`, an unknown keyword); a
+  written twice in one dictionary; a name with a `#` that is not followed by two hex digits, or with `#00`; a word
+  where a value should be (a stray `R`, `}`, `)`, an unknown keyword); a
   reference written as `11 0R`, `20 0.0 R` or `11.0 0 R`; a number with more than one sign or point, or glued to
   the next (`1.2.3`, `--1`); a control byte (C0 other than white space, or DEL) outside strings and stream data; or
-  white space other than space, tab, CR and LF (NUL, form feed and vertical tab are read differently);
+  white space other than space, tab, CR and LF between tokens, after `obj`, before `endobj` or after `trailer` (NUL,
+  form feed and vertical tab are read differently);
 - every stream is written `>>`, white space without a comment, `stream`, then LF or CR LF; its `/Length` is a whole
   number in digits, directly or in the object a reference leads to (qpdf ignores `13.0` or `+13`); and `endstream`
   follows the `/Length` bytes directly or after one end of line (LF, CR or CR LF). A stream whose `/Length` is
@@ -206,15 +208,17 @@ file, or reads an object stream whole), or one that makes a reader refuse the fi
   in the table;
 - every cross-reference stream has entries of types 0, 1 and 2 only (pdf.js drops another type, other readers refuse
   the section), no data said to be in another file (`/F`, `/FFilter`, `/FDecodeParms`), `/Type /XRef`, a `/Length`
-  that fits its data and exactly as much data as its entries declare; no object stream holds an object of its own
-  number, and no entry gives an object as held by the stream of its own number;
+  that fits its data and exactly as much data as its entries declare; every object stream has `/Type /ObjStm`
+  (pypdf does not read one without it), no object stream holds an object of its own number, and no entry gives an
+  object as held by the stream of its own number;
 - the integers of every trailer and every cross-reference stream (`/Size`, `/Prev`, `/XRefStm`, `/Length`, `/W`,
   `/Index`) and of every object stream (`/N`, `/First`) are whole numbers written in digits, directly: a `/Size`
   that is missing, a reference, `6.0` or `+6` is not complete in any trailer, the newest one and those of older
   revisions alike (qpdf refuses such a trailer and rebuilds the file);
-- every object in the file is numbered below the newest trailer's `/Size`, and every number a cross-reference
-  section lists is below its own trailer's `/Size` and the newest one (qpdf ignores an object at or above it, MuPDF
-  rebuilds the file);
+- every object in the file is numbered below the newest trailer's `/Size`, every number a cross-reference section
+  lists is below its own trailer's `/Size` and the newest one, and the newest `/Size` is one more than the highest
+  number listed (qpdf ignores an object at or above it; MuPDF rebuilds the file, also for a `/Size` out of its
+  range);
 - `startxref` and every `/Prev` and `/XRefStm` give the exact offset of their section (`xref`, or the header of the
   cross-reference stream), at the start of a line (pypdf checks the byte before it);
 - every trailer names the same catalog (`/Root`, once each, by reference), the catalog has `/Type /Catalog` (pypdf
