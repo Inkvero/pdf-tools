@@ -203,7 +203,7 @@ The name tree:
 - its keys are in strictly increasing byte order across the tree (so each is there once), and no two decode to the
   same text (pdf.js keeps one attachment per key);
 - it lists each file specification once, under the file's name; it and `/AF` list only file specifications
-  described here, and `/AF` lists each once.
+  described here (`/AF` may list one more than once: no reader shows a repeat differently).
 
 Each file specification:
 
@@ -223,11 +223,25 @@ Each stream:
 - is given by one file specification only, through a reference to the stream itself (not through a chain);
 - has no `/F`, `/FFilter` or `/FDecodeParms` (data in another file), not both `/DecodeParms` and `/DP`, and no
   `/Crypt` filter in any form; its `/Type`, if any, is `/EmbeddedFile`, and its `/Subtype`, if any, a name;
-- has a `/Length` that matches its data (up to an end of line before `endstream`);
+- has a `/Filter`, if any, written directly as a name or an array of names, and no decode parameters: `/DecodeParms`
+  and `/DP` absent, null or an array of nulls. pdf.js and qpdf apply parameters differently in many shapes (a
+  predictor over a partial last row, parameters that do not have the shape of `/Filter`, indirect or non-integer
+  values, `/DP`), and an attached file never needs them;
+- has a `/Length` that matches its data (up to an end of line before `endstream`); when a second reading of the
+  stream holds that end of line too (with a `/Length` by reference), compressed data must decode to the same bytes
+  from both readings, and unfiltered data differs in size by that end of line for a reader that ignores `/Length`
+  (pdf.js and qpdf use it);
 - was decoded (`size` is not `null`), and ASCIIHex data in it has an even number of digits (pdf.js drops an odd
   last digit, the standard reads it as followed by 0).
 
 When `complete` is `false`, another reader may see other files or other values: do not rely on `files`.
+
+Files that are fine but report `complete: false` by these rules, so that a caller is not surprised:
+
+- a file with an incremental update that rewrites anything the description reads (a signature, or an edit by some
+  invoice toolkits, often rewrites the catalog): the object then has two definitions;
+- an encrypted file that is also linearised: its first-page trailer and its main trailer differ on `/Encrypt`;
+- a file that needed repair, for example one whose stream lengths are wrong.
 
 ## `Limits` and `defaultLimits`
 

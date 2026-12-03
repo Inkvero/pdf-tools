@@ -177,7 +177,7 @@ const pdf = await open(bytes);
 const { files, complete } = pdf.readEmbeddedFiles();
 
 // Accept attachments of a few known kinds only, and nothing this report cannot vouch for.
-const allowed = new Set(['text/xml', 'application/pdf', 'image/png']);
+const allowed = new Set(['text/xml', 'application/xml', 'application/pdf', 'image/png']);
 const ok =
   complete &&
   files.length === pdf.inspect().active.embeddedFile &&
@@ -193,8 +193,9 @@ stream read on the way has one reading only. [docs/api.md](docs/api.md#embeddedf
 
 **What it does not promise.** It says nothing about what the files contain, beyond the XML check. It is
 conservative: **a signed or incrementally updated file whose update rewrites the catalog, the root of the page tree,
-a file specification or anything else the description reads reports `complete: false`**, as does any file with damage, unusual encoding of a
-name or a crypt filter on an embedded file.
+a file specification or anything else the description reads reports `complete: false`**, as does an encrypted file
+that is also linearised (its two trailers differ on `/Encrypt`), and any file with damage, an unusual encoding of a
+name, a crypt filter or decode parameters on an embedded file.
 
 Each file is decoded under `maxStreamBytes` and `maxInflateBytes`. A file that cannot be decoded within them, or is
 damaged, has `size: null` (and the report is not complete); it never makes `open` fail. After one such file, no
@@ -228,7 +229,8 @@ const ok =
   files.length === 1 &&
   invoice !== null &&
   file.name === invoice.documentFileName &&
-  file.mediaType === 'text/xml' &&
+  // Both text/xml and application/xml occur in real invoices.
+  ['text/xml', 'application/xml'].includes(file.mediaType ?? '') &&
   ['Data', 'Source', 'Alternative'].includes(file.relationship ?? '') &&
   file.inNameTree &&
   file.inAssociatedFiles &&
@@ -261,6 +263,9 @@ Every call is bounded. Past a limit it rejects with `PdfToolsError('LIMIT_EXCEED
 ```ts
 await inspect(bytes, { limits: { maxPages: 50, timeoutMs: 2_000 }, signal: AbortSignal.timeout(5_000) });
 ```
+
+Data after the last `%%EOF` is ignored, as pdf.js ignores it; qpdf rebuilds a file with more than about 1 KB of
+trailing data, so the two may then read such a file differently (nothing in the report depends on it).
 
 Only the streams the library must read are decompressed: object streams, cross-reference streams, the XMP
 metadata stream, and embedded files (to measure them and check XML). Page contents, images and fonts are never decoded. Nothing is allocated from a count the file
