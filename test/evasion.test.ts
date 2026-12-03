@@ -34,8 +34,8 @@ describe('object headers that are integers written unusually', () => {
       expectActive(await inspect(inStream(f.header, launch, f.marker)), { launch: 1 });
     });
   }
-  it('also where nothing points at them (header scan), for the forms without comments', async () => {
-    for (const f of HEADER_FORMS.filter((x) => !x.header.includes('%'))) {
+  it('also where nothing points at them (header scan), for every form', async () => {
+    for (const f of HEADER_FORMS) {
       expect((await inspect(inStream(f.header, launch, f.marker, false))).active.launch, f.name).toBe(1);
     }
   });
@@ -209,5 +209,43 @@ describe('an object stream member whose header number differs from its cross-ref
   it('is read as the entry number too: an embedded file', async () => {
     const bytes = mismatchFile('<< /F 10 0 R >>', '/Annots [<< /Type /Annot /Subtype /FileAttachment /Rect [0 0 5 5] /FS << /Type /Filespec /F (a.txt) /EF 7 0 R >> >>]', '<< /Type /EmbeddedFile /Length 1 >>\nstream\nx\nendstream');
     expect((await inspect(bytes)).active.embeddedFile).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('the review files: a header with no space before obj', () => {
+  const objects = (header: string, extraPage = false) =>
+    '1 0 obj << /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >> endobj\n' +
+    `2 0 obj << /Type /Pages /Kids [3 0 R${extraPage ? ' 5 0 R' : ''}] /Count ${extraPage ? 2 : 1} >> endobj\n` +
+    `3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [5 0 R] >> endobj\n` +
+    `${header} << /FT /Btn /T (b) /Type /Annot /Subtype /Widget /Rect [0 0 9 9] /P 3 0 R /AA << /U << /S /JavaScript /JS (x) >> >> >> endobj\n`;
+  for (const header of ['5 0obj', '5 00obj', '5 +0obj', '5 0.obj', '5 -0obj']) {
+    it(`${header}: the widget's script counts`, async () => {
+      const bytes = rawPdf(objects(header), { 1: '1 0 obj', 2: '2 0 obj', 3: '3 0 obj', 5: header });
+      expectActive(await inspect(bytes), { javascript: 1, additionalActions: 1 });
+    });
+  }
+
+  it('a page with such a header is counted', async () => {
+    const pageObjects =
+      '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >> endobj\n' +
+      '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >> endobj\n5 0obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >> endobj\n';
+    expect((await inspect(rawPdf(pageObjects, { 1: '1 0 obj', 2: '2 0 obj', 3: '3 0 obj', 5: '5 0obj' }))).pages).toBe(2);
+  });
+
+  it('an entry that leads to an object no rule here reads, and that is defined nowhere else, counts as unresolved', async () => {
+    // `5 0 OBJ` is read by no reader; the entry still claims object 5 exists.
+    const bytes = rawPdf(objects('5 0 OBJ'), { 1: '1 0 obj', 2: '2 0 obj', 3: '3 0 obj', 5: '5 0 OBJ' });
+    expect((await inspect(bytes)).active.unresolved).toBeGreaterThanOrEqual(1);
+  });
+
+  it('bytes skipped between objects that hold the keyword obj count as unresolved', async () => {
+    const bytes = rawPdf(objects('5 0 OBJ').replace('5 0 OBJ', 'x obj'), { 1: '1 0 obj', 2: '2 0 obj', 3: '3 0 obj' });
+    expect((await inspect(bytes)).active.unresolved).toBeGreaterThanOrEqual(1);
+  });
+
+  it('an object hidden in stream data with comments between its header tokens is found', async () => {
+    const data = 'padding\n5 %c\n0 %d\nobj << /S /Launch /F (a) >> endobj\npadding';
+    const body = `1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] >> endobj\n6 0 obj << /Length ${data.length} >>\nstream\n${data}\nendstream\nendobj\n`;
+    expect((await inspect(rawPdf(body, { 1: '1 0 obj', 2: '2 0 obj', 3: '3 0 obj', 6: '6 0 obj' }))).active.launch).toBe(1);
   });
 });

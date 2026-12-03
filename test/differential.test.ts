@@ -7,7 +7,7 @@
 
 import { PDFDocument } from 'pdf-lib';
 import { inspect, type ActiveCounts, type Inspection } from '../src/index.ts';
-import { appendUpdate, doc } from './support/build.ts';
+import { appendUpdate, doc, rawPdf } from './support/build.ts';
 import { CASES, KINDS, caseParts, escaped, zero } from './support/kinds.ts';
 import { hasTool, qpdfTransform, runOn } from './support/tools.ts';
 import { HEADER_FORMS, INVALID_FORMS, inSequence, inStream } from './support/forms.ts';
@@ -295,5 +295,20 @@ describe('odd syntax, against pdf.js and qpdf', () => {
       }
     }
     expect(seenByPdfjs).toBeGreaterThan(10);
+  });
+});
+
+describe('a page whose header has no space before obj, against pdf.js and pdfinfo', () => {
+  it('page counts agree', async () => {
+    const body =
+      '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >> endobj\n' +
+      '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >> endobj\n5 0obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >> endobj\n';
+    const bytes = rawPdf(body, { 1: '1 0 obj', 2: '2 0 obj', 3: '3 0 obj', 5: '5 0obj' });
+    const ours = (await inspect(bytes)).pages;
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const task = pdfjs.getDocument({ data: bytes.slice(), verbosity: 0 });
+    expect(ours).toBe((await task.promise).numPages);
+    await task.destroy();
+    if (hasTool('pdfinfo')) expect(ours).toBe(Number(/^Pages:\s+(\d+)/m.exec(runOn('pdfinfo', (p) => [p], bytes))![1]));
   });
 });

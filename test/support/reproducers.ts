@@ -185,6 +185,23 @@ export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
     make: () => latin1(`${head}4 0 obj [ ${'<<>>stream '.repeat(500_000)}] endobj ${tail.replace(/\n/g, ' ')}`),
   },
   {
+    // 20 000 objects with a nested stream whose /Length object has four definitions: each is read again for
+    // every candidate length and every way of reading a nested stream.
+    name: '20 000 objects with nested streams and a four-way /Length',
+    make: () => {
+      let s = head;
+      for (let i = 0; i < 4; i += 1) s += `9 0 obj ${i + 1} endobj\n`;
+      const values = Array.from({ length: 40 }, (_, k) => k).join(' ');
+      for (let i = 0; i < 20_000; i += 1) s += `${100 + i} 0 obj << /X << /Length 9 0 R >> stream\nab\nendstream /V [${values}] >> endobj\n`;
+      return latin1(s + tail);
+    },
+  },
+  {
+    // 19 MB of the misspelled end of stream data, with a stream whose /Length is a reference.
+    name: "a stream with /Length by reference and 2 million 'endstrea ' in the file",
+    make: () => latin1(`${head}9 0 obj 5 endobj\n4 0 obj << /Length 9 0 R >> stream\n${'endstrea '.repeat(2_100_000)}\nendstream endobj\n${tail}`),
+  },
+  {
     name: '800 000 tiny objects',
     make: () => latin1(head + Array.from({ length: 800_000 }, (_, i) => `${10 + i} 0 obj null endobj\n`).join('') + tail),
   },

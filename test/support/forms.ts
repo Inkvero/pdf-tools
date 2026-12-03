@@ -26,6 +26,15 @@ export const HEADER_FORMS: { name: string; header: string; marker?: string }[] =
   { name: 'a comment before the header', header: '%c\n4 0 obj', marker: '%c\n4 0 obj' },
   { name: 'a comment between the tokens', header: '4 %c\n0 %d\nobj' },
   { name: 'a form feed and NUL between the tokens', header: '4\x0c0\x00obj' },
+  { name: 'no space before obj', header: '4 0obj' },
+  { name: 'two zeros and no space', header: '4 00obj' },
+  { name: 'a plus and no space', header: '4 +0obj' },
+  { name: 'a point and no space', header: '4 0.obj' },
+  { name: 'a negative zero and no space', header: '4 -0obj' },
+  { name: 'two numbers with no space between', header: '+4+0 obj' },
+  { name: 'a number of more than 4096 digits', header: `${'0'.repeat(4100)}4 0 obj` },
+  { name: 'a generation of 5000 digits', header: `4 ${'0'.repeat(5000)} obj` },
+  { name: 'comments between all tokens, no spaces', header: '4%a\n0%b\nobj' },
 ];
 
 /** Headers that look like one but are not a valid object number. */
