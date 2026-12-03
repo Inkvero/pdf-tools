@@ -75,6 +75,9 @@ function startTag(x: string, at: number): Tag | null {
  */
 export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Generator<void, EInvoiceClaim | null, void> {
   if (xmp === null) return null;
+  // No invoice namespace written out in the packet: no declaration, and nothing to parse. (One written with a
+  // character reference gives none either: a conservative null.)
+  if (![...SCHEMAS.keys()].some((uri) => xmp.includes(uri))) return null;
   const xml = yield* checkXml(new Uint8Array(Buffer.from(xmp, 'utf8')), checkpoint);
   if (!xml.wellFormed) return null;
   const tags: Tag[] = [];
@@ -112,14 +115,21 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
     }
   }
 
-  // The elements, with namespaces resolved in scope.
+  // The elements, with namespaces resolved in scope: one map of prefix to the stack of its bindings, a binding
+  // pushed when its element opens and popped when it closes, so the work is linear in the size of the packet.
   interface Open {
     uri: string | null;
     local: string;
-    scope: Map<string, string>;
+    /** The prefixes this element binds, to unbind when it closes. */
+    bound: string[];
     /** An rdf:Description about the document, directly under rdf:RDF. */
     about: boolean;
   }
+  const scope = new Map<string, string[]>([['xml', [XML_NAMESPACE]]]);
+  const lookup = (prefix: string): string | undefined => scope.get(prefix)?.at(-1);
+  const unbind = (bound: string[]): void => {
+    for (const p of bound) scope.get(p)!.pop();
+  };
   const stack: Open[] = [];
   const values = new Map<EInvoiceClaim['schema'], Map<Property, Set<string>>>();
   const add = (schema: EInvoiceClaim['schema'], prop: string, value: string | null): boolean => {
@@ -134,25 +144,34 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
   };
   let rdfRoots = 0;
   for (let t = 0; t < tags.length; t += 1) {
+    if (t % STEP === STEP - 1) {
+      yield;
+      checkpoint();
+    }
     const tag = tags[t];
     if (tag.name === '!') continue;
     if (tag.name.startsWith('/')) {
-      stack.pop();
+      const closed = stack.pop();
+      if (closed) unbind(closed.bound);
       continue;
     }
     const parent = stack.at(-1);
-    const scope = new Map(parent?.scope ?? [['xml', XML_NAMESPACE]]);
+    const bound: string[] = [];
     for (const [k, v] of tag.attributes) {
       if (k === 'xmlns' || k.startsWith('xmlns:')) {
         const uri = xmlValue(v, true);
         if (uri === null) return null;
-        scope.set(k === 'xmlns' ? '' : k.slice(6), uri);
+        const prefix = k === 'xmlns' ? '' : k.slice(6);
+        let list = scope.get(prefix);
+        if (!list) scope.set(prefix, (list = []));
+        list.push(uri);
+        bound.push(prefix);
       }
     }
     const resolve = (qname: string, attribute: boolean): { uri: string | null; local: string } | null => {
       const colon = qname.indexOf(':');
-      if (colon < 0) return { uri: attribute ? null : scope.get('') || null, local: qname };
-      const uri = scope.get(qname.slice(0, colon));
+      if (colon < 0) return { uri: attribute ? null : lookup('') || null, local: qname };
+      const uri = lookup(qname.slice(0, colon));
       return uri ? { uri, local: qname.slice(colon + 1) } : null;
     };
     const el = resolve(tag.name, false);
@@ -185,7 +204,8 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
         if (!plain || !add(schema, el.local, xmlValue(texts[t], false))) return null;
       }
     }
-    if (!tag.selfClosing) stack.push({ ...el, scope, about });
+    if (tag.selfClosing) unbind(bound);
+    else stack.push({ ...el, bound, about });
   }
   if (rdfRoots > 1 || values.size !== 1) return null;
   const [[schema, props]] = values;

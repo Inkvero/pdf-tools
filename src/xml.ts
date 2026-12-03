@@ -91,6 +91,8 @@ function* contentOk(text: string, from: number, to: number, attribute: boolean, 
  * decoded; in an attribute, white space normalised (XML 1.0, 3.3.3). Null for a reference that is neither.
  */
 export function xmlValue(raw: string, attribute: boolean): string | null {
+  // Most values hold nothing to decode or normalise.
+  if (!(attribute ? /[&\r\n\t]/ : /[&\r]/).test(raw)) return raw;
   let out = '';
   for (let k = 0; k < raw.length; k += 1) {
     const c = raw[k];
