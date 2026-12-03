@@ -179,7 +179,8 @@ about every reader.
   differently.
 
 **One form for everything in the file.** Every definition in the file counts, whether the description reads it or
-not: every object in every revision, every member of every object stream, every trailer and every cross-reference
+not, also in a file without embedded files (`complete` is then `true` only if no reader can read the file another
+way): every object in every revision, every member of every object stream, every trailer and every cross-reference
 section. An object nothing refers to can still be one a reader reaches another way (a reader that rebuilds the
 file, or reads an object stream whole), or one that makes a reader refuse the file. So:
 
@@ -190,10 +191,10 @@ file, or reads an object stream whole), or one that makes a reader refuse the fi
   three;
 - no definition, trailer or cross-reference stream dictionary holds syntax readers read differently: a literal
   string with an escape that is not defined (`\q`, `\8`) or an octal code above `\377`; a hex string with a
-  character that is neither a hex digit nor white space; a key that is not a name, a key without a value, or a key
+  character that is neither a hex digit nor space, tab, CR or LF; a key that is not a name, a key without a value, or a key
   written twice in one dictionary; a name with a `#` that is not followed by two hex digits, or with `#00`; a word
   where a value should be (a stray `R`, `}`, `)`, an unknown keyword); a
-  reference written as `11 0R`, `20 0.0 R` or `11.0 0 R`; a number with more than one sign or point, or glued to
+  reference written as `11 0R`, `20 0.0 R`, `11.0 0 R` or with a comment between its parts; a number with more than one sign or point, or glued to
   the next (`1.2.3`, `--1`); a control byte (C0 other than white space, or DEL) outside strings and stream data; or
   white space other than space, tab, CR and LF between tokens, after `obj`, before `endobj` or after `trailer` (NUL,
   form feed and vertical tab are read differently);
