@@ -26,13 +26,12 @@
 // parser reads such an object without marking it: it sees more.) Every value counts against `maxValues` and `maxObjectValues`, nesting against `maxDepth`, and
 // long scans check the time limit. Nothing is kept in global state.
 
-import { allOffsets, commentEnd, endsToken, firstAtLeast, isDigit, isWhite, keywordAt, latin1, skipSpace } from './bytes.ts';
+import { allOffsets, commentEnd, firstAtLeast, isDigit, keywordAt, latin1, skipSpace } from './bytes.ts';
 import { limitError } from './errors.ts';
 import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
 /** The longest number token read in an object header. */
-const MAX_NUMBER_LENGTH = 4096;
 /** The longest keyword pdf.js reads; a longer one is an error there. */
 const MAX_KEYWORD = 128;
 /** How many bytes a scan reads between two checks of the time limit. */
@@ -97,19 +96,8 @@ export function pdfNumber(bytes: Uint8Array, at: number): { value: number; end: 
   return { value: sign * value, end: i };
 }
 
-/** A number token at `at` for object headers: digits, signs and points, with at least one digit, ending a token. */
-export function numberToken(bytes: Uint8Array, at: number): { text: string; end: number } | undefined {
-  let i = at;
-  let digits = 0;
-  while (i < bytes.length) {
-    const c = bytes[i];
-    if (isDigit(c)) digits += 1;
-    else if (c !== 0x2b && c !== 0x2d && c !== 0x2e) break;
-    i += 1;
-  }
-  if (digits === 0 || i - at > MAX_NUMBER_LENGTH || !endsToken(bytes[i])) return undefined;
-  return { text: latin1(bytes.subarray(at, i)), end: i };
-}
+/** Whether a byte can start a number token, as pdf.js's lexer reads it. */
+export const isNumberStart = (c: number | undefined): boolean => c !== undefined && ((c >= 0x30 && c <= 0x39) || c === 0x2b || c === 0x2d || c === 0x2e);
 
 /** The bytes of a literal string, decoded as pdf.js decodes them (Lexer.getString). */
 function decodeString(raw: Uint8Array): Uint8Array {
@@ -166,6 +154,30 @@ function decodeHex(raw: Uint8Array): Uint8Array {
   return new Uint8Array(out);
 }
 
+/**
+ * The ends of stream data pdf.js accepts, in order: every `endstream`, and `endsteam` or `endstrea` before SP, HT,
+ * CR or LF. The three lists are sorted and do not overlap (`endstrea` before whitespace is never `endstream`):
+ * merged in one pass.
+ */
+export function mergeEnds(b: Uint8Array, exact: number[], steam: number[], strea: number[]): number[] {
+  const whitespace = (c: number | undefined): boolean => c === 0x20 || c === 0x09 || c === 0x0d || c === 0x0a;
+  const s1 = steam.filter((o) => whitespace(b[o + 8]));
+  const s2 = strea.filter((o) => whitespace(b[o + 8]));
+  const out: number[] = [];
+  let i = 0;
+  let j = 0;
+  let k = 0;
+  while (i < exact.length || j < s1.length || k < s2.length) {
+    const x = i < exact.length ? exact[i] : Infinity;
+    const y = j < s1.length ? s1[j] : Infinity;
+    const z = k < s2.length ? s2[k] : Infinity;
+    if (x <= y && x <= z) out.push(exact[i++]);
+    else if (y <= z) out.push(s1[j++]);
+    else out.push(s2[k++]);
+  }
+  return out;
+}
+
 /** An object header: `valid` is false when its numbers are not a valid object number and generation. */
 export interface Header {
   num: number;
@@ -206,6 +218,8 @@ export interface ValueReading {
   indirectLength: boolean;
   /** How many candidate lengths a referenced /Length had (when more than one). */
   lengthCandidates: number;
+  /** How many values it parsed. */
+  values: number;
 }
 
 /** One indirect object read at an offset. */
@@ -224,6 +238,7 @@ export interface ParsedObject {
   nestedStream: boolean;
   indirectLength: boolean;
   lengthCandidates: number;
+  values: number;
 }
 
 // Tokens.
@@ -675,17 +690,17 @@ export class Lexer {
   private endstreamAt(from: number): { offset: number } | undefined {
     if (!this.endstreams) {
       const b = this.bytes;
-      const found: number[] = allOffsets(b, 'endstream');
-      for (const word of ['endsteam', 'endstrea']) {
-        for (const o of allOffsets(b, word)) {
-          const c = b[o + word.length];
-          if (c === 0x20 || c === 0x09 || c === 0x0d || c === 0x0a) found.push(o);
-        }
-      }
-      this.endstreams = [...new Set(found)].sort((x, y) => x - y);
+      const lists = ['endstream', 'endsteam', 'endstrea'].map((w) => allOffsets(b, w));
+      this.work.checkpoint();
+      this.endstreams = mergeEnds(b, lists[0], lists[1], lists[2]);
     }
     const at = firstAtLeast(this.endstreams, from);
     return at === undefined ? undefined : { offset: at };
+  }
+
+  /** The ends of stream data in this buffer, found by the caller (the reader finds them while it gives way). */
+  presetEnds(ends: number[]): void {
+    this.endstreams = ends;
   }
 
   // ---- what the reader asks for ----
@@ -724,6 +739,7 @@ export class Lexer {
         nestedStream: this.nestedStream,
         indirectLength: this.indirectLength,
         lengthCandidates: this.lengthCandidates,
+        values: this.objectValues,
       };
     } finally {
       this.qpdf = false;
@@ -740,16 +756,20 @@ export class Lexer {
   headerAt(offset: number): Header | undefined {
     const b = this.bytes;
     const start = skipSpace(b, offset);
-    const num = numberToken(b, start);
-    if (!num || !(isWhite(b[num.end]) || b[num.end] === 0x25)) return undefined;
-    const at = skipSpace(b, num.end);
-    const gen = numberToken(b, at);
-    if (!gen) return undefined;
-    const o = skipSpace(b, gen.end);
-    if (!keywordAt(b, o, 'obj')) return undefined;
+    if (!isNumberStart(b[start])) return undefined;
+    // Two number tokens as pdf.js's lexer reads them (a token ends at any byte that cannot continue it, so
+    // `0obj` is 0 then obj, and `+4+0` is 4 then 0), whitespace and comments allowed between, then `obj`.
     const n = pdfNumber(b, start);
+    if (Number.isNaN(n.value)) return undefined;
+    const at = skipSpace(b, n.end);
+    if (!isNumberStart(b[at])) return undefined;
     const g = pdfNumber(b, at);
-    const valid = n.end === num.end && g.end === gen.end && Number.isSafeInteger(n.value) && n.value >= 0 && Number.isSafeInteger(g.value) && g.value >= 0;
+    if (Number.isNaN(g.value)) return undefined;
+    const o = skipSpace(b, g.end);
+    if (!(b[o] === 0x6f && b[o + 1] === 0x62 && b[o + 2] === 0x6a)) return undefined;
+    const next = b[o + 3];
+    if (!(next === undefined || CLASS[next] !== 0 || next === 0x0b || isDigit(next))) return undefined;
+    const valid = Number.isSafeInteger(n.value) && n.value >= 0 && Number.isSafeInteger(g.value) && g.value >= 0;
     return { num: n.value + 0, gen: g.value + 0, start, after: o + 3, valid };
   }
 
@@ -761,7 +781,7 @@ export class Lexer {
     const b = this.bytes;
     const start = skipSpace(b, header.after);
     // An empty object (`1 0 obj endobj`) is null; a header with nothing after it holds nothing to read.
-    const none = { nestedStream: false, indirectLength: false, lengthCandidates: 0 };
+    const none = { nestedStream: false, indirectLength: false, lengthCandidates: 0, values: 0 };
     if (keywordAt(b, start, 'endobj')) return { num: header.num, gen: header.gen, value: null, end: start + 6, endobj: true, odd: false, ...none };
     if (start >= b.length) return { num: header.num, gen: header.gen, value: null, end: start, endobj: false, odd: false, ...none };
     const r = this.valueAt(start, options);
@@ -777,6 +797,7 @@ export class Lexer {
       nestedStream: r.nestedStream,
       indirectLength: r.indirectLength,
       lengthCandidates: r.lengthCandidates,
+      values: r.values,
       ...(r.alternate !== undefined ? { alternate: r.alternate } : {}),
     };
   }

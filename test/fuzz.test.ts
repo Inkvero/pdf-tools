@@ -129,9 +129,9 @@ function mutate(base: Uint8Array, r: () => number): { bytes: Uint8Array; injecte
     return { bytes: latin1(out), damage: true };
   }
   if (pick < 0.88) {
-    // write a launch action into the file with an unusual header (not one with a comment between its
-    // tokens, which only a cross-reference entry can lead to), or with syntax pdf-lib refuses
-    const forms = HEADER_FORMS.filter((f) => !/\d %/.test(f.header));
+    // write a launch action into the file with an unusual header (every form, comments between the tokens
+    // and over-long numbers included), or with syntax pdf-lib refuses
+    const forms = HEADER_FORMS;
     const form = forms[Math.floor(r() * forms.length)];
     const num = 700 + Math.floor(r() * 100);
     const header = form.header.replace(/4/, String(num));

@@ -12,11 +12,11 @@
 //      by scanning would find it): these are "hidden" definitions when step 1 did not find them;
 //   3. the objects inside every object stream, also those of replaced and hidden object streams.
 
-import { endsToken, offsetsOf, firstAtLeast, intAt, isDelimiter, isDigit, isWhite, keywordAt, skipSpace } from './bytes.ts';
+import { commentEnd, endsToken, offsetsOf, firstAtLeast, intAt, isDelimiter, isDigit, isWhite, keywordAt, skipSpace } from './bytes.ts';
 import { decryptStream, openSecurity, revisionOf, type SecurityHandler } from './crypt.ts';
 import { damaged, PdfToolsError } from './errors.ts';
 import { decode, filtersOf } from './filters.ts';
-import { Lexer, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
+import { Lexer, mergeEnds, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
 import { isName, PdfDict, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
@@ -60,30 +60,64 @@ export interface Trailer {
 /** Whether `c` can be part of a number token. */
 const isNumberChar = (c: number | undefined): boolean => isDigit(c) || c === 0x2b || c === 0x2d || c === 0x2e;
 
+/** The most comment lines the backward header scan steps over between two tokens. */
+const COMMENT_HOPS = 8;
+
 /**
- * Offsets of everything in the file that looks like an object header, `N G obj`: two number tokens (as
- * loosely written as readers accept them: signs, points, leading zeros) and `obj`, separated by whitespace.
- * The scan runs backwards from each `obj`; the lexer then reads the header forwards.
+ * Where an object header may start before each `obj` keyword in the file: the starts of the two runs of
+ * number characters before it, found backwards over whitespace, and, in a second pass, also over comments
+ * (a `%` earlier on the same line). These are only candidates: the lexer then reads each forward, exactly as
+ * pdf.js tokenises, and keeps those whose `obj` is this one. `words` receives every `obj` that stands as a
+ * keyword (for the check of skipped bytes).
  */
-function* headerOffsets(bytes: Uint8Array, out: number[]): Generator<void, void, void> {
+function* headerCandidates(bytes: Uint8Array, take: (start: number, obj: number) => void, words: number[]): Generator<void, void, void> {
   const found: number[] = [];
   yield* offsetsOf(bytes, 'obj', found);
+  const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  // The line around a position, cached: where it starts, where it ends, and its first `%`.
+  let line = { start: -1, end: -1, pct: -1 };
+  const lineOf = (j: number): { start: number; end: number; pct: number } => {
+    if (j >= line.start && j < line.end) return line;
+    // Back to the previous CR or LF: no further than the line itself.
+    let start = j;
+    while (start > 0 && bytes[start - 1] !== 0x0a && bytes[start - 1] !== 0x0d) start -= 1;
+    const end = commentEnd(bytes, j);
+    const p = view.subarray(start, end).indexOf(0x25);
+    line = { start, end, pct: p < 0 ? -1 : start + p };
+    return line;
+  };
+  const back = (from: number, hops: boolean): number[] => {
+    const starts: number[] = [];
+    let j = from;
+    let hopped = 0;
+    while (starts.length < 2 && j >= 0) {
+      while (j >= 0 && isWhite(bytes[j])) j -= 1;
+      if (hops && j >= 0 && !isNumberChar(bytes[j]) && hopped < COMMENT_HOPS) {
+        const l = lineOf(j);
+        if (l.pct >= 0 && l.pct <= j) {
+          j = l.pct - 1;
+          hopped += 1;
+          continue;
+        }
+      }
+      const end = j;
+      while (j >= 0 && isNumberChar(bytes[j])) j -= 1;
+      if (j === end) break;
+      starts.push(j + 1);
+    }
+    return starts;
+  };
   let seen = 0;
   for (const at of found) {
     if ((seen += 1) % 4096 === 0) yield;
-    if (!endsToken(bytes[at + 3])) continue;
-    let i = at - 1;
-    if (!isWhite(bytes[i])) continue;
-    while (i >= 0 && isWhite(bytes[i])) i -= 1;
-    const genEnd = i;
-    while (i >= 0 && isNumberChar(bytes[i])) i -= 1;
-    if (i === genEnd || !isWhite(bytes[i])) continue;
-    while (i >= 0 && isWhite(bytes[i])) i -= 1;
-    const numEnd = i;
-    while (i >= 0 && isNumberChar(bytes[i])) i -= 1;
-    if (i === numEnd) continue;
-    if (i >= 0 && !isWhite(bytes[i]) && !isDelimiter(bytes[i])) continue;
-    out.push(i + 1);
+    const next = bytes[at + 3];
+    if (!(next === undefined || endsToken(next) || isDigit(next))) continue;
+    const before = bytes[at - 1];
+    if (!(at === 0 || isWhite(before) || isNumberChar(before) || isDelimiter(before))) continue;
+    words.push(at);
+    const plain = back(at - 1, false);
+    for (const start of plain) take(start, at);
+    for (const start of back(at - 1, true)) if (!plain.includes(start)) take(start, at);
   }
 }
 
@@ -125,6 +159,12 @@ export class Reader {
   /** Definitions with a stream whose extent depends on a referenced /Length, or a nested stream. */
   private readonly rereads: Definition[] = [];
   private readonly headers: number[] = [];
+  /** Every `obj` that stands as a keyword, in order. */
+  private readonly objWords: number[] = [];
+  /** Object numbers whose in-use cross-reference entry led to no definition of them. */
+  private readonly claimed = new Set<number>();
+  /** Bytes the sequence of objects skipped that hold the keyword `obj`: how many such ranges. */
+  skippedWithObj = 0;
   private readonly keywords: number[] = [];
   private entries = new Map<number, Entry>();
   /** One lexer for the data of every object stream, pointed at each in turn. */
@@ -189,7 +229,26 @@ export class Reader {
 
   /** Finds every object header and structure keyword in the file (the scan gives way as it goes). */
   *scan(): Generator<void, void, void> {
-    yield* headerOffsets(this.bytes, this.headers);
+    // Each candidate is read forward at once; the header starts are kept as plain numbers.
+    const starts: number[] = [];
+    yield* headerCandidates(
+      this.bytes,
+      (start, obj) => {
+        const h = this.lexer.headerAt(start);
+        if (h && h.after === obj + 3) starts.push(h.start);
+      },
+      this.objWords,
+    );
+    yield;
+    starts.sort((a, b) => a - b);
+    for (let i = 0; i < starts.length; i += 1) if (i === 0 || starts[i] !== starts[i - 1]) this.headers.push(starts[i]);
+    // The ends of stream data, found here where the work gives way, for the file's lexer.
+    const ends: number[][] = [[], [], []];
+    const words = ['endstream', 'endsteam', 'endstrea'];
+    for (let w = 0; w < 3; w += 1) yield* offsetsOf(this.bytes, words[w], ends[w]);
+    yield;
+    this.lexer.presetEnds(mergeEnds(this.bytes, ends[0], ends[1], ends[2]));
+    yield;
     yield* keywordOffsets(this.bytes, this.keywords);
   }
 
@@ -243,6 +302,8 @@ export class Reader {
       const next = Math.min(firstAtLeast(this.headers, pos + 1) ?? Infinity, firstAtLeast(this.keywords, pos + 1) ?? Infinity);
       if (next === Infinity) break;
       this.repaired = true;
+      // Skipped bytes that hold `obj` could hold an object a reader with another header rule reads.
+      if ((firstAtLeast(this.objWords, pos) ?? Infinity) < next) this.skippedWithObj += 1;
       pos = next;
     }
   }
@@ -338,8 +399,10 @@ export class Reader {
         if (!header) {
           // The entry does not lead to its object: the file is read from what the scan and the sequence of
           // objects found. When it leads to another object, a reader that does not check the number takes
-          // that one: it is filed under this number too.
+          // that one: it is filed under this number too. If the object is found nowhere, the entry counts as
+          // unresolved (a reader with another header rule may read an object there).
           this.repaired = true;
+          this.claimed.add(num);
           if (other && other.valid) {
             if (!this.defsAt.has(other.start)) found += this.readHidden(other.start, true);
             const target = this.defsAt.get(other.start);
@@ -427,6 +490,8 @@ export class Reader {
       const choices = Math.max(1, first?.lengthCandidates ?? 1);
       for (let k = 0; k < choices; k += 1) readings.push({ lengths: this.lengthsOf, lengthChoice: k });
       if (d.undecodable) readings.push({ mode: 'noNested' }, { mode: 'first' });
+      // The readings are charged to maxValues before they are made, so the limit stops them early.
+      this.work.reserveValues((first?.values ?? 0) * readings.length);
       for (const options of readings) {
         this.work.object();
         let parsed: ParsedObject | undefined;
@@ -462,6 +527,13 @@ export class Reader {
     };
     visit(v, 0);
     return out;
+  }
+
+  /** In-use entries whose object is defined nowhere: each counts as unresolved. */
+  unreadableEntries(): number {
+    let n = 0;
+    for (const num of this.claimed) if (this.definitionsOf(num).length === 0) n += 1;
+    return n;
   }
 
   /** Every trailer dictionary read: of tables, cross-reference streams, and those found by the scan. */

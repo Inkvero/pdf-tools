@@ -74,7 +74,8 @@ describe('cross-reference entries that do not lead to their object', () => {
   it('an entry pointing at no object, the object missing: the reference counts as unresolved', async () => {
     const data = 'just some data here';
     const bytes = rawPdf(`${core}5 0 obj\n<< /Length ${data.length} >>\nstream\n${data}\nendstream\nendobj\n`, { ...coreEntries, 5: '5 0 obj', 4: 'some data' });
-    expectActive(await inspect(bytes), { unresolved: 1 });
+    // Once for the action that refers to nothing, once for the entry that claims object 4 exists.
+    expectActive(await inspect(bytes), { unresolved: 2 });
   });
 
   it('an entry pointing at another object: that object is read under both numbers', async () => {

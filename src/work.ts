@@ -61,6 +61,11 @@ export class Work {
     if ((this.sections & 255) === 0) this.checkpoint();
   }
 
+  /** Throws `LIMIT_EXCEEDED` (maxValues) when `n` more values would pass the limit; nothing is counted. */
+  reserveValues(n: number): void {
+    if (this.values + n > this.limits.maxValues) throw limitError('maxValues', this.limits.maxValues, 'too many values');
+  }
+
   /** One more value parsed. */
   value(): void {
     this.values += 1;
