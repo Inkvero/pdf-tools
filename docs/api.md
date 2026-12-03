@@ -163,8 +163,9 @@ The file as a whole:
   is 0;
 - the file did not need repair (`structure.repaired` is `false`);
 - every trailer names the same catalog (`/Root`, once each), and either none has `/Encrypt` or all name the same
-  encryption dictionary; in an encrypted file, all give the same first `/ID`, and no first `/ID` is a hex string with a
-  character that is neither a hex digit nor white space (pdf.js skips it, qpdf refuses it);
+  encryption dictionary; in an encrypted file, all give the same first `/ID`; and every `/ID` is an array of two
+  strings, neither a hex string with a character that is neither a hex digit nor white space (pdf.js skips it, qpdf
+  refuses the `/ID`);
 - the catalog's `/Pages` is a page tree node (a dictionary, not a stream, with `/Type /Pages`);
 - no cross-reference stream says its data is in another file (`/F`, `/FFilter`, `/FDecodeParms`), and each holds
   exactly as much data as its entries declare;

@@ -235,7 +235,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     encrypts.add(ev === undefined || ev === null ? '' : ev instanceof PdfRef ? `${ev.num} ${ev.gen}` : 'direct');
     const iv = id.at(-1);
     const first = Array.isArray(iv) ? iv[0] : undefined;
-    if (first instanceof PdfString && first.irregular()) incomplete('trailer-id');
+    // An /ID is an array of two strings; qpdf refuses one with a hex string it reads otherwise.
+    if (iv !== undefined && (!Array.isArray(iv) || iv.length !== 2 || iv.some((x) => !(x instanceof PdfString) || x.irregular()))) incomplete('trailer-id');
     ids.add(first instanceof PdfString ? Buffer.from(first.bytes()).toString('hex') : iv === undefined ? '' : 'other');
   }
   if (encrypts.size > 1 || encrypts.has('direct')) incomplete('trailer-encrypt');
