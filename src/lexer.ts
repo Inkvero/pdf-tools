@@ -1,88 +1,50 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Values are read with pdf-lib's object parser (PDFObjectParser): its dispatch on the first byte of a value,
-// `true`/`false`/`null`, whitespace and comments, the decoding of string escapes, and how it finds the extent
-// of a stream (its /Length, checked against `endstream`). Some of its methods are replaced on each parser
-// instance, to keep the parse bounded and free of global state:
+// The value parser: this library's own tokenizer and parser for PDF objects. It reads odd syntax the way
+// pdf.js reads it (its Lexer and Parser, version 6.5.438), because that is the most widely deployed tolerant
+// reader and an inspection must see what such a reader sees:
 //
-// - parseObject counts every value against `maxValues` (and `maxObjectValues` for the object being read)
-//   and checks the time limit;
-// - parseArray and parseDict count nesting against `maxDepth` (pdf-lib recurses without a bound), and
-//   parseDict keeps every entry, repeated keys too (pdf-lib keeps the last);
-// - parseName decodes `#xx` escapes in either case (pdf-lib decodes upper-case hex digits only) and does not
-//   use pdf-lib's global name pool, and parseNumberOrRef does not use its global reference pool: both
-//   pools only grow, so parsing untrusted files with them would hold memory for the life of the process;
-// - parseRawNumber bounds the length of a number and does not log;
-// - parseString and parseHexString scan the bytes and decode only when the text is needed (pdf-lib builds
-//   the string one character at a time, which for a long string takes much memory), check the time limit
-//   while they scan, and remember where each parenthesis inside a string closes and where the last hex
-//   string ended, so that strings starting inside a string read before cost nothing more (the header scan
-//   reads objects at every header, also inside strings);
-// - the search for `endstream` (when /Length is wrong) is a lookup in a precomputed list instead of a scan
-//   that may run to the end of the file for every stream;
-// - stream data is a view of the input, not a copy.
+// - a dictionary key that is not a name is skipped, token by token, and parsing goes on;
+// - a word that is not a keyword (`foo`, `{`, `}`) is a value of its own (a keyword), not an error;
+// - numbers: a second minus is ignored (`--5` is -5), a minus in the middle is ignored (`1-2` is 12), a second
+//   point ends the number (`4.5.6` is 4.5, then .6), a lone sign or point before a delimiter is 0;
+// - names: `#` followed by two hex digits is that byte, otherwise the `#` stays as it is;
+// - hex strings ignore characters that are not hex digits; strings and hex strings may end at the end of data;
+// - a stream's data starts after the end of the line that holds `stream`; its length is /Length when `endstream`
+//   follows there, otherwise up to the next `endstream` (or the misspellings pdf.js accepts);
+// - two integers followed by `R` are a reference.
 //
-// The results are this library's own values (values.ts).
+// Where pdf.js gives up on an object (the end of data inside an array or dictionary, a stray `)`, a number
+// that is not one, a stream without `endstream`), this parser goes on as far as it can, so that a more
+// tolerant reader's view is covered too, and marks the value `odd`: the reader counts such an object as
+// unresolved. Every value counts against `maxValues` and `maxObjectValues`, nesting against `maxDepth`, and
+// long scans check the time limit. Nothing is kept in global state.
 
-import { PDFBool, PDFContext, PDFDict, PDFHexString, PDFName, PDFNull, PDFNumber, PDFObjectParser, PDFRawStream, PDFString } from 'pdf-lib';
-import { allOffsets, endsToken, firstAtLeast, isDelimiter, isDigit, isWhite, keywordAt, latin1, skipSpace } from './bytes.ts';
+import { allOffsets, endsToken, firstAtLeast, isDigit, isWhite, keywordAt, latin1, skipSpace } from './bytes.ts';
 import { limitError } from './errors.ts';
-import { PdfDict, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
+import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
-/** The members of pdf-lib's parser that are used or replaced here; they are private in its typings only. */
-interface ParserInternals {
-  bytes: {
-    offset(): number;
-    moveTo(offset: number): void;
-    peek(): number | undefined;
-    peekAhead(steps: number): number | undefined;
-    next(): number;
-    done(): boolean;
-    assertNext(expected: number): number;
-    slice(start: number, end: number): Uint8Array;
-  };
-  parseObject(): unknown;
-  parseArray(): unknown;
-  parseDict(): unknown;
-  parseName(): unknown;
-  parseNumberOrRef(): unknown;
-  parseRawNumber(): number;
-  parseString(): unknown;
-  parseHexString(): unknown;
-  findEndOfStreamFallback(startPos: unknown): number;
-  skipWhitespaceAndComments(): void;
-}
-
-const originalParseObject = (PDFObjectParser.prototype as unknown as ParserInternals).parseObject;
-const LENGTH = PDFName.of('Length');
-
-/** The longest number token read; longer ones are a syntax error. */
+/** The longest number token read in an object header. */
 const MAX_NUMBER_LENGTH = 4096;
-
-/** How many bytes a string scan reads between two checks of the time limit. */
+/** The longest keyword pdf.js reads; a longer one is an error there. */
+const MAX_KEYWORD = 128;
+/** How many bytes a scan reads between two checks of the time limit. */
 const SCAN_CHECK = 1 << 20;
 
 /** A syntax error found while parsing. Its message never holds text from the file. */
 export class ParseError extends Error {}
 
-/** Decodes the `#xx` escapes of a name, in either case; a `#` not followed by two hex digits stays as it is. */
-function decodeName(raw: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < raw.length; i += 1) {
-    const c = raw[i];
-    if (c === 0x23 && i + 2 < raw.length && hex(raw[i + 1]) >= 0 && hex(raw[i + 2]) >= 0) {
-      out += String.fromCharCode(hex(raw[i + 1]) * 16 + hex(raw[i + 2]));
-      i += 2;
-    } else {
-      out += String.fromCharCode(c);
-    }
-  }
-  return out;
-}
+// pdf.js's character classes: 1 whitespace, 2 delimiter.
+const CLASS = new Uint8Array(256);
+for (const c of [0x00, 0x09, 0x0a, 0x0c, 0x0d, 0x20]) CLASS[c] = 1;
+for (const c of [0x28, 0x29, 0x3c, 0x3e, 0x5b, 0x5d, 0x7b, 0x7d, 0x2f, 0x25]) CLASS[c] = 2;
+// qpdf takes VT (0x0b) as whitespace too.
+const CLASS_QPDF = CLASS.slice();
+CLASS_QPDF[0x0b] = 1;
 
-function hex(c: number | undefined): number {
+function hexDigit(c: number | undefined): number {
   if (c === undefined) return -1;
   if (c >= 0x30 && c <= 0x39) return c - 0x30;
   if (c >= 0x41 && c <= 0x46) return c - 0x37;
@@ -90,18 +52,46 @@ function hex(c: number | undefined): number {
   return -1;
 }
 
-/** An object header: `valid` is false when its numbers are not a valid object number and generation. */
-export interface Header {
-  num: number;
-  gen: number;
-  /** Where the first number starts. */
-  start: number;
-  /** The offset after `obj`. */
-  after: number;
-  valid: boolean;
+/** The value of a number token as pdf.js reads it (Lexer.getNumber), or NaN when pdf.js would refuse it. */
+export function pdfNumber(bytes: Uint8Array, at: number): { value: number; end: number } {
+  let i = at;
+  let ch = bytes[i];
+  let sign = 1;
+  let divideBy = 0;
+  if (ch === 0x2d) {
+    sign = -1;
+    ch = bytes[++i];
+    if (ch === 0x2d) ch = bytes[++i];
+  } else if (ch === 0x2b) {
+    ch = bytes[++i];
+  }
+  while (ch === 0x0a || ch === 0x0d) ch = bytes[++i];
+  if (ch === 0x2e) {
+    divideBy = 10;
+    ch = bytes[++i];
+  }
+  if (ch === undefined || ch < 0x30 || ch > 0x39) {
+    if (ch === undefined || CLASS[ch] === 1 || ch === 0x28 || ch === 0x3c) return { value: 0, end: i };
+    return { value: Number.NaN, end: i };
+  }
+  let value = ch - 0x30;
+  for (i += 1; i < bytes.length; i += 1) {
+    const c = bytes[i];
+    if (c >= 0x30 && c <= 0x39) {
+      if (divideBy !== 0) divideBy *= 10;
+      value = value * 10 + (c - 0x30);
+    } else if (c === 0x2e) {
+      if (divideBy === 0) divideBy = 1;
+      else break;
+    } else if (c !== 0x2d) {
+      break;
+    }
+  }
+  if (divideBy !== 0) value /= divideBy;
+  return { value: sign * value, end: i };
 }
 
-/** A number token at `at`: digits, signs and points, with at least one digit, ending a token. */
+/** A number token at `at` for object headers: digits, signs and points, with at least one digit, ending a token. */
 export function numberToken(bytes: Uint8Array, at: number): { text: string; end: number } | undefined {
   let i = at;
   let digits = 0;
@@ -115,6 +105,72 @@ export function numberToken(bytes: Uint8Array, at: number): { text: string; end:
   return { text: latin1(bytes.subarray(at, i)), end: i };
 }
 
+/** The bytes of a literal string, decoded as pdf.js decodes them (Lexer.getString). */
+function decodeString(raw: Uint8Array): Uint8Array {
+  const out: number[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const c = raw[i];
+    if (c !== 0x5c) {
+      out.push(c);
+      continue;
+    }
+    const e = raw[++i];
+    if (e === undefined) break;
+    switch (e) {
+      case 0x6e: out.push(0x0a); break;
+      case 0x72: out.push(0x0d); break;
+      case 0x74: out.push(0x09); break;
+      case 0x62: out.push(0x08); break;
+      case 0x66: out.push(0x0c); break;
+      case 0x0d:
+        if (raw[i + 1] === 0x0a) i += 1;
+        break;
+      case 0x0a:
+        break;
+      default:
+        if (e >= 0x30 && e <= 0x37) {
+          let x = e & 0x0f;
+          if (raw[i + 1] >= 0x30 && raw[i + 1] <= 0x37) {
+            x = (x << 3) + (raw[++i] & 0x0f);
+            if (raw[i + 1] >= 0x30 && raw[i + 1] <= 0x37) x = (x << 3) + (raw[++i] & 0x0f);
+          }
+          out.push(x & 0xff);
+        } else {
+          out.push(e);
+        }
+    }
+  }
+  return new Uint8Array(out);
+}
+
+/** The bytes of a hex string, decoded as pdf.js decodes them: other characters ignored, an odd digit padded. */
+function decodeHex(raw: Uint8Array): Uint8Array {
+  const out: number[] = [];
+  let first = -1;
+  for (const c of raw) {
+    const d = hexDigit(c);
+    if (d < 0) continue;
+    if (first < 0) first = d;
+    else {
+      out.push((first << 4) | d);
+      first = -1;
+    }
+  }
+  if (first >= 0) out.push(first << 4);
+  return new Uint8Array(out);
+}
+
+/** An object header: `valid` is false when its numbers are not a valid object number and generation. */
+export interface Header {
+  num: number;
+  gen: number;
+  /** Where the first number starts. */
+  start: number;
+  /** The offset after `obj`. */
+  after: number;
+  valid: boolean;
+}
+
 /** One indirect object read at an offset. */
 export interface ParsedObject {
   num: number;
@@ -124,17 +180,49 @@ export interface ParsedObject {
   end: number;
   /** Whether `endobj` followed. */
   endobj: boolean;
+  /** Whether pdf.js would give up on this object (see the top of this file). */
+  odd: boolean;
+  /** The value as qpdf reads it, when that may differ from pdf.js's reading. */
+  alternate?: PdfValue;
 }
+
+// Tokens.
+const EOF = 0;
+const NUM = 1;
+const NAME = 2;
+const STR = 3;
+const HEX = 4;
+const CMD = 5;
+const LIT = 6;
+type Token = (
+  | { k: typeof EOF; start: number; end: number }
+  | { k: typeof NUM; v: number; start: number; end: number }
+  | { k: typeof NAME; v: string; start: number; end: number }
+  | { k: typeof STR | typeof HEX; a: number; b: number; start: number; end: number }
+  | { k: typeof CMD; v: string; start: number; end: number }
+  | { k: typeof LIT; v: boolean | null; start: number; end: number }
+) & {
+  /** pdf.js would give up on the object at this token; marked when the token is used. */
+  odd?: boolean;
+};
+
+const isCmd = (t: Token, v: string): boolean => t.k === CMD && t.v === v;
 
 /** A parser over one buffer: the file, or the decompressed data of an object stream. */
 export class Lexer {
   private bytes: Uint8Array;
   private readonly work: Work;
-  private readonly p: ParserInternals;
-  private readonly context = PDFContext.create();
-  private readonly dicts = new WeakMap<object, PdfDict>();
+  private pos = 0;
+  private buf1!: Token;
+  private buf2!: Token;
   private depth = 0;
   private objectValues = 0;
+  private odd = false;
+  /** Whether the value holds syntax pdf.js and qpdf read differently, so that it is read the qpdf way too. */
+  private ambiguous = false;
+  /** Read the way qpdf reads: VT is whitespace, dictionary items pair up in order. */
+  private qpdf = false;
+  private cls: Uint8Array = CLASS;
   private endstreams: number[] | undefined;
   /** Where the string opened by the parenthesis at each offset closes, plus one (0: not known). */
   private closes: Int32Array | undefined;
@@ -144,48 +232,425 @@ export class Lexer {
   constructor(bytes: Uint8Array, work: Work) {
     this.bytes = bytes;
     this.work = work;
-    const p = PDFObjectParser.forBytes(bytes, this.context) as unknown as ParserInternals;
-    p.bytes.slice = (start, end) => this.bytes.subarray(start, Math.max(start, end));
-    p.parseObject = () => {
-      work.value();
-      this.objectValues += 1;
-      if (this.objectValues > work.limits.maxObjectValues) {
-        throw limitError('maxObjectValues', work.limits.maxObjectValues, 'an object has too many values');
-      }
-      return originalParseObject.call(p);
-    };
-    p.parseString = () => this.parseString();
-    p.parseHexString = () => this.parseHexString();
-    p.parseArray = () => this.parseArray();
-    p.parseDict = () => this.parseDict();
-    p.parseName = () => this.parseName();
-    p.parseNumberOrRef = () => this.parseNumberOrRef();
-    p.parseRawNumber = () => this.parseRawNumber();
-    p.findEndOfStreamFallback = () => this.endOfStream();
-    this.p = p;
   }
 
-  /** Points this lexer at another buffer (the data of the next object stream), so one parser serves them all. */
+  /** Points this lexer at another buffer (the data of the next object stream). */
   reset(bytes: Uint8Array): void {
     this.bytes = bytes;
-    const b = this.p.bytes as unknown as { bytes: Uint8Array; length: number; idx: number; line: number; column: number };
-    b.bytes = bytes;
-    b.length = bytes.length;
-    b.idx = 0;
-    b.line = 0;
-    b.column = 0;
     this.endstreams = undefined;
     this.closes = undefined;
     this.lastHex = { start: -1, end: -1 };
   }
 
-  /** The value at `offset`. Throws `ParseError` (or another error from pdf-lib) on a syntax error. */
-  valueAt(offset: number): { value: PdfValue; end: number } {
+  // ---- tokens (pdf.js Lexer.getObj) ----
+
+  private token(): Token {
+    const odd = { flag: false };
+    const t = this.readToken(odd);
+    if (odd.flag) t.odd = true;
+    return t;
+  }
+
+  private readToken(odd: { flag: boolean }): Token {
+    const b = this.bytes;
+    const CLASS = this.cls;
+    let i = this.pos;
+    // whitespace and comments
+    for (;;) {
+      while (i < b.length && CLASS[b[i]] === 1) i += 1;
+      if (b[i] !== 0x25) break;
+      const view = Buffer.from(b.buffer, b.byteOffset, b.byteLength);
+      let lf = view.indexOf(0x0a, i);
+      if (lf < 0) lf = b.length;
+      const cr = view.subarray(i, lf).indexOf(0x0d);
+      i = cr >= 0 ? i + cr : lf;
+    }
+    const start = i;
+    if (i >= b.length) {
+      this.pos = i;
+      return { k: EOF, start, end: i };
+    }
+    const ch = b[i];
+    if ((ch >= 0x30 && ch <= 0x39) || ch === 0x2b || ch === 0x2d || ch === 0x2e) {
+      const n = pdfNumber(b, i);
+      this.pos = n.end;
+      if (Number.isNaN(n.value)) {
+        // pdf.js gives up here; read 0 and go on.
+        odd.flag = true;
+        return { k: NUM, v: 0, start, end: n.end };
+      }
+      return { k: NUM, v: n.value, start, end: n.end };
+    }
+    switch (ch) {
+      case 0x28:
+        return this.string(i);
+      case 0x2f:
+        return this.name(i);
+      case 0x5b:
+        this.pos = i + 1;
+        return { k: CMD, v: '[', start, end: i + 1 };
+      case 0x5d:
+        this.pos = i + 1;
+        return { k: CMD, v: ']', start, end: i + 1 };
+      case 0x3c:
+        if (b[i + 1] === 0x3c) {
+          this.pos = i + 2;
+          return { k: CMD, v: '<<', start, end: i + 2 };
+        }
+        return this.hex(i);
+      case 0x3e:
+        if (b[i + 1] === 0x3e) {
+          this.pos = i + 2;
+          return { k: CMD, v: '>>', start, end: i + 2 };
+        }
+        this.pos = i + 1;
+        return { k: CMD, v: '>', start, end: i + 1 };
+      case 0x7b:
+        this.pos = i + 1;
+        return { k: CMD, v: '{', start, end: i + 1 };
+      case 0x7d:
+        this.pos = i + 1;
+        return { k: CMD, v: '}', start, end: i + 1 };
+      case 0x29:
+        // pdf.js: "Illegal character"; the object fails there. A keyword of its own here, marked odd.
+        odd.flag = true;
+        this.pos = i + 1;
+        return { k: CMD, v: ')', start, end: i + 1 };
+    }
+    // A keyword. A control or high byte followed by a printable one is a keyword of its own.
+    if ((ch < 0x20 || ch > 0x7f) && b[i + 1] >= 0x20 && b[i + 1] <= 0x7f) {
+      if (ch === 0x0b) this.ambiguous = true;
+      this.pos = i + 1;
+      return { k: CMD, v: String.fromCharCode(ch), start, end: i + 1 };
+    }
+    let j = i + 1;
+    while (j < b.length && CLASS[b[j]] === 0) j += 1;
+    if (!this.qpdf && b.subarray(i, j).includes(0x0b)) this.ambiguous = true;
+    if (j - i > MAX_KEYWORD) odd.flag = true;
+    this.pos = j;
+    const word = latin1(b.subarray(i, Math.min(j, i + MAX_KEYWORD + 1)));
+    if (word === 'true') return { k: LIT, v: true, start, end: j };
+    if (word === 'false') return { k: LIT, v: false, start, end: j };
+    if (word === 'null') return { k: LIT, v: null, start, end: j };
+    return { k: CMD, v: word, start, end: j };
+  }
+
+  /** A name, `#xx` escapes decoded as pdf.js decodes them (Lexer.getName). */
+  private name(at: number): Token {
+    const b = this.bytes;
+    const CLASS = this.cls;
+    const special = (c: number | undefined): boolean => c === undefined || CLASS[c] !== 0;
+    let i = at + 1;
+    let out = '';
+    while (i < b.length && !special(b[i])) {
+      const c = b[i];
+      i += 1;
+      if (c !== 0x23) {
+        out += String.fromCharCode(c);
+        continue;
+      }
+      const c1 = b[i];
+      if (special(c1)) {
+        out += '#';
+        break;
+      }
+      const x = hexDigit(c1);
+      if (x < 0) {
+        out += '#' + String.fromCharCode(c1);
+        i += 1;
+        continue;
+      }
+      const c2 = b[i + 1];
+      const x2 = hexDigit(c2);
+      if (x2 < 0) {
+        out += '#' + String.fromCharCode(c1);
+        i += 1;
+        if (special(c2)) break;
+        out += String.fromCharCode(c2);
+        i += 1;
+        continue;
+      }
+      out += String.fromCharCode((x << 4) | x2);
+      i += 2;
+    }
+    if (!this.qpdf && out.includes('\x0b')) this.ambiguous = true;
+    this.pos = i;
+    return { k: NAME, v: out, start: at, end: i };
+  }
+
+  /**
+   * A literal string: balanced parentheses, backslash escapes; it may end at the end of data. While it
+   * scans, it notes where every inner parenthesis closes, so that a string that starts at one of them later
+   * (an object header inside this string, read by the header scan) ends without a second scan.
+   */
+  private string(at: number): Token {
+    const b = this.bytes;
+    // closes[at]: the closing parenthesis plus one, or the length of the data plus one when it never closes.
+    let end = this.closes && this.closes[at] > 0 ? this.closes[at] - 1 : -1;
+    if (end < 0) {
+      const open: number[] = [];
+      let checked = at;
+      for (let i = at; i < b.length; i += 1) {
+        const c = b[i];
+        if (c === 0x5c) {
+          i += 1;
+        } else if (c === 0x28) {
+          open.push(i);
+        } else if (c === 0x29) {
+          const o = open.pop()!;
+          if (open.length === 0) {
+            end = i;
+            break;
+          }
+          this.closes ??= new Int32Array(b.length + 1);
+          this.closes[o] = i + 1;
+        }
+        if (i - checked >= SCAN_CHECK) {
+          this.work.checkpoint();
+          checked = i;
+        }
+      }
+      if (end < 0) {
+        // Never closed: neither does any string that starts at a parenthesis still open here.
+        this.closes ??= new Int32Array(b.length + 1);
+        for (const o of open) this.closes[o] = b.length + 1;
+        end = b.length;
+      }
+    }
+    if (end >= b.length) {
+      // Unterminated: pdf.js keeps what there is, to the end of data.
+      this.pos = b.length;
+      return { k: STR, a: at + 1, b: b.length, start: at, end: b.length };
+    }
+    this.pos = end + 1;
+    return { k: STR, a: at + 1, b: end, start: at, end: end + 1 };
+  }
+
+  /** A hex string, up to `>` or the end of data. */
+  private hex(at: number): Token {
+    const b = this.bytes;
+    // No `>` lies inside the last hex string, so one that starts within it ends where it ended.
+    let end = at > this.lastHex.start && at < this.lastHex.end ? this.lastHex.end : b.indexOf(0x3e, at + 1);
+    if (end < 0) end = b.length;
+    if (end - at >= SCAN_CHECK) this.work.checkpoint();
+    this.lastHex = { start: at, end };
+    this.pos = Math.min(b.length, end + 1);
+    return { k: HEX, a: at + 1, b: end, start: at, end: this.pos };
+  }
+
+  // ---- values (pdf.js Parser.getObj) ----
+
+  /** Uses up `buf1`. */
+  private shift(): void {
+    if (this.buf1.odd) this.odd = true;
+    this.buf1 = this.buf2;
+    this.buf2 = this.token();
+  }
+
+  private refill(at: number): void {
+    this.pos = at;
+    this.buf1 = this.token();
+    this.buf2 = this.token();
+  }
+
+  private enter(): void {
+    this.depth += 1;
+    if (this.depth > this.work.limits.maxDepth) throw limitError('maxDepth', this.work.limits.maxDepth, 'arrays or dictionaries nest too deeply');
+  }
+
+  private countValue(): void {
+    this.work.value();
+    this.objectValues += 1;
+    if (this.objectValues > this.work.limits.maxObjectValues) {
+      throw limitError('maxObjectValues', this.work.limits.maxObjectValues, 'an object has too many values');
+    }
+  }
+
+  private getObj(): PdfValue {
+    this.countValue();
+    const t = this.buf1;
+    this.shift();
+    switch (t.k) {
+      case EOF:
+        this.odd = true;
+        return null;
+      case NUM:
+        if (Number.isInteger(t.v) && this.buf1.k === NUM && Number.isInteger(this.buf1.v) && isCmd(this.buf2, 'R')) {
+          const gen = this.buf1.v;
+          this.shift();
+          this.shift();
+          if (t.v < 0 || gen < 0 || !Number.isSafeInteger(t.v) || !Number.isSafeInteger(gen)) {
+            this.odd = true;
+            return null;
+          }
+          return new PdfRef(t.v, gen);
+        }
+        return t.v;
+      case NAME:
+        return new PdfName(t.v);
+      case STR: {
+        const raw = this.bytes.subarray(t.a, t.b);
+        return new PdfString(() => decodeString(raw));
+      }
+      case HEX: {
+        const raw = this.bytes.subarray(t.a, t.b);
+        return new PdfString(() => decodeHex(raw));
+      }
+      case LIT:
+        return t.v;
+      case CMD:
+        if (t.v === '[') return this.array();
+        if (t.v === '<<') return this.dict();
+        return new PdfKeyword(t.v);
+    }
+  }
+
+  private array(): PdfValue[] {
+    this.enter();
+    try {
+      const out: PdfValue[] = [];
+      while (!isCmd(this.buf1, ']') && this.buf1.k !== EOF) out.push(this.getObj());
+      if (this.buf1.k === EOF) {
+        // pdf.js gives up on the object; keep what was read.
+        this.odd = true;
+        return out;
+      }
+      this.shift();
+      return out;
+    } finally {
+      this.depth -= 1;
+    }
+  }
+
+  private dict(): PdfDict {
+    this.enter();
+    try {
+      const entries: [string, PdfValue][] = [];
+      if (this.qpdf) {
+        // qpdf pairs the items in order: a key that is not a name takes its value along; a key without a
+        // value before `>>` is null.
+        const items: PdfValue[] = [];
+        while (!isCmd(this.buf1, '>>') && this.buf1.k !== EOF) items.push(this.getObj());
+        for (let i = 0; i < items.length; i += 2) {
+          const k = items[i];
+          if (k instanceof PdfName) entries.push([k.name, i + 1 < items.length ? items[i + 1] : null]);
+        }
+      }
+      while (!this.qpdf && !isCmd(this.buf1, '>>') && this.buf1.k !== EOF) {
+        if (this.buf1.k !== NAME) {
+          // pdf.js: "key must be a name object"; the token is skipped.
+          this.ambiguous = true;
+          this.countValue();
+          this.shift();
+          continue;
+        }
+        const key = this.buf1.v;
+        this.shift();
+        if ((this.buf1 as Token).k === EOF) break;
+        // A key without a value: pdf.js takes `>>` as its value and reads on; qpdf ends the dictionary.
+        if (isCmd(this.buf1, '>>')) this.ambiguous = true;
+        entries.push([key, this.getObj()]);
+      }
+      const d = new PdfDict(entries);
+      if (this.buf1.k === EOF) {
+        this.odd = true;
+        return d;
+      }
+      if (isCmd(this.buf2, 'stream')) {
+        this.stream(d);
+        return d;
+      }
+      this.shift();
+      return d;
+    } finally {
+      this.depth -= 1;
+    }
+  }
+
+  /** The data of a stream whose dictionary just ended: pdf.js Parser.makeStream. */
+  private stream(d: PdfDict): void {
+    const b = this.bytes;
+    // The data starts after the end of the line that holds `stream`.
+    let start = this.buf2.end;
+    while (start < b.length) {
+      const c = b[start];
+      start += 1;
+      if (c === 0x0d) {
+        if (b[start] === 0x0a) start += 1;
+        break;
+      }
+      if (c === 0x0a) break;
+    }
+    if (start > b.length) start = b.length;
+    const declared = d.get('Length');
+    let length = -1;
+    if (typeof declared === 'number' && Number.isSafeInteger(declared) && declared >= 0 && start + declared <= b.length) {
+      this.pos = start + declared;
+      const next = this.token();
+      if (isCmd(next, 'endstream')) {
+        length = declared;
+        this.pos = next.end;
+      }
+    }
+    if (length < 0) {
+      const at = this.endstreamAt(start);
+      if (at === undefined) {
+        // pdf.js: "Missing endstream command". Keep the dictionary; the data is unknown.
+        this.odd = true;
+        d.stream = { data: b.subarray(start, start), declaredLength: typeof declared === 'number' ? declared : undefined, source: b, start };
+        this.refill(start);
+        return;
+      }
+      length = at.offset - start;
+      this.pos = at.offset + at.size;
+    }
+    d.stream = { data: b.subarray(start, start + length), declaredLength: typeof declared === 'number' ? declared : undefined, source: b, start };
+    this.refill(this.pos);
+  }
+
+  /** The next `endstream` from `from`, or one of the misspellings pdf.js accepts (`endsteam`, `endstrea`, with whitespace after). */
+  private endstreamAt(from: number): { offset: number; size: number } | undefined {
+    if (!this.endstreams) {
+      const b = this.bytes;
+      const found: number[] = allOffsets(b, 'endstream');
+      for (const word of ['endsteam', 'endstrea']) {
+        for (const o of allOffsets(b, word)) if (CLASS[b[o + word.length]] === 1) found.push(o);
+      }
+      this.endstreams = [...new Set(found)].sort((x, y) => x - y);
+    }
+    const at = firstAtLeast(this.endstreams, from);
+    if (at === undefined) return undefined;
+    return { offset: at, size: latin1(this.bytes.subarray(at, at + 9)) === 'endstream' ? 9 : 8 };
+  }
+
+  // ---- what the reader asks for ----
+
+  /**
+   * The value at `offset`, how far it reaches, whether pdf.js would give up on it, and, when pdf.js and qpdf
+   * read its syntax differently, the value as qpdf reads it (`alternate`).
+   */
+  valueAt(offset: number): { value: PdfValue; end: number; odd: boolean; alternate?: PdfValue } {
+    const first = this.readValue(offset, false);
+    if (!first.ambiguous) return { value: first.value, end: first.end, odd: first.odd };
+    const second = this.readValue(offset, true);
+    return { value: first.value, end: first.end, odd: first.odd, alternate: second.value };
+  }
+
+  private readValue(offset: number, qpdf: boolean): { value: PdfValue; end: number; odd: boolean; ambiguous: boolean } {
     this.depth = 0;
     this.objectValues = 0;
-    this.p.bytes.moveTo(offset);
-    const value = this.convert(this.p.parseObject());
-    return { value, end: this.p.bytes.offset() };
+    this.odd = false;
+    this.ambiguous = false;
+    this.qpdf = qpdf;
+    this.cls = qpdf ? CLASS_QPDF : CLASS;
+    try {
+      this.refill(offset);
+      const value = this.getObj();
+      return { value, end: this.buf1.start, odd: this.odd, ambiguous: this.ambiguous };
+    } finally {
+      this.qpdf = false;
+      this.cls = CLASS;
+    }
   }
 
   /**
@@ -203,10 +668,10 @@ export class Lexer {
     if (!gen) return undefined;
     const o = skipSpace(b, gen.end);
     if (!keywordAt(b, o, 'obj')) return undefined;
-    const n = Number(num.text) + 0;
-    const g = Number(gen.text) + 0;
-    const valid = Number.isSafeInteger(n) && n >= 0 && Number.isSafeInteger(g) && g >= 0;
-    return { num: n, gen: g, start, after: o + 3, valid };
+    const n = pdfNumber(b, start);
+    const g = pdfNumber(b, at);
+    const valid = n.end === num.end && g.end === gen.end && Number.isSafeInteger(n.value) && n.value >= 0 && Number.isSafeInteger(g.value) && g.value >= 0;
+    return { num: n.value + 0, gen: g.value + 0, start, after: o + 3, valid };
   }
 
   /** The indirect object at `offset`, or undefined when there is no object header there. */
@@ -216,211 +681,12 @@ export class Lexer {
     if (!header.valid) throw new ParseError('object number');
     const b = this.bytes;
     const start = skipSpace(b, header.after);
-    // An empty object (`1 0 obj endobj`) is null.
-    if (keywordAt(b, start, 'endobj')) return { num: header.num, gen: header.gen, value: null, end: start + 6, endobj: true };
-    const { value, end } = this.valueAt(start);
+    // An empty object (`1 0 obj endobj`) is null; a header with nothing after it holds nothing to read.
+    if (keywordAt(b, start, 'endobj')) return { num: header.num, gen: header.gen, value: null, end: start + 6, endobj: true, odd: false };
+    if (start >= b.length) return { num: header.num, gen: header.gen, value: null, end: start, endobj: false, odd: false };
+    const { value, end, odd, alternate } = this.valueAt(start);
     const after = skipSpace(b, end);
     const endobj = keywordAt(b, after, 'endobj');
-    return { num: header.num, gen: header.gen, value, end: endobj ? after + 6 : end, endobj };
-  }
-
-  // ---- the replaced parser methods ----
-
-  private enter(): void {
-    this.depth += 1;
-    if (this.depth > this.work.limits.maxDepth) throw limitError('maxDepth', this.work.limits.maxDepth, 'arrays or dictionaries nest too deeply');
-  }
-
-  private parseArray(): PdfValue[] {
-    this.enter();
-    try {
-      const { p } = this;
-      p.bytes.assertNext(0x5b);
-      p.skipWhitespaceAndComments();
-      const out: PdfValue[] = [];
-      while (p.bytes.peek() !== 0x5d) {
-        if (p.bytes.done()) throw new ParseError('unterminated array');
-        out.push(this.convert(p.parseObject()));
-        p.skipWhitespaceAndComments();
-      }
-      p.bytes.assertNext(0x5d);
-      return out;
-    } finally {
-      this.depth -= 1;
-    }
-  }
-
-  private parseDict(): PDFDict {
-    this.enter();
-    try {
-      const { p } = this;
-      p.bytes.assertNext(0x3c);
-      p.bytes.assertNext(0x3c);
-      p.skipWhitespaceAndComments();
-      const entries: [string, PdfValue][] = [];
-      while (!(p.bytes.peek() === 0x3e && p.bytes.peekAhead(1) === 0x3e)) {
-        if (p.bytes.done()) throw new ParseError('unterminated dictionary');
-        if (p.bytes.peek() !== 0x2f) throw new ParseError('dictionary key');
-        this.work.value();
-        const key = this.parseName().name;
-        const value = this.convert(p.parseObject());
-        entries.push([key, value]);
-        p.skipWhitespaceAndComments();
-      }
-      p.bytes.assertNext(0x3e);
-      p.bytes.assertNext(0x3e);
-      const dict = new PdfDict(entries);
-      // The shell pdf-lib's stream parsing reads /Length from. A /Length that cannot be right is left out,
-      // so that pdf-lib looks for `endstream` instead of moving outside the data.
-      const shell = PDFDict.withContext(this.context);
-      const length = dict.get('Length');
-      if (typeof length === 'number' && Number.isSafeInteger(length) && length >= 0 && p.bytes.offset() + length <= this.bytes.length) {
-        shell.set(LENGTH, PDFNumber.of(length));
-      }
-      this.dicts.set(shell, dict);
-      return shell;
-    } finally {
-      this.depth -= 1;
-    }
-  }
-
-  private parseName(): PdfName {
-    const b = this.p.bytes;
-    b.assertNext(0x2f);
-    const start = b.offset();
-    let i = start;
-    while (i < this.bytes.length && !isWhite(this.bytes[i]) && !isDelimiter(this.bytes[i])) i += 1;
-    b.moveTo(i);
-    return new PdfName(decodeName(this.bytes.subarray(start, i)));
-  }
-
-  private parseNumberOrRef(): number | PdfRef {
-    const { p } = this;
-    const first = this.parseRawNumber();
-    p.skipWhitespaceAndComments();
-    const lookahead = p.bytes.offset();
-    if (isDigit(p.bytes.peek())) {
-      const second = this.parseRawNumber();
-      p.skipWhitespaceAndComments();
-      if (p.bytes.peek() === 0x52 && endsToken(p.bytes.peekAhead(1))) {
-        if (!Number.isSafeInteger(first) || !Number.isSafeInteger(second) || first < 0 || second < 0) throw new ParseError('reference');
-        p.bytes.next();
-        return new PdfRef(first, second);
-      }
-    }
-    p.bytes.moveTo(lookahead);
-    return first;
-  }
-
-  private parseRawNumber(): number {
-    const b = this.p.bytes;
-    let text = '';
-    while (!b.done()) {
-      const c = b.peek()!;
-      if (!(isDigit(c) || c === 0x2b || c === 0x2d || c === 0x2e)) break;
-      text += String.fromCharCode(b.next());
-      if (text.length > MAX_NUMBER_LENGTH) throw new ParseError('number too long');
-      if (c === 0x2e) break;
-    }
-    while (!b.done() && isDigit(b.peek())) {
-      text += String.fromCharCode(b.next());
-      if (text.length > MAX_NUMBER_LENGTH) throw new ParseError('number too long');
-    }
-    const value = Number(text);
-    if (!text || !Number.isFinite(value)) throw new ParseError('number');
-    return value;
-  }
-
-  /**
-   * A literal string: balanced parentheses, backslash escapes. Decoded by pdf-lib when it is read. While it
-   * scans, it notes where every inner parenthesis closes: a string that starts at one of them later (an
-   * object header inside this string, read by the header scan) then ends without a second scan.
-   */
-  private parseString(): PdfString {
-    const b = this.bytes;
-    const p = this.p.bytes;
-    const start = p.offset();
-    if (b[start] !== 0x28) throw new ParseError('string');
-    let end = this.closes && this.closes[start] > 0 ? this.closes[start] - 1 : -1;
-    if (end < 0) {
-      const open: number[] = [];
-      let checked = start;
-      for (let i = start; i < b.length; i += 1) {
-        const c = b[i];
-        if (c === 0x5c) {
-          i += 1;
-        } else if (c === 0x28) {
-          open.push(i);
-        } else if (c === 0x29) {
-          const at = open.pop()!;
-          if (open.length === 0) {
-            end = i;
-            break;
-          }
-          this.closes ??= new Int32Array(b.length);
-          this.closes[at] = i + 1;
-        }
-        if (i - checked >= SCAN_CHECK) {
-          this.work.checkpoint();
-          checked = i;
-        }
-      }
-      if (end < 0) throw new ParseError('unterminated string');
-    }
-    p.moveTo(end + 1);
-    const inner = b.subarray(start + 1, end);
-    return new PdfString(() => PDFString.of(latin1(inner)).asBytes());
-  }
-
-  /** A hex string, up to `>`. Decoded by pdf-lib when it is read. */
-  private parseHexString(): PdfString {
-    const b = this.bytes;
-    const p = this.p.bytes;
-    const start = p.offset();
-    if (b[start] !== 0x3c) throw new ParseError('hex string');
-    // No `>` lies inside the last hex string, so one that starts within it ends where it ended.
-    const end = start > this.lastHex.start && start < this.lastHex.end ? this.lastHex.end : b.indexOf(0x3e, start + 1);
-    if (end < 0) throw new ParseError('unterminated hex string');
-    if (end - start >= SCAN_CHECK) this.work.checkpoint();
-    this.lastHex = { start, end };
-    p.moveTo(end + 1);
-    const inner = b.subarray(start + 1, end);
-    return new PdfString(() => PDFHexString.of(latin1(inner)).asBytes());
-  }
-
-  /** Where stream data ends when /Length does not say: before the next `endstream` (and its end of line). */
-  private endOfStream(): number {
-    const b = this.p.bytes;
-    const from = b.offset();
-    this.endstreams ??= allOffsets(this.bytes, 'endstream');
-    const at = firstAtLeast(this.endstreams, from);
-    if (at === undefined) throw new ParseError('no endstream');
-    let end = at;
-    if (this.bytes[end - 1] === 0x0a && end - 1 >= from) end -= 1;
-    if (this.bytes[end - 1] === 0x0d && end - 1 >= from) end -= 1;
-    b.moveTo(at + 9);
-    return end;
-  }
-
-  /** One of pdf-lib's values, or one made by the replaced methods, as this library's value. */
-  private convert(o: unknown): PdfValue {
-    if (o === null || typeof o === 'number' || o instanceof PdfName || o instanceof PdfRef || o instanceof PdfString || Array.isArray(o)) return o as PdfValue;
-    if (o instanceof PDFRawStream) {
-      const dict = this.dicts.get(o.dict)!;
-      const length = dict.get('Length');
-      const data = o.contents;
-      dict.stream = { data, declaredLength: typeof length === 'number' ? length : undefined, source: this.bytes, start: data.byteOffset - this.bytes.byteOffset };
-      return dict;
-    }
-    if (o instanceof PDFDict) {
-      const dict = this.dicts.get(o);
-      if (dict) return dict;
-    }
-    if (o instanceof PDFString || o instanceof PDFHexString) return new PdfString(() => o.asBytes());
-    if (o === PDFBool.True) return true;
-    if (o === PDFBool.False) return false;
-    if (o === PDFNull) return null;
-    if (o instanceof PDFNumber) return o.asNumber();
-    throw new ParseError('unknown value');
+    return { num: header.num, gen: header.gen, value, end: endobj ? after + 6 : Math.max(end, start + 1), endobj, odd, ...(alternate !== undefined ? { alternate } : {}) };
   }
 }

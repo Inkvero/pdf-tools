@@ -180,8 +180,10 @@ function readXmp(reader: Reader, catalog: PdfDict): string | null {
 
 /** The catalog: the trailer's /Root, or else the latest catalog in force. */
 function findCatalog(reader: Reader): PdfDict {
-  const root = reader.resolve(reader.trailer.Root);
+  const { value: root, definition } = reader.resolveWithDefinition(reader.trailer.Root);
   if (root instanceof PdfDict && root.has('Pages')) return root;
+  // /Root names an object that exists but cannot be read: no other catalog stands in for it.
+  if (definition?.undecodable) throw damaged('the catalog cannot be read');
   reader.repaired = true;
   let best: Definition | undefined;
   for (const d of reader.defs) {
@@ -243,7 +245,7 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
       objectStreams: reader.objectStreams,
       linearized,
       shadowedObjects: reader.shadowedCount(),
-      hiddenObjects: reader.defs.filter((d) => d.hidden && !d.container).length,
+      hiddenObjects: reader.defs.filter((d) => d.hidden && !d.container && !d.alternateOf).length,
       repaired: reader.repaired,
     },
     metadata: { infoFields: info.fields, customInfoFields: info.custom, xmp: xmp !== null },

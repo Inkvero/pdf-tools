@@ -126,7 +126,7 @@ export function* countActive(reader: Reader): Generator<void, ActiveCounts, void
     for (const d of defs) {
       tick();
       if (d.undecodable) s.undecodable = true;
-      else merge(s, ofValue(d.value, depth + 1));
+      merge(s, ofValue(d.value, depth + 1));
     }
     open.delete(num);
     summaries.set(num, s);
@@ -157,7 +157,7 @@ export function* countActive(reader: Reader): Generator<void, ActiveCounts, void
       let answer = false;
       for (const d of reader.definitionsOf(num)) {
         tick();
-        if (!d.undecodable && value(d.value, depth + 1)) {
+        if (value(d.value, depth + 1)) {
           answer = true;
           break;
         }
@@ -214,7 +214,7 @@ export function* countActive(reader: Reader): Generator<void, ActiveCounts, void
       }
       reader.definitionsOf(v.num).forEach((d, i) => {
         tick();
-        if (!d.undecodable) addFiles(d.value, depth + 1, `${v.num}:${i}`);
+        addFiles(d.value, depth + 1, `${v.num}:${i}`);
       });
     } else if (v instanceof PdfDict) {
       v.entries.forEach(([, f], i) => {
@@ -227,26 +227,25 @@ export function* countActive(reader: Reader): Generator<void, ActiveCounts, void
     }
   };
 
-  const undecodableSeen = new Set<number>();
 
-  const visitDict = (d: PdfDict, owner: Definition): void => {
+  const visitDict = (d: PdfDict, owner: Definition, c: ActiveCounts): void => {
     const s = ofKey(d, 'S');
     const sub = ofKey(d, 'Subtype');
     const type = ofKey(d, 'Type');
     const S = s.mask;
-    if (S & BIT.JavaScript || d.has('JS')) counts.javascript += 1;
-    if (S & BIT.Launch) counts.launch += 1;
-    if (S & BIT.URI) counts.uri += 1;
-    if (S & BIT.SubmitForm) counts.submitForm += 1;
-    if (S & BIT.ImportData) counts.importData += 1;
-    if (S & BIT.GoToR) counts.goToRemote += 1;
-    if (S & BIT.GoToE) counts.goToEmbedded += 1;
-    if (S & MEDIA_ACTIONS || sub.mask & MEDIA_ANNOTATIONS) counts.media += 1;
-    if (sub.mask & BIT.RichMedia || S & BIT.RichMediaExecute) counts.richMedia += 1;
-    if (sub.mask & THREE_D || S & BIT.GoTo3DView || d.has('OnInstantiate')) counts.threeD += 1;
-    if (d.has('XFA')) counts.xfa += 1;
-    if (d.has('OpenAction') && d.all('OpenAction').some((v) => activeAction(v, 0))) counts.openAction += 1;
-    if (d.has('AA') && d.all('AA').some((v) => activeAA(v, 0))) counts.additionalActions += 1;
+    if (S & BIT.JavaScript || d.has('JS')) c.javascript += 1;
+    if (S & BIT.Launch) c.launch += 1;
+    if (S & BIT.URI) c.uri += 1;
+    if (S & BIT.SubmitForm) c.submitForm += 1;
+    if (S & BIT.ImportData) c.importData += 1;
+    if (S & BIT.GoToR) c.goToRemote += 1;
+    if (S & BIT.GoToE) c.goToEmbedded += 1;
+    if (S & MEDIA_ACTIONS || sub.mask & MEDIA_ANNOTATIONS) c.media += 1;
+    if (sub.mask & BIT.RichMedia || S & BIT.RichMediaExecute) c.richMedia += 1;
+    if (sub.mask & THREE_D || S & BIT.GoTo3DView || d.has('OnInstantiate')) c.threeD += 1;
+    if (d.has('XFA')) c.xfa += 1;
+    if (d.has('OpenAction') && d.all('OpenAction').some((v) => activeAction(v, 0))) c.openAction += 1;
+    if (d.has('AA') && d.all('AA').some((v) => activeAA(v, 0))) c.additionalActions += 1;
     if (d.stream && type.mask & BIT.EmbeddedFile) files.add(`n${owner.num}`);
     for (const v of d.all('EF')) addFiles(v, 0, `e${(anonymous += 1)}`);
 
@@ -265,12 +264,29 @@ export function* countActive(reader: Reader): Generator<void, ActiveCounts, void
       if (k === 'AA' && holeInAA(v, 0)) unresolved = true;
       if ((k === 'JavaScript' || k === 'EmbeddedFiles') && (hole(ofValue(v, 0)) || holeInTree(v, 0))) unresolved = true;
     }
-    if (unresolved) counts.unresolved += 1;
+    if (unresolved) c.unresolved += 1;
   };
 
+  // An object that pdf.js gives up on (what could be read of it is visited too) counts as unresolved, whether
+  // anything refers to it or not: a more tolerant reader may read it and reach it through its own table.
+  for (const def of reader.defs) if (def.undecodable && !def.container?.undecodable) counts.unresolved += 1;
+
+  // Trailers are sources of references too: a /Root, /Encrypt, /Prev or /XRefStm that leads nowhere, loops or
+  // leads to an object that cannot be read counts as unresolved. (/Info only holds metadata text, which no
+  // reader acts on: a missing Info dictionary is not counted.)
+  for (const t of reader.trailerDicts()) {
+    for (const key of ['Root', 'Encrypt', 'Prev', 'XRefStm']) {
+      for (const v of t.all(key)) if (v instanceof PdfRef && hole(ofValue(v, 0))) counts.unresolved += 1;
+    }
+  }
+
+  // Each definition is counted on its own; a second reading of the same object (qpdf's, where it reads the
+  // syntax differently from pdf.js) adds only what it has beyond the first reading.
+  const byDefinition = new Map<Definition, ActiveCounts>();
   let nodes = 0;
   for (const def of reader.defs) {
     yield;
+    const c = emptyCounts();
     const stack: PdfValue[] = [def.value];
     while (stack.length > 0) {
       nodes += 1;
@@ -279,15 +295,13 @@ export function* countActive(reader: Reader): Generator<void, ActiveCounts, void
       if (Array.isArray(v)) {
         for (const x of v) if (x !== null && typeof x === 'object') stack.push(x);
       } else if (v instanceof PdfDict) {
-        visitDict(v, def);
+        visitDict(v, def, c);
         for (const [, x] of v.entries) if (x !== null && typeof x === 'object') stack.push(x);
-      } else if (v instanceof PdfRef && reader.undecodable.has(v.num) && !undecodableSeen.has(v.num)) {
-        // An object that exists but cannot be parsed, referred to from anywhere: a reader that parses it
-        // leniently may find an action in it.
-        undecodableSeen.add(v.num);
-        counts.unresolved += 1;
       }
     }
+    const first = def.alternateOf ? byDefinition.get(def.alternateOf) : undefined;
+    for (const k of Object.keys(c) as (keyof ActiveCounts)[]) counts[k] += first ? Math.max(0, c[k] - first[k]) : c[k];
+    if (!def.alternateOf) byDefinition.set(def, c);
   }
   counts.embeddedFile = files.size;
   return counts;

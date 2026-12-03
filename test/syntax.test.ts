@@ -70,6 +70,8 @@ describe('two catalogs in two trailers, each with active content found only by w
 
 // ---- the matrix ----
 
+// Each oddity goes before the entries that make the action, and (for those that take the next entry as their
+// value for every reader) after them.
 const positions: { name: string; kind: ActiveKind; make: (odd: string) => Uint8Array }[] = [
   { name: 'the catalog (open action)', kind: 'javascript', make: (o) => doc({ catalog: `${o} /OpenAction << /S /JavaScript /JS (x) >>` }) },
   { name: 'a page (additional action)', kind: 'javascript', make: (o) => doc({ page: `${o} /AA << /O << /S /JavaScript /JS (x) >> >>` }) },
@@ -85,12 +87,15 @@ const positions: { name: string; kind: ActiveKind; make: (odd: string) => Uint8A
 describe('odd syntax × position: never a clean zero', () => {
   for (const p of positions) {
     it(p.name, async () => {
-      for (const odd of ODDITIES) await notMissed(p.make(odd.text), p.kind, `${p.name}: ${odd.name}`);
+      for (const odd of ODDITIES) {
+        if (!odd.swallowsNext) await notMissed(p.make(odd.text), p.kind, `${p.name}: ${odd.name}`);
+        await notMissed(p.make(`/Z 1 ${odd.text} /Z2 2`), p.kind, `${p.name}: ${odd.name}, between other entries`);
+      }
     });
   }
 
   it('oddities that pdf.js tolerates are read, not counted as unresolved', async () => {
-    for (const odd of ODDITIES.filter((o) => o.pdfjsFails === undefined)) {
+    for (const odd of ODDITIES.filter((o) => o.pdfjsFails === undefined && !o.swallowsNext)) {
       const r = await inspect(doc({ catalog: `${odd.text} /OpenAction << /S /JavaScript /JS (x) >>` }));
       expect(r.active.javascript, odd.name).toBe(1);
       expect(r.active.unresolved, odd.name).toBe(0);

@@ -68,9 +68,11 @@ describe('the public entry', () => {
     }
   });
 
-  it('keeps pdf-lib external and runs from the built file in a separate Node process', async () => {
+  it('imports nothing but Node built-ins, and runs from the built file in a separate Node process', async () => {
     const js = await readFile(join(dir, 'index.mjs'), 'utf8');
-    expect(js).toMatch(/from ["']pdf-lib["']/);
+    const imports = [...js.matchAll(/from ["']([^"']+)["']/g)].map((m) => m[1]);
+    expect(imports.length).toBeGreaterThan(0);
+    for (const i of imports) expect(i, i).toMatch(/^node:/);
     await writeFile(join(dir, 'in.pdf'), doc({ objects: [{ num: 9, body: '<< /S /JavaScript /JS (x) >>' }] }));
     const script = `import { inspect } from ${JSON.stringify(join(dir, 'index.mjs'))};
 import { readFileSync } from 'node:fs';

@@ -2,11 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The file structure: every object definition in the file, every cross-reference section and trailer,
-// object streams, and which definition of each object is in force. This layer is this library's own;
-// pdf-lib parses the values (lexer.ts).
+// object streams, and which definition of each object is in force. The values are parsed by lexer.ts.
 //
 // Object definitions are collected three ways, so that content cannot hide from the inspection:
-//   1. the file read front to back, object after object, as pdf-lib does (with incremental updates, every
+//   1. the file read front to back, object after object (with incremental updates, every
 //      revision's objects, including those a later revision replaces);
 //   2. every offset that a cross-reference table or stream gives, and every `N G obj` header anywhere in the
 //      file, also inside other objects' stream data (where a reader that rebuilds a broken cross-reference
@@ -34,8 +33,10 @@ export interface Definition {
   /** The object stream it was read from. */
   container?: Definition;
   index?: number;
-  /** A definition whose header was read but whose value could not be parsed (its value is null). */
+  /** A definition that pdf.js would give up on: its value is what could be read (or null). */
   undecodable?: boolean;
+  /** For qpdf's reading of an object whose syntax pdf.js reads otherwise: the definition as pdf.js reads it. */
+  alternateOf?: Definition;
 }
 
 type Entry = { type: 0 } | { type: 1; offset: number } | { type: 2; stream: number; index: number };
@@ -120,6 +121,7 @@ export class Reader {
   private readonly targets: number[] = [];
   private readonly targetSeen = new Set<number>();
   private readonly trailersRead = new Set<number>();
+  private readonly firstReading = new Map<string, Definition>();
   private readonly headers: number[] = [];
   private readonly keywords: number[] = [];
   private entries = new Map<number, Entry>();
@@ -154,8 +156,16 @@ export class Reader {
 
   private addParsed(parsed: ParsedObject, offset: number, hidden: boolean): void {
     const d: Definition = { num: parsed.num, gen: parsed.gen, value: parsed.value, offset, order: offset, hidden };
+    if (parsed.odd) {
+      // pdf.js would give up on this object; what could be read is kept, and the object counts as unresolved.
+      d.undecodable = true;
+      this.undecodable.add(parsed.num);
+      this.repaired = true;
+    }
     this.defsAt.set(offset, d);
     this.addDefinition(d);
+    // Where pdf.js and qpdf read the syntax differently, qpdf's reading is a further candidate definition.
+    if (parsed.alternate !== undefined) this.addDefinition({ ...d, value: parsed.alternate, hidden: true, undecodable: false, alternateOf: d });
     const s = parsed.value instanceof PdfDict ? parsed.value.stream : undefined;
     if (s && s.declaredLength !== undefined && s.declaredLength !== s.data.length) this.repaired = true;
   }
@@ -384,6 +394,31 @@ export class Reader {
     return 1;
   }
 
+  /** Every number `v` can be, following references through every definition of each object (at most 8). */
+  numbers(v: PdfValue | undefined): number[] {
+    const out: number[] = [];
+    const seen = new Set<number>();
+    const visit = (x: PdfValue | undefined, depth: number): void => {
+      if (out.length >= 8) return;
+      if (typeof x === 'number') {
+        if (!out.includes(x)) out.push(x);
+      } else if (x instanceof PdfRef && depth < this.work.limits.maxDepth && !seen.has(x.num)) {
+        seen.add(x.num);
+        for (const d of this.definitionsOf(x.num)) visit(d.value, depth + 1);
+      }
+    };
+    visit(v, 0);
+    return out;
+  }
+
+  /** Every trailer dictionary read: of tables, cross-reference streams, and those found by the scan. */
+  trailerDicts(): PdfDict[] {
+    const out: PdfDict[] = [];
+    for (const section of this.sections) if (section.trailer) out.push(section.trailer);
+    for (const t of this.standaloneTrailers) out.push(t.dict);
+    return out;
+  }
+
   /** Every definition of object `num`, in every revision, hidden ones and those in object streams too. */
   definitionsOf(num: number): Definition[] {
     return this.byNum.get(num) ?? [];
@@ -438,8 +473,7 @@ export class Reader {
   private addTargets(dict: PdfDict): void {
     for (const key of ['Prev', 'XRefStm']) {
       for (const v of dict.all(key)) {
-        const at = this.resolve(v);
-        if (typeof at === 'number') {
+        for (const at of this.numbers(v)) {
           if (!Number.isSafeInteger(at) || at < 0) throw damaged('a cross-reference offset is not a valid offset');
           this.addTarget(at);
         }
@@ -490,10 +524,11 @@ export class Reader {
         // A reader that resolves the length reads that far when `endstream` follows there, and otherwise
         // looks for `endstream` as found here. The reading such a reader makes is required.
         const fits = keywordAt(this.bytes, skipSpace(this.bytes, s.start + n), 'endstream');
-        return [
-          { data: this.bytes.subarray(s.start, s.start + n), required: fits },
-          { data: s.data, required: !fits },
-        ];
+        const byLength = this.bytes.subarray(s.start, s.start + n);
+        // The required reading comes first.
+        return fits
+          ? [{ data: byLength, required: true }, { data: s.data, required: false }]
+          : [{ data: s.data, required: true }, { data: byLength, required: false }];
       }
     }
     return [{ data: s.data, required: true }];
@@ -718,14 +753,27 @@ export class Reader {
       this.readObjectStreamDefs.add(d);
       const dict = d.value;
       if (!(dict instanceof PdfDict) || !dict.stream) continue;
+      // /N and /First as each candidate definition gives them: the one in force first, then the others.
       const n = this.resolve(dict.get('N'));
       const first = this.resolve(dict.get('First'));
-      if (!(isName(this.resolve(dict.get('Type')), 'ObjStm') || containers.has(d.num) || (typeof n === 'number' && typeof first === 'number'))) continue;
+      const combos: [number, number][] = [];
+      if (typeof n === 'number' && typeof first === 'number') combos.push([n, first]);
+      for (const cn of this.numbers(dict.get('N'))) {
+        for (const cf of this.numbers(dict.get('First'))) {
+          if (combos.length < 4 && !combos.some(([a, b]) => a === cn && b === cf)) combos.push([cn, cf]);
+        }
+      }
+      const typed = isName(this.resolve(dict.get('Type')), 'ObjStm') || containers.has(d.num);
+      if (!typed && combos.length === 0) continue;
+      if (combos.length === 0) throw damaged('an object stream has a wrong header', d.offset);
       yield;
       this.objectStreams = true;
       const variants = this.variants(d, dict);
-      for (let v = 0; v < variants.length; v += 1) {
-        yield* this.optional(variants[v].required, () => this.readObjectStream(d, dict, variants[v].data, v > 0));
+      for (let c = 0; c < combos.length; c += 1) {
+        for (let v = 0; v < variants.length; v += 1) {
+          const required = variants[v].required && c === 0;
+          yield* this.optional(required, () => this.readObjectStream(d, dict, variants[v].data, !required, combos[c][0], combos[c][1]));
+        }
       }
     }
     // Every compressed-object entry must lead to its object. A member whose header gives another number is
@@ -757,10 +805,8 @@ export class Reader {
     this.inForceCache.clear();
   }
 
-  private *readObjectStream(d: Definition, dict: PdfDict, raw: Uint8Array, alternate: boolean): Generator<void, void, void> {
-    const n = this.resolve(dict.get('N'));
-    const first = this.resolve(dict.get('First'));
-    if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0 || typeof first !== 'number' || !Number.isSafeInteger(first) || first < 0) {
+  private *readObjectStream(d: Definition, dict: PdfDict, raw: Uint8Array, alternate: boolean, n: number, first: number): Generator<void, void, void> {
+    if (!Number.isSafeInteger(n) || n < 0 || !Number.isSafeInteger(first) || first < 0) {
       throw damaged('an object stream has a wrong header', d.offset);
     }
     this.work.announce(n);
@@ -784,15 +830,30 @@ export class Reader {
       const offset = first + off;
       if (offset >= data.length) throw damaged('an object stream has a wrong offset', d.offset);
       let value: PdfValue;
+      let odd: boolean;
+      let alternateValue: PdfValue | undefined;
       try {
-        value = lexer.valueAt(offset).value;
+        ({ value, odd, alternate: alternateValue } = lexer.valueAt(offset));
       } catch (error) {
         if (error instanceof PdfToolsError) throw error;
         throw damaged('an object in an object stream cannot be read', d.offset);
       }
+      // In a reading of the stream that no reader makes for sure (the second of two), a member cut off by
+      // that reading is left out.
+      if (odd && alternate) continue;
       // Objects read from the second reading of a stream are hidden: they are not what a reader that takes
       // the data as found sees.
-      this.addDefinition({ num, gen: 0, value, offset: d.offset, order: d.order + (i + 1) / (pairs.length + 2), hidden: d.hidden || alternate, container: d, index: i });
+      // A member read from the second reading of the stream is a further reading of the member at the same
+      // index in the first: it adds only what it has beyond that one.
+      const earlier = alternate ? this.firstReading.get(`${d.num} ${d.offset} ${i}`) : undefined;
+      const member: Definition = { num, gen: 0, value, offset: d.offset, order: d.order + (i + 1) / (pairs.length + 2), hidden: d.hidden || alternate, container: d, index: i, ...(odd ? { undecodable: true } : {}), ...(earlier ? { alternateOf: earlier } : {}) };
+      this.addDefinition(member);
+      if (!alternate) this.firstReading.set(`${d.num} ${d.offset} ${i}`, member);
+      if (alternateValue !== undefined) this.addDefinition({ ...member, value: alternateValue, hidden: true, undecodable: false, alternateOf: member });
+      if (odd) {
+        this.undecodable.add(num);
+        this.repaired = true;
+      }
     }
   }
 

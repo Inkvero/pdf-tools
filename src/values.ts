@@ -1,8 +1,8 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// The parsed values this library works on. pdf-lib's lexer produces them (see lexer.ts); nothing here
-// refers to pdf-lib's own object classes, and nothing is kept in a global pool.
+// The parsed values this library works on, produced by its parser (lexer.ts). Nothing is kept in a global
+// pool, so nothing stays in memory from one file to the next.
 
 export class PdfName {
   /** The name with every `#xx` escape decoded, as a string of byte values (Latin-1). */
@@ -20,6 +20,14 @@ export class PdfString {
   }
   bytes(): Uint8Array {
     return this.decode();
+  }
+}
+
+/** A word that is not a name, number or keyword of the syntax (`foo`, `{`): pdf.js keeps it as a value. */
+export class PdfKeyword {
+  readonly word: string;
+  constructor(word: string) {
+    this.word = word;
   }
 }
 
@@ -61,6 +69,6 @@ export class PdfDict {
   }
 }
 
-export type PdfValue = null | boolean | number | PdfName | PdfString | PdfRef | PdfValue[] | PdfDict;
+export type PdfValue = null | boolean | number | PdfName | PdfString | PdfRef | PdfKeyword | PdfValue[] | PdfDict;
 
 export const isName = (v: PdfValue | undefined, name?: string): v is PdfName => v instanceof PdfName && (name === undefined || v.name === name);

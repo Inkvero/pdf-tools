@@ -1,7 +1,7 @@
 import { defineConfig, type UserConfig } from 'tsdown';
 
 // One ES module entry for Node. Declarations are emitted with Oxc and bundled into one index.d.ts.
-// pdf-lib stays an external dependency: npm installs it next to this package.
+// The package has no runtime dependencies: everything is in the one file.
 const config: UserConfig = defineConfig({
   entry: ['src/index.ts'],
   format: ['esm'],

@@ -250,3 +250,50 @@ describe('object headers written unusually, against qpdf and pdf.js', () => {
     expect(seen.length).toBeGreaterThan(5);
   });
 });
+
+// ---- odd syntax ---------------------------------------------------------------------------------------------
+
+describe('odd syntax, against pdf.js and qpdf', () => {
+  it('where either reader sees the open action script, it is counted (or the file counts as unresolved)', async () => {
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const { ODDITIES } = await import('./support/oddities.ts');
+    let seenByPdfjs = 0;
+    for (const odd of ODDITIES) {
+      for (const where of ['before', 'between']) {
+        const text = where === 'before' ? odd.text : `/Z 1 ${odd.text} /Z2 2`;
+        if (where === 'before' && odd.swallowsNext) continue;
+        const bytes = doc({ catalog: `${text} /OpenAction << /S /JavaScript /JS (app.alert\\(1\\)) >>` });
+        let theirs = false;
+        const task = pdfjs.getDocument({ data: bytes.slice(), verbosity: 0, stopAtErrors: false });
+        try {
+          const d = await task.promise;
+          if (await d.hasJSActions()) {
+            theirs = true;
+            seenByPdfjs += 1;
+          }
+        } catch {
+          // pdf.js could not open it
+        } finally {
+          await task.destroy();
+        }
+        if (hasTool('qpdf')) {
+          try {
+            theirs ||= runOn('qpdf', (p) => ['--json=2', '--json-key=qpdf', p], bytes).includes('"/JavaScript"');
+          } catch {
+            // qpdf could not read it
+          }
+        }
+        let ours = 0;
+        try {
+          const r = await inspect(bytes);
+          ours = r.active.javascript + r.active.unresolved;
+        } catch (error) {
+          expect(error, odd.name).toBeInstanceOf(PdfToolsError);
+          ours = 1;
+        }
+        if (theirs) expect(ours, `${odd.name} (${where})`).toBeGreaterThan(0);
+      }
+    }
+    expect(seenByPdfjs).toBeGreaterThan(10);
+  });
+});

@@ -10,6 +10,8 @@ export interface Oddity {
   text: string;
   /** Whether pdf.js fails on the object (so a tolerant reader may see what pdf.js does not). */
   pdfjsFails?: boolean;
+  /** Whether it takes the next entry as its value for every reader (so an action written right after it is not one). */
+  swallowsNext?: boolean;
 }
 
 export const ODDITIES: Oddity[] = [
@@ -29,7 +31,7 @@ export const ODDITIES: Oddity[] = [
   { name: 'junk in a hex string', text: '/H <41 4x 42>' },
   { name: 'a comment', text: '% a comment\n' },
   { name: 'a vertical tab', text: '/V\x0b1' },
-  { name: 'a key without a value', text: '/Y', pdfjsFails: false },
+  { name: 'a key without a value', text: '/Y', pdfjsFails: false, swallowsNext: true },
   { name: 'a stray )', text: ')', pdfjsFails: true },
   { name: 'a bad number', text: '/N -x', pdfjsFails: true },
 ];

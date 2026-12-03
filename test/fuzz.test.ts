@@ -8,6 +8,7 @@ import { inspect, PdfToolsError, type ActiveKind } from '../src/index.ts';
 import { appendUpdate, doc, latin1 } from './support/build.ts';
 import { CASES, caseParts } from './support/kinds.ts';
 import { GLITCHES, HEADER_FORMS } from './support/forms.ts';
+import { ODDITIES } from './support/oddities.ts';
 import { mismatchFile, streamFile, type StreamFileOptions } from './support/streams.ts';
 
 /** mulberry32: a small seeded generator, so a failure can be replayed from its seed. */
@@ -94,6 +95,23 @@ function mutate(base: Uint8Array, r: () => number): { bytes: Uint8Array; injecte
     const i = t.indexOf('/Type /Catalog');
     if (i < 0) return { bytes };
     return { bytes: latin1(t.slice(0, i) + '/OpenAction 999999 0 R ' + t.slice(i)), dangling: true };
+  }
+  if (pick < 0.82) {
+    // odd syntax inside the object that holds an action (or the catalog), and sometimes a decoy catalog
+    const t = Buffer.from(bytes).toString('latin1');
+    const holders = ['/S /JavaScript', '/EF', '/Type /Catalog'].map((k) => t.indexOf(k)).filter((i) => i >= 0);
+    if (holders.length === 0) return { bytes };
+    const h = holders[Math.floor(r() * holders.length)];
+    const open = t.lastIndexOf('<<', h);
+    if (open < 0) return { bytes };
+    const odd = ODDITIES[Math.floor(r() * ODDITIES.length)];
+    const text = odd.swallowsNext ? `/Z 1 ${odd.text} /Z2 2` : odd.text;
+    let out = t.slice(0, open + 2) + ` ${text} ` + t.slice(open + 2);
+    if (r() < 0.5) {
+      const i = out.indexOf('endobj') + 7;
+      out = out.slice(0, i) + `${900 + Math.floor(r() * 50)} 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n` + out.slice(i);
+    }
+    return { bytes: latin1(out), damage: true };
   }
   if (pick < 0.84) {
     // damage as uploads have it: a wrong startxref, bytes inserted after the first object, a cut tail, a mail
