@@ -1,0 +1,568 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The embedded files of a document and the e-invoice its XMP metadata declares: what readEmbeddedFiles
+// reports, and when it says the report is complete.
+
+import { open, type EmbeddedFile, type EmbeddedFiles, type Inspection, type OpenOptions } from '../src/index.ts';
+import { appendUpdate, doc, latin1 } from './support/build.ts';
+import {
+  attachmentDoc,
+  FACTUR_X,
+  INVOICE_KINDS,
+  INVOICE_XML,
+  invoiceDoc,
+  invoiceXmp,
+  ORDER_X,
+  specNum,
+  streamNum,
+  utf16Hex,
+  ZUGFERD_2,
+} from './support/attachments.ts';
+import { expectCode } from './support/tools.ts';
+
+const XML_SIZE = Buffer.byteLength(INVOICE_XML);
+const FACTUR = INVOICE_KINDS[0];
+
+async function report(bytes: Uint8Array, options?: OpenOptions): Promise<{ files: EmbeddedFiles; inspection: Inspection }> {
+  const pdf = await open(bytes, options);
+  return { files: pdf.readEmbeddedFiles(), inspection: pdf.inspect() };
+}
+
+const file = (name: string, more: Partial<EmbeddedFile> = {}): EmbeddedFile => ({
+  name,
+  mediaType: 'text/xml',
+  relationship: 'Data',
+  size: XML_SIZE,
+  inNameTree: true,
+  inAssociatedFiles: true,
+  ...more,
+});
+
+const claim = (k: (typeof INVOICE_KINDS)[number]): EmbeddedFiles['eInvoice'] => ({
+  schema: k.schema,
+  documentType: k.props.DocumentType,
+  documentFileName: k.props.DocumentFileName,
+  version: k.props.Version,
+  conformanceLevel: k.props.ConformanceLevel,
+});
+
+/** The accept rule of the README: one invoice XML, described completely, declared by the XMP. */
+const acceptsInvoice = ({ files, inspection }: { files: EmbeddedFiles; inspection: Inspection }): boolean => {
+  const f = files.files[0];
+  return (
+    inspection.active.embeddedFile === 1 &&
+    files.complete &&
+    files.files.length === 1 &&
+    files.eInvoice !== null &&
+    f.name === files.eInvoice.documentFileName &&
+    f.mediaType === 'text/xml' &&
+    ['Data', 'Source', 'Alternative'].includes(f.relationship ?? '') &&
+    f.inNameTree &&
+    f.inAssociatedFiles &&
+    inspection.pdfa?.part === 3
+  );
+};
+
+describe('e-invoices', () => {
+  for (const k of INVOICE_KINDS) {
+    it(`${k.name}: the file, its declaration, complete`, async () => {
+      const r = await report(invoiceDoc(k));
+      expect(r.files).toEqual({ files: [file(k.file, { relationship: k.relationship })], eInvoice: claim(k), complete: true });
+      expect(r.inspection.active.embeddedFile).toBe(1);
+      expect(r.inspection.pdfa).toEqual({ part: 3, conformance: 'B' });
+      expect(acceptsInvoice(r)).toBe(true);
+    });
+  }
+
+  it('in an encrypted file: names and data are decrypted', async () => {
+    const r = await report(invoiceDoc(FACTUR, { encrypt: { user: 'u', owner: 'o' } }), { password: 'u' });
+    expect(r.inspection.encrypted).not.toBeNull();
+    expect(r.files).toEqual({ files: [file('factur-x.xml')], eInvoice: claim(FACTUR), complete: true });
+  });
+
+  it('in an encrypted file, with the file specification in an object stream', async () => {
+    const r = await report(invoiceDoc(FACTUR, { encrypt: { user: '', owner: 'o' }, objectStream: true }));
+    expect(r.inspection.structure.objectStreams).toBe(true);
+    expect(r.files).toEqual({ files: [file('factur-x.xml')], eInvoice: claim(FACTUR), complete: true });
+  });
+
+  it('with the file specification, the name tree and /AF in an object stream', async () => {
+    const r = await report(invoiceDoc(FACTUR, { objectStream: true }));
+    expect(r.inspection.structure.objectStreams).toBe(true);
+    expect(r.files).toEqual({ files: [file('factur-x.xml')], eInvoice: claim(FACTUR), complete: true });
+  });
+
+  it('with a cross-reference stream', async () => {
+    const r = await report(invoiceDoc(FACTUR, { xref: 'stream' }));
+    expect(r.inspection.structure.xrefStreams).toBe(true);
+    expect(r.files.complete).toBe(true);
+    expect(r.files.files).toEqual([file('factur-x.xml')]);
+  });
+
+  it('with an uncompressed stream', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', plain: true }], xmp: invoiceXmp() }));
+    expect(r.files).toEqual({ files: [file('factur-x.xml')], eInvoice: claim(FACTUR), complete: true });
+  });
+});
+
+describe('what is attached, reported truthfully', () => {
+  it('no attachments', async () => {
+    const r = await report(doc());
+    expect(r.files).toEqual({ files: [], eInvoice: null, complete: true });
+  });
+
+  it('the invoice and a second attachment', async () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+    const r = await report(
+      attachmentDoc({
+        attachments: [{ name: 'factur-x.xml' }, { name: 'logo.png', mediaType: 'image/png', relationship: 'Supplement', content: png }],
+        xmp: invoiceXmp(),
+      }),
+    );
+    expect(r.inspection.active.embeddedFile).toBe(2);
+    expect(r.files).toEqual({
+      files: [file('factur-x.xml'), file('logo.png', { mediaType: 'image/png', relationship: 'Supplement', size: 7 })],
+      eInvoice: claim(FACTUR),
+      complete: true,
+    });
+    expect(acceptsInvoice(r)).toBe(false);
+  });
+
+  it('an impostor without an XMP declaration', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], xmp: null }));
+    expect(r.files).toEqual({ files: [file('factur-x.xml')], eInvoice: null, complete: true });
+    expect(acceptsInvoice(r)).toBe(false);
+  });
+
+  it('an impostor not in /AF', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', inAF: false }], xmp: invoiceXmp() }));
+    expect(r.files.files).toEqual([file('factur-x.xml', { inAssociatedFiles: false })]);
+    expect(r.files.complete).toBe(true);
+    expect(acceptsInvoice(r)).toBe(false);
+  });
+
+  it('an impostor with another relationship', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', relationship: 'Unspecified' }], xmp: invoiceXmp() }));
+    expect(r.files.files).toEqual([file('factur-x.xml', { relationship: 'Unspecified' })]);
+    expect(acceptsInvoice(r)).toBe(false);
+  });
+
+  it('an impostor with another media type, and one without a relationship or media type', async () => {
+    const r = await report(
+      attachmentDoc({
+        attachments: [
+          { name: 'factur-x.xml', mediaType: 'application/x-msdownload' },
+          { name: 'b.bin', mediaType: null, relationship: null },
+        ],
+        xmp: invoiceXmp(),
+      }),
+    );
+    expect(r.files.files).toEqual([
+      file('factur-x.xml', { mediaType: 'application/x-msdownload' }),
+      file('b.bin', { mediaType: null, relationship: null }),
+    ]);
+    expect(r.files.complete).toBe(true);
+    expect(acceptsInvoice(r)).toBe(false);
+  });
+
+  it('an attachment only on a FileAttachment annotation', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', inNameTree: false, inAF: false, onAnnotation: true }], xmp: invoiceXmp() }));
+    expect(r.inspection.active.embeddedFile).toBe(1);
+    expect(r.files.files).toEqual([file('factur-x.xml', { inNameTree: false, inAssociatedFiles: false })]);
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('an attachment only in the name tree', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'a.xml', inAF: false }] }));
+    expect(r.files.files).toEqual([file('a.xml', { inAssociatedFiles: false })]);
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('an attachment only in /AF', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'a.xml', inNameTree: false }] }));
+    expect(r.files.files).toEqual([file('a.xml', { inNameTree: false })]);
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('a file specification no catalog entry leads to is listed too', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'a.xml', inNameTree: false, inAF: false }] }));
+    expect(r.files.files).toEqual([file('a.xml', { inNameTree: false, inAssociatedFiles: false })]);
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('a name tree with intermediate nodes', async () => {
+    const bytes = attachmentDoc({
+      attachments: [{ name: 'factur-x.xml', inNameTree: false }],
+      xmp: invoiceXmp(),
+      noNames: true,
+      catalog: '/Names << /EmbeddedFiles 30 0 R >>',
+      objects: [
+        { num: 30, body: '<< /Kids [31 0 R] >>' },
+        { num: 31, body: '<< /Limits [{{a}} {{z}}] /Kids [32 0 R] >>' },
+        { num: 32, body: `<< /Limits [{{a}} {{z}}] /Names [{{factur-x.xml}} ${specNum(0)} 0 R] >>` },
+      ],
+    });
+    const r = await report(bytes);
+    expect(r.files).toEqual({ files: [file('factur-x.xml')], eInvoice: claim(FACTUR), complete: true });
+  });
+
+  it('a name tree whose kids loop: read, not complete', async () => {
+    const bytes = attachmentDoc({
+      attachments: [{ name: 'a.xml', inNameTree: false }],
+      noNames: true,
+      catalog: '/Names << /EmbeddedFiles 30 0 R >>',
+      objects: [
+        { num: 30, body: '<< /Kids [31 0 R] >>' },
+        { num: 31, body: '<< /Kids [30 0 R 32 0 R] >>' },
+        { num: 32, body: `<< /Names [{{a.xml}} ${specNum(0)} 0 R] >>` },
+      ],
+    });
+    const r = await report(bytes);
+    expect(r.files.files).toEqual([file('a.xml')]);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a name tree deeper than maxDepth: read, not complete', async () => {
+    const objects = Array.from({ length: 70 }, (_, i) => ({ num: 100 + i, body: `<< /Kids [${101 + i} 0 R] >>` }));
+    objects.push({ num: 170, body: `<< /Names [{{a.xml}} ${specNum(0)} 0 R] >>` });
+    const bytes = attachmentDoc({ attachments: [{ name: 'a.xml', inNameTree: false }], noNames: true, catalog: '/Names << /EmbeddedFiles 100 0 R >>', objects });
+    const r = await report(bytes);
+    expect(r.files.files).toEqual([file('a.xml', { inNameTree: false })]);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('/UF in UTF-16BE and /F in PDFDocEncoding giving the same name', async () => {
+    const name = 'Rechnung-ä.xml';
+    const r = await report(attachmentDoc({ attachments: [{ name, uf: utf16Hex(name), key: utf16Hex(name) }] }));
+    expect(r.files.files).toEqual([file(name)]);
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('/F only, and /UF only', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'a.xml', uf: null }, { name: 'b.xml', f: null }] }));
+    expect(r.files.files.map((f) => f.name)).toEqual(['a.xml', 'b.xml']);
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('a file specification with no name', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'a.xml', f: null, uf: null }] }));
+    expect(r.files.files).toEqual([file('a.xml', { name: null })]);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a name given by reference', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'a.xml', f: null, uf: '40 0 R' }], objects: [{ num: 40, body: '{{a.xml}}' }] }));
+    expect(r.files.files).toEqual([file('a.xml')]);
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('a stream whose /Length is given by reference', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', lengthRef: 41 }], xmp: invoiceXmp() }));
+    expect(r.files).toEqual({ files: [file('factur-x.xml')], eInvoice: claim(FACTUR), complete: true });
+  });
+});
+
+describe('when the report is not complete', () => {
+  const base = (): Uint8Array => invoiceDoc(FACTUR);
+
+  it('the file specification is redefined in an update with another name', async () => {
+    const spec = `<< /Type /Filespec /F (evil.exe) /UF (evil.exe) /AFRelationship /Data /EF << /F ${streamNum(0)} 0 R /UF ${streamNum(0)} 0 R >> >>`;
+    const r = await report(appendUpdate(base(), { objects: [{ num: specNum(0), body: spec }] }));
+    expect(r.inspection.structure.shadowedObjects).toBeGreaterThan(0);
+    expect(r.files.files.map((f) => f.name)).toEqual(['evil.exe']);
+    expect(r.files.complete).toBe(false);
+    expect(acceptsInvoice(r)).toBe(false);
+  });
+
+  it('a hidden second definition of the stream', async () => {
+    const hidden = `${streamNum(0)} 0 obj\n<< /Type /EmbeddedFile /Length 4 >>\nstream\nMZxx\nendstream\nendobj\n`;
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], xmp: invoiceXmp(), objects: [{ num: 40, stream: hidden }] }));
+    expect(r.inspection.structure.hiddenObjects).toBeGreaterThan(0);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a repeated /UF key', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', specExtra: '/UF (evil.exe)' }], xmp: invoiceXmp() }));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a repeated /EF key', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', specExtra: `/EF << /F ${streamNum(0)} 0 R >>` }], xmp: invoiceXmp() }));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a repeated key of the stream dictionary', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', streamExtra: '/Subtype /application#2Fx-msdownload' }], xmp: invoiceXmp() }));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('/EF with /F and /UF leading to different streams: two entries', async () => {
+    const r = await report(
+      attachmentDoc({
+        attachments: [{ name: 'factur-x.xml', ef: '<< /F $S 0 R /UF 40 0 R >>' }],
+        xmp: invoiceXmp(),
+        objects: [{ num: 40, dict: '/Type /EmbeddedFile', stream: 'MZ' }],
+      }),
+    );
+    expect(r.inspection.active.embeddedFile).toBe(2);
+    expect(r.files.files).toHaveLength(2);
+    expect(r.files.files.map((f) => f.size).sort()).toEqual([2, XML_SIZE]);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('/F and /UF giving different names', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', f: '{{evil.exe}}' }], xmp: invoiceXmp() }));
+    expect(r.files.files.map((f) => f.name)).toEqual(['factur-x.xml']);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a name-tree key that differs from the file name', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', key: '{{evil.exe}}' }], xmp: invoiceXmp() }));
+    expect(r.files.files.map((f) => f.name)).toEqual(['factur-x.xml']);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('the same file specification twice in the name tree', async () => {
+    const r = await report(
+      attachmentDoc({
+        attachments: [{ name: 'factur-x.xml', inNameTree: false }],
+        xmp: invoiceXmp(),
+        noNames: true,
+        catalog: `/Names << /EmbeddedFiles << /Names [{{factur-x.xml}} ${specNum(0)} 0 R {{factur-x.xml}} ${specNum(0)} 0 R] >> >>`,
+      }),
+    );
+    expect(r.files.files).toHaveLength(1);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a platform-specific name (/Unix)', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', specExtra: '/Unix (evil.sh)' }], xmp: invoiceXmp() }));
+    expect(r.files.files.map((f) => f.name)).toEqual(['factur-x.xml']);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('two file specifications for one stream', async () => {
+    const r = await report(
+      attachmentDoc({
+        attachments: [{ name: 'factur-x.xml' }],
+        xmp: invoiceXmp(),
+        objects: [{ num: 40, body: `<< /Type /Filespec /F (copy.exe) /UF (copy.exe) /EF << /F ${streamNum(0)} 0 R >> >>` }],
+      }),
+    );
+    expect(r.inspection.active.embeddedFile).toBe(1);
+    expect(r.files.files.map((f) => f.name).sort()).toEqual(['copy.exe', 'factur-x.xml']);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a dangling /EF reference', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', ef: '<< /F 99 0 R /UF 99 0 R >>' }], xmp: invoiceXmp() }));
+    expect(r.inspection.active.unresolved).toBeGreaterThan(0);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a direct /EF value that is not a stream', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', ef: '<< /F << /Length 0 >> >>' }], xmp: invoiceXmp() }));
+    expect(r.inspection.active.embeddedFile).toBeGreaterThan(0);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an /EF that is not a dictionary', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', ef: `[$S 0 R]` }], xmp: invoiceXmp() }));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an embedded file stream that no file specification refers to', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], xmp: invoiceXmp(), objects: [{ num: 40, dict: '/Type /EmbeddedFile', stream: 'MZ' }] }));
+    expect(r.inspection.active.embeddedFile).toBe(2);
+    expect(r.files.files).toEqual([file('factur-x.xml')]);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a file specification in an object marked free', async () => {
+    // An update defines object 41, a second specification of the invoice stream, but its table marks 41 free:
+    // a reader that follows the table does not see it, one that rebuilds the file does.
+    const spec = `<< /Type /Filespec /F (evil.exe) /UF (evil.exe) /EF << /F ${streamNum(0)} 0 R >> >>`;
+    const updated = Buffer.from(appendUpdate(invoiceDoc(FACTUR), { objects: [{ num: 41, body: spec }] })).toString('latin1');
+    const at = updated.lastIndexOf(' n \ntrailer');
+    expect(at).toBeGreaterThan(0);
+    const r = await report(latin1(`${updated.slice(0, at)} f \ntrailer${updated.slice(at + ' n \ntrailer'.length)}`));
+    expect(r.files.files.map((f) => f.name)).toEqual(['factur-x.xml']);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a stream that decompresses past maxStreamBytes: the file opens, the size is null', async () => {
+    const big = 'a'.repeat(300_000);
+    const bytes = attachmentDoc({ attachments: [{ name: 'factur-x.xml', content: big }], xmp: invoiceXmp() });
+    const r = await report(bytes, { limits: { maxStreamBytes: 100_000 } });
+    expect(r.files.files).toEqual([file('factur-x.xml', { size: null })]);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a stream that decompresses past maxInflateBytes: the file opens, the size is null', async () => {
+    const big = 'a'.repeat(300_000);
+    const bytes = attachmentDoc({ attachments: [{ name: 'factur-x.xml', content: big }], xmp: invoiceXmp() });
+    const r = await report(bytes, { limits: { maxInflateBytes: 100_000 } });
+    expect(r.files.files[0].size).toBeNull();
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('corrupt compressed data: the file opens, the size is null', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', raw: latin1('not compressed data at all') }], xmp: invoiceXmp() }));
+    expect(r.files.files).toEqual([file('factur-x.xml', { size: null })]);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a filter this library does not decode: the size is null', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'a.jpg', plain: true, streamExtra: '/Filter /DCTDecode' }] }));
+    expect(r.files.files[0].size).toBeNull();
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('data in an external file (/F in the stream dictionary)', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', streamExtra: '/F (other.xml)' }], xmp: invoiceXmp() }));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a wrong stream /Length', async () => {
+    const bytes = attachmentDoc({ attachments: [{ name: 'factur-x.xml', plain: true }], xmp: invoiceXmp() });
+    const text = Buffer.from(bytes).toString('latin1');
+    const length = `/Length ${XML_SIZE} >>`;
+    expect(text).toContain(length);
+    const r = await report(latin1(text.replace(length, `/Length ${XML_SIZE - 5} >>`)));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a catalog with a repeated /Names', async () => {
+    const r = await report(invoiceDoc(FACTUR, { catalog: '/Names << >>' }));
+    expect(r.files.complete).toBe(false);
+  });
+});
+
+describe('the XMP declaration', () => {
+  const xmpDoc = (xmp: string): Uint8Array => attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], xmp });
+
+  it('in attribute form', async () => {
+    const r = await report(xmpDoc(invoiceXmp({ form: 'attribute' })));
+    expect(r.files.eInvoice).toEqual(claim(FACTUR));
+  });
+
+  it('with another prefix bound to the namespace', async () => {
+    const r = await report(xmpDoc(invoiceXmp({ prefix: 'inv' })));
+    expect(r.files.eInvoice).toEqual(claim(FACTUR));
+  });
+
+  it('with some properties missing', async () => {
+    const r = await report(xmpDoc(invoiceXmp({ props: { DocumentFileName: 'factur-x.xml' } })));
+    expect(r.files.eInvoice).toEqual({ schema: 'factur-x', documentType: null, documentFileName: 'factur-x.xml', version: null, conformanceLevel: null });
+  });
+
+  it('the namespace in the lower case of early Factur-X samples', async () => {
+    const r = await report(xmpDoc(invoiceXmp({ ns: FACTUR_X.toLowerCase() })));
+    expect(r.files.eInvoice).toEqual(claim(FACTUR));
+  });
+
+  it('two invoice namespaces with properties: no declaration', async () => {
+    const extra = `<rdf:Description rdf:about="" xmlns:zf="${ZUGFERD_2}"><zf:DocumentFileName>zugferd-invoice.xml</zf:DocumentFileName></rdf:Description>`;
+    const r = await report(xmpDoc(invoiceXmp({ extra })));
+    expect(r.files.eInvoice).toBeNull();
+  });
+
+  it('a property given twice with different values: no declaration', async () => {
+    const extra = `<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentFileName>evil.xml</fx:DocumentFileName></rdf:Description>`;
+    const r = await report(xmpDoc(invoiceXmp({ extra })));
+    expect(r.files.eInvoice).toBeNull();
+  });
+
+  it('a property given twice with the same value', async () => {
+    const extra = `<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}" fx:DocumentFileName="factur-x.xml"/>`;
+    const r = await report(xmpDoc(invoiceXmp({ extra })));
+    expect(r.files.eInvoice).toEqual(claim(FACTUR));
+  });
+
+  it('a property inside an XML comment is not read', async () => {
+    const extra = `<!-- <fx:DocumentFileName>evil.xml</fx:DocumentFileName> -->`;
+    const r = await report(xmpDoc(invoiceXmp({ extra })));
+    expect(r.files.eInvoice).toEqual(claim(FACTUR));
+  });
+
+  it('a prefix bound to an invoice namespace and to another one: no declaration', async () => {
+    const extra = `<rdf:Description rdf:about="" xmlns:fx="urn:example:other#"><fx:DocumentFileName>evil.xml</fx:DocumentFileName></rdf:Description>`;
+    const r = await report(xmpDoc(invoiceXmp({ extra })));
+    expect(r.files.eInvoice).toBeNull();
+  });
+
+  it('a value that is not plain text: no declaration', async () => {
+    const r = await report(xmpDoc(invoiceXmp({ props: { DocumentFileName: '<![CDATA[factur-x.xml]]>' } })));
+    expect(r.files.eInvoice).toBeNull();
+  });
+
+  it('Order-X is not an invoice declaration', async () => {
+    const r = await report(xmpDoc(invoiceXmp({ ns: ORDER_X, props: { DocumentType: 'ORDER', DocumentFileName: 'order-x.xml', Version: '1.0', ConformanceLevel: 'BASIC' } })));
+    expect(r.files.eInvoice).toBeNull();
+  });
+
+  it('no invoice namespace', async () => {
+    const r = await report(xmpDoc(invoiceXmp({ ns: null })));
+    expect(r.files.eInvoice).toBeNull();
+    expect(r.inspection.pdfa).toEqual({ part: 3, conformance: 'B' });
+  });
+
+  it('a declaration without the file', async () => {
+    const r = await report(doc({ catalog: '/Metadata 9 0 R', objects: [{ num: 9, dict: '/Type /Metadata /Subtype /XML', stream: invoiceXmp() }] }));
+    expect(r.files).toEqual({ files: [], eInvoice: claim(FACTUR), complete: true });
+  });
+
+  it('a metadata stream with a second definition makes the report incomplete', async () => {
+    const updated = appendUpdate(invoiceDoc(FACTUR), { objects: [{ num: 12, dict: '/Type /Metadata /Subtype /XML', stream: invoiceXmp({ props: { DocumentFileName: 'other.xml' } }) }] });
+    const r = await report(updated);
+    expect(r.files.eInvoice?.documentFileName).toBe('other.xml');
+    expect(r.files.complete).toBe(false);
+  });
+});
+
+describe('bounds', () => {
+  /** `n` attachments of `size` zero bytes each (compressed to a few kB). */
+  const many = (n: number, size: number): Uint8Array =>
+    attachmentDoc({ attachments: Array.from({ length: n }, (_, i) => ({ name: `f${i}.bin`, content: new Uint8Array(size), mediaType: null })) });
+
+  it('repeated huge attachments: decoding stops at the budget, the call ends', async () => {
+    const started = performance.now();
+    const r = await report(many(30, 10_000_000));
+    expect(performance.now() - started).toBeLessThan(10_000);
+    expect(r.files.files).toHaveLength(30);
+    expect(r.files.files.filter((f) => f.size === 10_000_000).length).toBe(10);
+    expect(r.files.files.slice(10).every((f) => f.size === null)).toBe(true);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a timeout while attachments are decoded is a TIMEOUT', async () => {
+    const bytes = many(100, 20_000_000);
+    await expectCode(open(bytes, { limits: { maxInflateBytes: 1e10, timeoutMs: 300 } }), 'TIMEOUT');
+  });
+
+  it('an abort while attachments are decoded is ABORTED', async () => {
+    const bytes = many(100, 20_000_000);
+    await expectCode(open(bytes, { limits: { maxInflateBytes: 1e10, timeoutMs: 60_000 }, signal: AbortSignal.timeout(300) }), 'ABORTED');
+  });
+});
+
+describe('readEmbeddedFiles', () => {
+  it('returns a fresh copy each call', async () => {
+    const pdf = await open(invoiceDoc(FACTUR));
+    const a = pdf.readEmbeddedFiles();
+    a.files[0].name = 'changed';
+    a.eInvoice!.documentFileName = 'changed';
+    const b = pdf.readEmbeddedFiles();
+    expect(b).not.toBe(a);
+    expect(b.files[0].name).toBe('factur-x.xml');
+    expect(b.eInvoice!.documentFileName).toBe('factur-x.xml');
+  });
+
+  it('leaves the inspection as it was: counts only', async () => {
+    const pdf = await open(invoiceDoc(FACTUR));
+    pdf.readEmbeddedFiles();
+    expect(Object.keys(pdf.inspect()).sort()).toEqual(['active', 'encrypted', 'metadata', 'pageSizes', 'pages', 'pdfa', 'structure', 'version']);
+    expect(JSON.stringify(pdf.inspect())).not.toContain('factur-x');
+  });
+});

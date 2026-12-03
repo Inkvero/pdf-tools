@@ -6,6 +6,7 @@
 import { inspect, open, PdfToolsError } from '../src/index.ts';
 import { appendUpdate, doc, latin1, text } from './support/build.ts';
 import { CASES, caseParts } from './support/kinds.ts';
+import { attachmentDoc, invoiceXmp } from './support/attachments.ts';
 
 /** Every marker the test files carry starts with one of these. */
 const MARKERS = ['SECRET', 'secret.example'];
@@ -46,7 +47,25 @@ describe('no text from the file in results', () => {
   it('every case on its own', async () => {
     for (const c of CASES) noMarkers(await inspect(doc(caseParts(c))));
   });
+
+  it('a document with embedded files: their names are only in readEmbeddedFiles', async () => {
+    const pdf = await open(secretAttachments());
+    noMarkers(pdf.inspect());
+    const files = pdf.readEmbeddedFiles();
+    expect(files.files.map((f) => f.name)).toEqual(['SECRET-invoice.xml', 'SECRET-logo.png']);
+    expect(files.eInvoice?.documentFileName).toBe('SECRET-invoice.xml');
+  });
 });
+
+/** Embedded files whose names, media types, relationships and XMP declaration carry markers. */
+const secretAttachments = (): Uint8Array =>
+  attachmentDoc({
+    attachments: [
+      { name: 'SECRET-invoice.xml', mediaType: 'text/SECRET-xml', relationship: 'SECRET-Data' },
+      { name: 'SECRET-logo.png', content: 'a'.repeat(5000) },
+    ],
+    xmp: invoiceXmp({ props: { DocumentFileName: 'SECRET-invoice.xml', DocumentType: 'SECRET-TYPE' } }),
+  });
 
 describe('no text from the file in errors', () => {
   const failures: [string, () => Uint8Array, object?][] = [
@@ -57,6 +76,8 @@ describe('no text from the file in errors', () => {
     ['a file over the depth limit', () => everything(), { limits: { maxDepth: 1 } }],
     ['an encrypted file without a password', () => doc({ ...caseParts(CASES[0]), encrypt: { user: 'SECRET-PASSWORD', owner: 'SECRET-OWNER' } })],
     ['an encrypted file with a wrong password', () => doc({ ...caseParts(CASES[0]), encrypt: { user: 'SECRET-PASSWORD', owner: 'SECRET-OWNER' } }), { password: 'SECRET-GUESS' }],
+    ['embedded files over the stream limit', () => secretAttachments(), { limits: { maxStreamBytes: 100 } }],
+    ['embedded files over the time limit', () => secretAttachments(), { limits: { timeoutMs: 1 } }],
     ['an update with a broken object', () => appendUpdate(everything(), { objects: [{ num: 9, body: '<< /Title {{SECRET-TITLE-2}} ]' }] })],
   ];
   for (const [name, make, options] of failures) {

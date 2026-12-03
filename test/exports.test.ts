@@ -12,7 +12,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 
 /** Every name the public entry exports, values and types, as the published declaration file has it. */
 const PUBLIC = [
-  'ActiveCounts', 'ActiveKind', 'InfoField', 'Inspection', 'Limits', 'Metadata', 'OpenOptions', 'PageSize', 'PdfDoc', 'PdfToolsError',
+  'ActiveCounts', 'ActiveKind', 'EInvoiceClaim', 'EmbeddedFile', 'EmbeddedFiles', 'InfoField', 'Inspection', 'Limits', 'Metadata', 'OpenOptions', 'PageSize', 'PdfDoc', 'PdfToolsError',
   'PdfToolsErrorCode', 'PdfToolsErrorDetails', 'defaultLimits', 'inspect', 'open',
 ];
 
