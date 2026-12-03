@@ -653,6 +653,19 @@ describe('readings other readers make: generation numbers', () => {
     expect(r.files.complete).toBe(false);
   });
 
+  it('an object the description does not read, whose header gives another generation than its entry', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const r = await report(latin1(t.replace('\n3 0 obj', '\n3 1 obj')));
+    expect(r.inspection.pages).toBe(1);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a reference anywhere in the document with another generation than its object', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const r = await report(latin1(t.replace('/Kids [3 0 R]', '/Kids [3 1 R]')));
+    expect(r.files.complete).toBe(false);
+  });
+
   it('the same entry written in full: complete', async () => {
     const r = await report(withEntry(specNum(0), (off) => `${off} 00000 n`));
     expect(r.files.complete).toBe(true);
