@@ -477,9 +477,53 @@ describe('the XMP declaration', () => {
     expect(r.eInvoice).toEqual({ schema: 'factur-x', documentType: null, documentFileName: 'factur-x.xml', version: null, conformanceLevel: null });
   });
 
-  it('the namespace in the lower case of early Factur-X samples', async () => {
+  it('the namespace in another case is another namespace', async () => {
     const r = await report(xmpDoc(invoiceXmp({ ns: FACTUR_X.toLowerCase() })));
-    expect(r.eInvoice).toEqual(claim(FACTUR));
+    expect(r.eInvoice).toBeNull();
+  });
+
+  // What an RDF reading gives the document: the properties of an rdf:Description about it (rdf:about absent or
+  // empty), directly under rdf:RDF, as attributes or as child elements.
+  const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
+  const packet = (body: string): string =>
+    `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="${RDF}">${body}</rdf:RDF></x:xmpmeta><?xpacket end="w"?>`;
+  const named = (file: string): string => `<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentFileName>${file}</fx:DocumentFileName></rdf:Description>`;
+  const only = (file: string): EInvoiceClaim => ({ schema: 'factur-x', documentType: null, documentFileName: file, version: null, conformanceLevel: null });
+
+  it('a property nested in the value of another property is not the document\'s', async () => {
+    const nested = `<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:subject><rdf:Bag><rdf:li><fx:DocumentFileName>other.xml</fx:DocumentFileName></rdf:li></rdf:Bag></dc:subject></rdf:Description>`;
+    expect((await report(xmpDoc(packet(nested)))).eInvoice).toBeNull();
+    expect((await report(xmpDoc(packet(named('factur-x.xml') + nested)))).eInvoice).toEqual(only('factur-x.xml'));
+  });
+
+  it('a description about another resource is not the document\'s', async () => {
+    const other = `<rdf:Description rdf:about="urn:example:other" xmlns:fx="${FACTUR_X}"><fx:DocumentFileName>other.xml</fx:DocumentFileName></rdf:Description>`;
+    expect((await report(xmpDoc(packet(other)))).eInvoice).toBeNull();
+    expect((await report(xmpDoc(packet(named('factur-x.xml') + other)))).eInvoice).toEqual(only('factur-x.xml'));
+  });
+
+  it('a prefix bound only in a sibling element is not bound', async () => {
+    const body = `<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"/><rdf:Description rdf:about=""><fx:DocumentFileName>other.xml</fx:DocumentFileName></rdf:Description>`;
+    expect((await report(xmpDoc(packet(body)))).eInvoice).toBeNull();
+  });
+
+  it('a typed node is not a property', async () => {
+    expect((await report(xmpDoc(packet(`<fx:DocumentFileName rdf:about="" xmlns:fx="${FACTUR_X}">other.xml</fx:DocumentFileName>`)))).eInvoice).toBeNull();
+  });
+
+  it('the rdf namespace under another prefix', async () => {
+    const body = `<r:RDF xmlns:r="${RDF}"><r:Description r:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentFileName>factur-x.xml</fx:DocumentFileName></r:Description></r:RDF>`;
+    const xmp = `<x:xmpmeta xmlns:x="adobe:ns:meta/">${body}</x:xmpmeta>`;
+    expect((await report(xmpDoc(xmp))).eInvoice).toEqual(only('factur-x.xml'));
+  });
+
+  it('references in a value are decoded; whitespace is kept', async () => {
+    expect((await report(xmpDoc(packet(named('factur&#x2D;x&amp;.xml'))))).eInvoice).toEqual(only('factur-x&.xml'));
+    expect((await report(xmpDoc(packet(named(' factur-x.xml\n'))))).eInvoice).toEqual(only(' factur-x.xml\n'));
+  });
+
+  it('a packet that is not well-formed XML gives no declaration', async () => {
+    expect((await report(xmpDoc(packet(named('factur-x.xml') + '<unclosed>')))).eInvoice).toBeNull();
   });
 
   it('two invoice namespaces with properties: no declaration', async () => {
@@ -506,10 +550,10 @@ describe('the XMP declaration', () => {
     expect(r.eInvoice).toEqual(claim(FACTUR));
   });
 
-  it('a prefix bound to an invoice namespace and to another one: no declaration', async () => {
+  it('the same prefix bound to another namespace in another element: that property is in the other namespace', async () => {
     const extra = `<rdf:Description rdf:about="" xmlns:fx="urn:example:other#"><fx:DocumentFileName>evil.xml</fx:DocumentFileName></rdf:Description>`;
     const r = await report(xmpDoc(invoiceXmp({ extra })));
-    expect(r.eInvoice).toBeNull();
+    expect(r.eInvoice).toEqual(claim(FACTUR));
   });
 
   it('a value that is not plain text: no declaration', async () => {
