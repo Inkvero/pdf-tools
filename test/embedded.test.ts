@@ -941,7 +941,6 @@ describe('each rule of completeness, on its own', () => {
     ['an /AF that is not an array', () => one({ inAF: false }, { noAF: true, catalog: '/AF 5' })],
     ['/AF listing a file specification without /EF', () => one({ inAF: false }, { noAF: true, catalog: `/AF [${S0} 40 0 R]`, objects: [{ num: 40, body: '<< /Type /Filespec /F (x) >>' }] })],
     ['the name tree listing a file specification without /EF', () => one({ inNameTree: false }, { noNames: true, catalog: `/Names << /EmbeddedFiles << /Names [{{factur-x.xml}} ${S0} {{zz}} 40 0 R] >> >>`, objects: [{ num: 40, body: '<< /Type /Filespec /F (zz) >>' }] })],
-    ['/AF listing the file specification twice', () => one({ inAF: false }, { noAF: true, catalog: `/AF [${S0} ${S0}]` })],
     ['a file specification /Type other than /Filespec', () => edit(one(), '/Type /Filespec', '/Type /Filespex')],
     ['an /F that is not a string', () => one({ f: '5' })],
     ['no name at all', () => one({ f: null, uf: null, inNameTree: false })],
@@ -1103,6 +1102,14 @@ describe('readings that differ by the end of line before endstream', () => {
 
   it('compressed data with a /Length by reference: complete', async () => {
     const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', lengthRef: 41 }], xmp: invoiceXmp() }));
+    expect(r.files.complete).toBe(true);
+  });
+});
+
+describe('/AF listing one file specification twice', () => {
+  it('is harmless: complete (official ZUGFeRD samples do it)', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', inAF: false }], xmp: invoiceXmp(), noAF: true, catalog: `/AF [${specNum(0)} 0 R ${specNum(0)} 0 R]` }));
+    expect(r.files.files).toEqual([file('factur-x.xml')]);
     expect(r.files.complete).toBe(true);
   });
 });
