@@ -373,10 +373,9 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   // ---- every definition in the file, read or not; every dictionary with /EF in the definitions in force ----
   const specs: Spec[] = [];
   const specSeen = new Set<PdfDict>();
-  // Without a file counted there is no stream to describe, and no walk is needed: a name tree or /AF that
-  // lists something is then not complete (below).
-  for (const def of counted.size > 0 ? reader.defs : []) {
-    yield;
+  // The one form is checked in every file, also one without embedded files (a reader may refuse that file).
+  for (const def of reader.defs) {
+    if (tick()) yield;
     // Syntax readers read differently, anywhere in the file: an object a reader reads otherwise may be one it
     // reaches by another way (a repaired file, an object stream read whole), or make it refuse the file.
     if (def.syntax || def.irregular) incomplete('syntax');
@@ -392,6 +391,9 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     // A header written as every reader reads it: the numbers, then `obj`, with only spaces, tabs and ends of
     // line between them (pdf.js takes a vertical tab or a form feed as part of a token).
     if (!def.container && !plainHeader(reader.bytes, def.offset, def.num, def.gen)) incomplete('header');
+    // Without a file counted there is no stream to describe, and no walk for /EF is needed: a name tree or /AF
+    // that lists something is then not complete (below).
+    if (counted.size === 0) continue;
     const inForce = reader.inForce(def.num) === def;
     const stack: PdfValue[] = [def.value];
     while (stack.length > 0) {

@@ -26,7 +26,7 @@
 // parser reads such an object without marking it: it sees more.) Every value counts against `maxValues` and `maxObjectValues`, nesting against `maxDepth`, and
 // long scans check the time limit. Nothing is kept in global state.
 
-import { allOffsets, commentEnd, firstAtLeast, isDigit, isWhite, keywordAt, latin1, skipSpace } from './bytes.ts';
+import { allOffsets, commentEnd, firstAtLeast, isDigit, keywordAt, latin1, skipSpace } from './bytes.ts';
 import { limitError } from './errors.ts';
 import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
@@ -139,7 +139,7 @@ function decodeString(raw: Uint8Array): Uint8Array {
 
 /** Whether a hex string holds a character that is neither a hex digit nor white space (pdf.js skips it, qpdf does not). */
 function hexIrregular(raw: Uint8Array): boolean {
-  for (const c of raw) if (hexDigit(c) < 0 && !isWhite(c)) return true;
+  for (const c of raw) if (hexDigit(c) < 0 && !isPlainSpace(c)) return true;
   return false;
 }
 
@@ -192,6 +192,15 @@ const isControl = (c: number): boolean => (c < 0x20 && c !== 0x00 && c !== 0x09 
 /** Whether the white space from `from` to `to` holds no NUL, form feed or vertical tab (read differently by some readers). */
 export function plainGap(b: Uint8Array, from: number, to: number): boolean {
   for (let i = from; i < to; i += 1) if (b[i] === 0x00 || b[i] === 0x0b || b[i] === 0x0c) return false;
+  return true;
+}
+
+/** Space, tab, CR or LF: the white space every reader skips alike. */
+const isPlainSpace = (c: number): boolean => c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d;
+
+/** Whether `b` from `start` to `end` is space, tab, CR and LF only. */
+function spaceOnly(b: Uint8Array, start: number, end: number): boolean {
+  for (let i = start; i < end; i += 1) if (!isPlainSpace(b[i])) return false;
   return true;
 }
 
@@ -610,7 +619,7 @@ export class Lexer {
     if (!inner) {
       let bad = -1;
       for (let i = end - 1; i > at; i -= 1) {
-        if (hexDigit(b[i]) < 0 && !isWhite(b[i])) {
+        if (hexDigit(b[i]) < 0 && !isPlainSpace(b[i])) {
           bad = i;
           break;
         }
@@ -618,7 +627,7 @@ export class Lexer {
       this.lastHex = { start: at, end, bad };
     }
     this.pos = Math.min(b.length, end + 1);
-    // A character that is neither a hex digit nor white space: pdf.js skips it, qpdf and pypdf refuse the string.
+    // A character that is neither a hex digit nor space, tab, CR or LF: pdf.js skips it, qpdf and pypdf refuse it.
     const irregular = this.lastHex.bad > at;
     return { k: HEX, a: at + 1, b: end, start: at, end: this.pos, ...(irregular ? { irregular } : {}) };
   }
@@ -664,8 +673,9 @@ export class Lexer {
       case NUM:
         if (Number.isInteger(t.v) && this.buf1.k === NUM && Number.isInteger(this.buf1.v) && isCmd(this.buf2, 'R')) {
           const gen = this.buf1.v;
-          // Digits only, and space between the three tokens: what qpdf reads as a reference.
-          if (!digitsOnly(this.bytes, t.start, t.end) || !digitsOnly(this.bytes, this.buf1.start, this.buf1.end) || this.buf1.start === t.end || this.buf2.start === this.buf1.end) {
+          // Digits only, and plain white space (no comment) between the three tokens: what qpdf and pypdf read as a
+          // reference.
+          if (!digitsOnly(this.bytes, t.start, t.end) || !digitsOnly(this.bytes, this.buf1.start, this.buf1.end) || this.buf1.start === t.end || this.buf2.start === this.buf1.end || !spaceOnly(this.bytes, t.end, this.buf1.start) || !spaceOnly(this.bytes, this.buf1.end, this.buf2.start)) {
             this.irregular = true;
           }
           this.shift();
