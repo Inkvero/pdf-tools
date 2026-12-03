@@ -221,7 +221,8 @@ file, or reads an object stream whole), or one that makes a reader refuse the fi
   range);
 - `startxref` and every `/Prev` and `/XRefStm` give the exact offset of their section (`xref`, or the header of the
   cross-reference stream), at the start of a line (pypdf checks the byte before it);
-- every trailer names the same catalog (`/Root`, once each, by reference), the catalog has `/Type /Catalog` (pypdf
+- every trailer names the same catalog (`/Root`, once in each trailer, by reference: qpdf reads it from the newest
+  trailer only), the catalog has `/Type /Catalog` (pypdf
   looks for another object otherwise), and its `/Pages` is a page tree node (a dictionary, not a stream, with
   `/Type /Pages`);
 - when a file is counted: no object in force has a header that gives another generation than its cross-reference
