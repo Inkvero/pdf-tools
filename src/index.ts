@@ -22,6 +22,7 @@ export type {
   OpenOptions,
   PageSize,
   PdfDoc,
+  XmlCheck,
 } from './types.ts';
 
 /** The default limits, for untrusted uploads of up to 20 MB. */
