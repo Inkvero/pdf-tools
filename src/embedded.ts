@@ -19,6 +19,7 @@ import type { Definition, Reader } from './reader.ts';
 import { stringBytes, textOf } from './text.ts';
 import type { EmbeddedFile, EmbeddedFiles } from './types.ts';
 import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
+import { checkXml } from './xml.ts';
 
 /** Nodes visited between two yields. */
 const STEP = 256;
@@ -27,6 +28,13 @@ const STEP = 256;
 const SPEC_OTHER = ['DOS', 'Mac', 'Unix', 'RF', 'FS'];
 /** Keys of a stream dictionary that put its data in another file. */
 const EXTERNAL_DATA = ['F', 'FFilter', 'FDecodeParms'];
+
+/** Whether a media type is XML: `text/xml`, `application/xml`, or a type with the `+xml` suffix. */
+const isXmlType = (type: string | null): boolean => {
+  if (type === null) return false;
+  const t = type.split(';')[0].trim().toLowerCase();
+  return t === 'text/xml' || t === 'application/xml' || /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*\+xml$/.test(t);
+};
 
 const bytesEqual = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
 
@@ -322,10 +330,13 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
         if (Array.isArray(fv.value)) for (const x of fv.value) follow(x, fv.holder);
       }
       let size: number | null = null;
+      let xml: EmbeddedFile['xml'] = null;
       if (decoding) {
         try {
-          // The data is decoded to be measured, and not kept.
-          size = reader.streamData(def, s, extent ? data.subarray(0, length as number) : data).length;
+          // The data is decoded to be measured (and an XML file checked), and not kept.
+          const decoded = reader.streamData(def, s, extent ? data.subarray(0, length as number) : data);
+          size = decoded.length;
+          if (isXmlType(mediaType)) xml = yield* checkXml(decoded, () => work.checkpoint());
         } catch (error) {
           const budget = error instanceof PdfToolsError && error.code === 'LIMIT_EXCEEDED' && (error.details.limit === 'maxStreamBytes' || error.details.limit === 'maxInflateBytes');
           if (!(error instanceof PdfToolsError) || (error.code !== 'DAMAGED' && !budget)) throw error;
@@ -338,7 +349,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       entries.push({
         spec,
         num: def.num,
-        file: { name, mediaType, relationship, size, inNameTree: keys !== undefined, inAssociatedFiles: timesAssociated > 0 },
+        file: { name, mediaType, relationship, size, inNameTree: keys !== undefined, inAssociatedFiles: timesAssociated > 0, xml },
       });
     }
   }

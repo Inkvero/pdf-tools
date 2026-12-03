@@ -181,6 +181,27 @@ export interface EmbeddedFile {
   inNameTree: boolean;
   /** Whether the catalog's `/AF` array lists the file specification (a file associated with the whole document). */
   inAssociatedFiles: boolean;
+  /**
+   * For a file whose declared media type is XML (`text/xml`, `application/xml` or one ending in `+xml`) and
+   * whose data was decoded: the result of a strict check. `null` otherwise.
+   */
+  xml: XmlCheck | null;
+}
+
+/** The well-formedness of an embedded XML file. */
+export interface XmlCheck {
+  /** Whether the data is a well-formed XML 1.0 document with no DOCTYPE. */
+  wellFormed: boolean;
+  /**
+   * Whether the data has a DOCTYPE declaration (a document with one is never reported as well-formed: entities
+   * and external subsets are not followed).
+   */
+  doctype: boolean;
+  /**
+   * The root element, when the document is well-formed: its local name and namespace URI (`null` for no
+   * namespace). Text from the file.
+   */
+  root: { name: string; namespace: string | null } | null;
 }
 
 export interface EmbeddedFiles {

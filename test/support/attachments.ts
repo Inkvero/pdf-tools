@@ -171,7 +171,7 @@ export function invoiceXmp(o: XmpOptions = {}): string {
           .join('') +
         `</rdf:Seq></pdfaSchema:property></rdf:li></rdf:Bag></pdfaExtension:schemas></rdf:Description>`;
   return (
-    `<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>\n<x:xmpmeta xmlns:x="adobe:ns:meta/">\n <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">\n  ` +
+    `<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>\n<x:xmpmeta xmlns:x="adobe:ns:meta/">\n <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">\n  ` +
     [id, invoice, schema, o.extra ?? ''].filter(Boolean).join('\n  ') +
     `\n </rdf:RDF>\n</x:xmpmeta>\n<?xpacket end="w"?>`
   );
