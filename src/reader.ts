@@ -47,14 +47,36 @@ export interface Definition {
 type Entry = { type: 0 } | { type: 1; offset: number; gen: number; odd?: boolean } | { type: 2; stream: number; index: number };
 
 /**
- * Whether trailer `dict`, written as `text`, has one /Size that is a whole number written in digits, directly:
- * qpdf refuses a trailer whose /Size is missing, a reference, or a real number, and rebuilds the file.
+ * Whether the integers of dictionary `dict`, written as `text`, are written as every reader reads them: each of
+ * `keys` present at most once, as a whole number in digits, directly (not a reference, not `6.0` or `+6`), and
+ * each of `arrays` an array of such numbers. qpdf refuses a trailer whose /Size is a reference or a real
+ * number; other readers read an offset or a count written otherwise differently, or not at all.
  */
-function plainSize(dict: PdfDict, text: Uint8Array): boolean {
-  const all = dict.all('Size');
-  if (all.length !== 1 || typeof all[0] !== 'number') return false;
-  const found = [...Buffer.from(text).toString('latin1').matchAll(/\/Size(?![^\s/<>[\]()%])\s*([^\s/<>[\]()%]*)/g)];
-  return found.length > 0 && found.every((m) => /^\d+$/.test(m[1]));
+function plainIntegers(dict: PdfDict, text: Uint8Array, keys: string[], arrays: string[] = []): boolean {
+  const t = Buffer.from(text).toString('latin1');
+  for (const key of keys) {
+    const all = dict.all(key);
+    if (all.length === 0) continue;
+    if (all.length !== 1 || typeof all[0] !== 'number') return false;
+    const found = [...t.matchAll(new RegExp(`/${key}(?![^\\s/<>[\\]()%])\\s*([^\\s/<>[\\]()%]*)`, 'g'))];
+    if (found.length === 0 || !found.every((m) => /^\d+$/.test(m[1]))) return false;
+  }
+  for (const key of arrays) {
+    const all = dict.all(key);
+    if (all.length === 0) continue;
+    if (all.length !== 1 || !Array.isArray(all[0]) || !all[0].every((x) => typeof x === 'number')) return false;
+    const found = [...t.matchAll(new RegExp(`/${key}(?![^\\s/<>[\\]()%])\\s*\\[([^\\]]*)\\]`, 'g'))];
+    if (found.length === 0 || !found.every((m) => m[1].trim().split(/[\0\t\n\f\r ]+/).every((x) => x === '' || /^\d+$/.test(x)))) return false;
+  }
+  return true;
+}
+
+/** After spaces at `at`, one end of line (LF, CR LF or CR): the offset after it, or -1. */
+function lineEndAt(b: Uint8Array, at: number): number {
+  let i = at;
+  while (b[i] === 0x20) i += 1;
+  if (b[i] === 0x0d) return b[i + 1] === 0x0a ? i + 2 : i + 1;
+  return b[i] === 0x0a ? i + 1 : -1;
 }
 
 interface Section {
@@ -172,7 +194,10 @@ export class Reader {
   xrefTableForm = false;
   /** Whether a cross-reference stream has an entry of a type other than 0, 1 or 2 (readers drop it or refuse the file). */
   xrefEntryType = false;
-  /** Whether a trailer's /Size is missing, or not a whole number written in digits directly. */
+  /**
+   * Whether a trailer's /Size is missing, or an integer of a trailer, a cross-reference stream or an object
+   * stream (/Size, /Prev, /XRefStm, /W, /Index, /N, /First) is not a whole number written in digits directly.
+   */
   trailerSize = false;
   /** Whether an object stream holds an object of its own number, or an entry gives an object as held by itself. */
   objectStreamSelf = false;
@@ -516,13 +541,17 @@ export class Reader {
   private readTable(at: number): number {
     const { bytes } = this;
     const entries = new Map<number, Entry>();
+    // The one form every reader reads alike: `xref`, an end of line; each subsection `first count` with one
+    // space, an end of line; the entries; then `trailer` (spaces before an end of line are allowed).
     let i = skipSpace(bytes, at + 4);
+    if (lineEndAt(bytes, at + 4) !== i) this.xrefTableForm = true;
     let count = 0;
     for (;;) {
       const first = intAt(bytes, i, 10);
       if (!first) break;
       const n = intAt(bytes, skipSpace(bytes, first.end), 10);
       if (!n) break;
+      if (skipSpace(bytes, first.end) !== first.end + 1 || bytes[first.end] !== 0x20 || lineEndAt(bytes, n.end) !== skipSpace(bytes, n.end)) this.xrefTableForm = true;
       let j = skipSpace(bytes, n.end);
       let k = 0;
       for (; k < n.value; k += 1) {
@@ -551,6 +580,7 @@ export class Reader {
       }
       i = j;
     }
+    if (!keywordAt(bytes, i, 'trailer') || bytes.subarray(at, i).includes(0x25)) this.xrefTableForm = true;
     this.work.xrefEntries(count & 4095);
     this.work.section();
     const section: Section = { kind: 'table', offset: at, entries, trailer: undefined };
@@ -566,7 +596,7 @@ export class Reader {
       const { value, end, alternate, odd, irregular, valueEnd } = this.lexer.valueAt(skipSpace(this.bytes, at + 7));
       // Syntax readers read differently, or that pdf.js gives up on: noted for the description.
       if (alternate !== undefined || odd || irregular) this.trailerSyntax = true;
-      if (value instanceof PdfDict && !plainSize(value, this.bytes.subarray(at, valueEnd))) this.trailerSize = true;
+      if (value instanceof PdfDict && (!value.has('Size') || !plainIntegers(value, this.bytes.subarray(at, valueEnd), ['Size', 'Prev', 'XRefStm']))) this.trailerSize = true;
       if (value instanceof PdfDict) {
         const table = this.sections.at(-1);
         if (!standalone && table && table.kind === 'table' && !table.trailer && table.offset < at) table.trailer = value;
@@ -881,7 +911,7 @@ export class Reader {
     if (this.readXrefStreamDefs.has(d)) return;
     this.readXrefStreamDefs.add(d);
     this.xrefStreams = true;
-    if (d.container || !dict.stream || !plainSize(dict, this.bytes.subarray(d.offset, dict.stream.start))) this.trailerSize = true;
+    if (d.container || !dict.stream || !dict.has('Size') || !plainIntegers(dict, this.bytes.subarray(d.offset, dict.stream.start), ['Size', 'Prev', 'Length'], ['W', 'Index'])) this.trailerSize = true;
     for (const v of this.variants(d, dict)) {
       try {
         this.readXrefStream(d, dict, v.data);
@@ -1254,6 +1284,7 @@ export class Reader {
       throw damaged('an object stream has a wrong header', d.offset);
     }
     this.work.announce(n);
+    if (d.container || !dict.stream || !plainIntegers(dict, this.bytes.subarray(d.offset, dict.stream.start), ['N', 'First'])) this.trailerSize = true;
     const data = this.streamData(d, dict, raw);
     const pairs: [number, number][] = [];
     let at = 0;

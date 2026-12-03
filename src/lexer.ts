@@ -754,6 +754,10 @@ export class Lexer {
   /** The data of a stream whose dictionary just ended: pdf.js Parser.makeStream. */
   private stream(d: PdfDict): void {
     const b = this.bytes;
+    // The one form: `>>`, white space without comments, `stream`, then LF or CR LF (a CR alone, a comment or
+    // anything else on the line is read differently: some readers start the data there, others after).
+    const kw = this.buf2.end;
+    if (!(b[kw] === 0x0a || (b[kw] === 0x0d && b[kw + 1] === 0x0a)) || b.subarray(this.buf1.end, this.buf2.start).includes(0x25)) this.irregular = true;
     // The data starts after the end of the line that holds `stream` (pdf.js Lexer.skipToNextLine).
     let start = commentEnd(b, this.buf2.end);
     if (b[start] === 0x0d) start += b[start + 1] === 0x0a ? 2 : 1;
@@ -776,6 +780,11 @@ export class Lexer {
       if (isCmd(next, 'endstream')) {
         length = wanted;
         this.pos = next.end;
+        // `endstream` right after the data, or after one end of line: with more white space between, MuPDF
+        // reads the data on to `endstream`.
+        const gap = next.start - (start + wanted);
+        const at = start + wanted;
+        if (!(gap === 0 || (gap === 1 && (b[at] === 0x0a || b[at] === 0x0d)) || (gap === 2 && b[at] === 0x0d && b[at + 1] === 0x0a))) this.irregular = true;
       }
     }
     if (length < 0) {
@@ -790,6 +799,9 @@ export class Lexer {
       }
       // pdf.js never looks at the last 9 bytes for `endstream`: one there is found here, but pdf.js gives up.
       if (at.offset >= b.length - 9) this.odd = true;
+      // Data whose extent the /Length does not give (one missing, or wrong): readers find its end differently.
+      // (A /Length by reference not known in this reading is read again with each candidate: see rereadStreams.)
+      if (this.options.mode !== 'first' && !(declared instanceof PdfRef && wanted === undefined)) this.irregular = true;
       length = at.offset - start;
       // pdf.js then reads the whole word that starts with `end` as one token.
       this.pos = at.offset;

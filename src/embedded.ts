@@ -37,9 +37,13 @@ const isXmlType = (type: string | null): boolean => {
   return t === 'text/xml' || t === 'application/xml' || /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*\+xml$/.test(t);
 };
 
-/** Whether the bytes at `at` are `num gen obj`, written in digits with spaces, tabs or ends of line between. */
+/**
+ * Whether the bytes at `at` are `num gen obj` at the start of a line: the numbers in digits, one space between
+ * the three, and white space or a delimiter after `obj`.
+ */
 function plainHeader(b: Uint8Array, at: number, num: number, gen: number): boolean {
-  const m = /^(\d+)[ \t\r\n]+(\d+)[ \t\r\n]+obj/.exec(Buffer.from(b.subarray(at, at + 64)).toString('latin1'));
+  if (at > 0 && b[at - 1] !== 0x0a && b[at - 1] !== 0x0d) return false;
+  const m = /^(\d+) (\d+) obj(?:[\0\t\n\f\r ]|[<[/(%]|$)/.exec(Buffer.from(b.subarray(at, at + 48)).toString('latin1'));
   return m !== null && Number(m[1]) === num && Number(m[2]) === gen;
 }
 
@@ -140,7 +144,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   // Encryption and bytes before the header are where readers were seen to differ most (padding of partial
   // cipher blocks, offsets counted from the file or from the header): such a file is never complete.
   if (reader.security || reader.trailer.Encrypt !== undefined || reader.trailerDicts().some((t) => t.has('Encrypt'))) incomplete('encrypted');
-  if (reader.headerOffset !== 0) incomplete('header-offset');
+  // The header line in its one form: `%PDF-` and a version of one digit, a point and one digit, then an end of line.
+  if (reader.headerOffset !== 0 || !/^%PDF-\d\.\d(?:\r\n|\n|\r)/.test(Buffer.from(reader.bytes.subarray(0, 16)).toString('latin1'))) incomplete('header-offset');
   // The file ends where every reader looks for its last startxref: nothing after %%EOF but one end of line.
   if (!plainEnding(reader.bytes, reader.chainStart())) incomplete('ending');
   if (unresolved !== 0) incomplete('unresolved');
