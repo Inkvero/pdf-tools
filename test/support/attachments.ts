@@ -104,7 +104,7 @@ export function attachmentDoc(o: AttachmentDocOptions): Uint8Array {
     const content = a.content ?? INVOICE_XML;
     const bytes = typeof content === 'string' ? new Uint8Array(Buffer.from(content, 'utf8')) : content;
     const data = a.raw ?? (a.plain ? bytes : flate(bytes));
-    const filter = a.raw || !a.plain ? ' /Filter /FlateDecode' : '';
+    const filter = (a.raw || !a.plain) && !/\/Filter\b/.test(a.streamExtra ?? '') ? ' /Filter /FlateDecode' : '';
     objects.push({
       num: s,
       dict: `/Type /EmbeddedFile${media === null ? '' : ` /Subtype ${mediaName(media)}`} /Params << /Size ${bytes.length} >>${filter}${a.streamExtra ? ` ${a.streamExtra}` : ''}`,

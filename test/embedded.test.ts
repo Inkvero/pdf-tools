@@ -799,3 +799,20 @@ describe('readings other readers make: names', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('readings other readers make: ASCIIHex data', () => {
+  const hex = Buffer.from(INVOICE_XML).toString('hex');
+  const ahx = (data: string): Uint8Array =>
+    attachmentDoc({ attachments: [{ name: 'factur-x.xml', plain: true, raw: latin1(data), streamExtra: '/Filter /ASCIIHexDecode' }] });
+
+  it('an even number of digits: complete', async () => {
+    const r = await report(ahx(`${hex}>`));
+    expect(r.files.files[0].size).toBe(XML_SIZE);
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('an odd number of digits: readers keep or drop the last half byte', async () => {
+    const r = await report(ahx(`${hex}3>`));
+    expect(r.files.complete).toBe(false);
+  });
+});
