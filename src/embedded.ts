@@ -252,8 +252,16 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   if (reader.xrefStreamSizes) incomplete('xref-stream');
   if (reader.trailerSyntax) incomplete('trailer-syntax');
   if (reader.xrefTableForm) incomplete('xref-table');
+  const xrefDicts = new Set<PdfDict>();
   for (const t of reader.trailerDicts()) {
-    if (t.stream && (EXTERNAL_DATA.some((k) => t.has(k)) || !lengthFits(t) || t.all('Type').length !== 1 || !isName(t.get('Type'), 'XRef'))) incomplete('xref-stream');
+    if (!t.stream) continue;
+    xrefDicts.add(t);
+    if (EXTERNAL_DATA.some((k) => t.has(k)) || !lengthFits(t) || t.all('Type').length !== 1 || !isName(t.get('Type'), 'XRef')) incomplete('xref-stream');
+  }
+  // A cross-reference stream whose dictionary has syntax pdf.js and qpdf read differently (one pass over the
+  // definitions, for every such stream at once).
+  if (xrefDicts.size > 0) {
+    for (const d of reader.defs) if (d.syntax && d.alternateOf && xrefDicts.has(d.alternateOf.value as PdfDict)) incomplete('xref-stream');
   }
 
   // ---- the /EmbeddedFiles name tree: each listing, with its key ----
