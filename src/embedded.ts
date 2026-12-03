@@ -43,14 +43,23 @@ function plainHeader(b: Uint8Array, at: number, num: number, gen: number): boole
   return m !== null && Number(m[1]) === num && Number(m[2]) === gen;
 }
 
-/** How far from the end of the file qpdf looks for `startxref`. */
-const TAIL = 1024;
+/**
+ * Whether the file ends with `startxref`, white space, the offset `at` in digits, white space and `%%EOF`, then
+ * at most one end of line. Readers look for `startxref` from the end, each over its own distance and each
+ * skipping other bytes differently (a comment, a second `startxref`, more bytes than qpdf looks at).
+ */
+function plainEnding(b: Uint8Array, at: number | undefined): boolean {
+  const tail = Buffer.from(b.buffer, b.byteOffset + Math.max(0, b.length - 64), Math.min(b.length, 64)).toString('latin1');
+  const m = /(?:^|[\0\t\n\f\r ])startxref[\0\t\n\f\r ]+(\d+)[\0\t\n\f\r ]+%%EOF(?:\r\n|\r|\n)?$/.exec(tail);
+  return m !== null && at !== undefined && Number(m[1]) === at;
+}
 
-/** How many bytes before the end of the file the last `startxref` starts (more than TAIL when it is not in the last TAIL + 9). */
-function lastStartxrefFromEnd(b: Uint8Array): number {
-  const tail = Buffer.from(b.buffer, b.byteOffset + Math.max(0, b.length - TAIL), Math.min(b.length, TAIL));
-  const at = tail.lastIndexOf('startxref', tail.length, 'latin1');
-  return at < 0 ? TAIL + 1 : tail.length - at;
+/** Whether `endstream` follows offset `at`, after at most one end of line (LF, CR or CR LF). */
+function endstreamAfter(b: Uint8Array, at: number): boolean {
+  let i = at;
+  if (b[i] === 0x0d) i += b[i + 1] === 0x0a ? 2 : 1;
+  else if (b[i] === 0x0a) i += 1;
+  return Buffer.from(b.buffer, b.byteOffset + i, Math.min(9, Math.max(0, b.length - i))).toString('latin1') === 'endstream';
 }
 
 /** Byte order of two strings, as name-tree keys are sorted. */
@@ -132,8 +141,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   // cipher blocks, offsets counted from the file or from the header): such a file is never complete.
   if (reader.security || reader.trailer.Encrypt !== undefined || reader.trailerDicts().some((t) => t.has('Encrypt'))) incomplete('encrypted');
   if (reader.headerOffset !== 0) incomplete('header-offset');
-  // qpdf looks for the last startxref in the final 1024 bytes, and rebuilds a file with more after it.
-  if (lastStartxrefFromEnd(reader.bytes) > TAIL) incomplete('trailing-data');
+  // The file ends where every reader looks for its last startxref: nothing after %%EOF but one end of line.
+  if (!plainEnding(reader.bytes, reader.chainStart())) incomplete('ending');
   if (unresolved !== 0) incomplete('unresolved');
   // A file that had to be repaired is read from what a rebuilding reader finds, which another reader may not.
   if (reader.repaired) incomplete('repaired');
@@ -225,6 +234,12 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   if (reader.xrefStreamSizes) incomplete('xref-stream');
   if (reader.trailerSyntax) incomplete('trailer-syntax');
   if (reader.xrefTableForm) incomplete('xref-table');
+  // An entry of a type other than 0, 1 or 2: pdf.js drops it, other readers refuse the section.
+  if (reader.xrefEntryType) incomplete('xref-stream');
+  // A trailer /Size that is missing, a reference, or not written in digits: qpdf refuses the trailer. Every
+  // trailer in the file counts, those of older revisions too.
+  if (reader.trailerSize) incomplete('size');
+  if (reader.objectStreamSelf) incomplete('object-stream');
   const xrefDicts = new Set<PdfDict>();
   for (const t of reader.trailerDicts()) {
     if (!t.stream) continue;
@@ -337,15 +352,24 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     incomplete('af-not-array');
   }
 
-  // ---- every dictionary with /EF: in the definitions in force; one anywhere else breaks completeness ----
+  // ---- every definition in the file, read or not; every dictionary with /EF in the definitions in force ----
   const specs: Spec[] = [];
   const specSeen = new Set<PdfDict>();
   // Without a file counted there is no stream to describe, and no walk is needed: a name tree or /AF that
   // lists something is then not complete (below).
   for (const def of counted.size > 0 ? reader.defs : []) {
     yield;
+    // Syntax readers read differently, anywhere in the file: an object a reader reads otherwise may be one it
+    // reaches by another way (a repaired file, an object stream read whole), or make it refuse the file.
+    if (def.syntax || def.irregular) incomplete('syntax');
     // Further readings of a definition in force are compared with it below (every holder is a used object).
     if (def.alternateOf) continue;
+    // An object found only by scanning (inside other data, or at an offset no section of the chain gives): a
+    // reader that rebuilds the file reads it.
+    if (def.hidden) incomplete('hidden');
+    // A header written as every reader reads it: the numbers, then `obj`, with only spaces, tabs and ends of
+    // line between them (pdf.js takes a vertical tab or a form feed as part of a token).
+    if (!def.container && !plainHeader(reader.bytes, def.offset, def.num, def.gen)) incomplete('header');
     const inForce = reader.inForce(def.num) === def;
     const stack: PdfValue[] = [def.value];
     while (stack.length > 0) {
@@ -433,7 +457,9 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
         return null;
       }
       if (!plainText(bytes) || (found.value instanceof PdfString && found.value.irregular())) incomplete('name-encoding');
-      return textOf(bytes);
+      // An empty name, or a byte order mark alone, is no name: readers show nothing, or the stream's number.
+      const text = textOf(bytes);
+      return text === '' ? null : text;
     };
     const uf = read('UF');
     const f = read('F');
@@ -458,6 +484,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     }
     const nums: number[] = [];
     for (const [k] of ef.value.entries) if (k !== 'F' && k !== 'UF') incomplete('ef-other-keys');
+    // MuPDF takes /EF /UF only along with the specification's /UF name: without that name it shows no data.
+    if (ef.value.has('UF') && !d.has('UF')) incomplete('ef-uf');
     for (const key of ['UF', 'F']) {
       const v = once(ef.value, key);
       if (v === undefined || v === null) continue;
@@ -502,12 +530,14 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       if (!integerLength(def)) incomplete('extent');
       const data = s.stream!.data;
       const extent = typeof length === 'number' && Number.isSafeInteger(length) && length >= 0 && length <= data.length && eolAfter(data, length);
-      if (!extent) incomplete('extent');
+      // MuPDF reads unfiltered data on to `endstream` when more than one end of line, or other white space,
+      // lies between: `endstream` must follow the /Length bytes after at most one end of line.
+      if (!extent || !endstreamAfter(s.stream!.source, s.stream!.start + (length as number))) incomplete('extent');
       // The profile: no filter, or one whole /FlateDecode stream, written directly (not /Fl, which is meant for
       // inline images). Every other filter or chain was seen, or can be expected, to be read differently.
       const filter = once(s, 'Filter');
       const flate = isName(filter, 'FlateDecode') || (Array.isArray(filter) && filter.length === 1 && isName(filter[0], 'FlateDecode'));
-      if (filter !== undefined && filter !== null && !flate) incomplete('filter');
+      if (filter !== undefined && !flate) incomplete('filter');
       // Decode parameters: readers apply them differently (partial rows, a shape that is not /Filter's, indirect
       // or non-integer values, /DP), and an embedded file never needs them. Only null, or an array of nulls.
       for (const key of ['DecodeParms', 'DP']) {
@@ -542,7 +572,6 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   if (described.size !== counted.size || [...counted].some((k) => !described.has(k))) incomplete('counted');
 
   // ---- every object read has one reading ----
-  // The largest /Size of a trailer: qpdf ignores objects whose number is not below it.
   // The newest trailer's /Size, as qpdf takes it: it ignores objects whose number is not below it.
   const trailerSize = reader.resolve(reader.trailer.Size);
   const size = typeof trailerSize === 'number' ? trailerSize : Infinity;
@@ -564,12 +593,6 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     }
     // Covered by 'unresolved' (detection counts every undecodable definition); kept as the reason.
     if (primary[0].undecodable) incomplete('undecodable');
-    // A header written as every reader reads it: the numbers, then `obj`, with only spaces, tabs and ends of line
-    // between them (pdf.js takes a vertical tab or a form feed as part of a token).
-    if (!primary[0].container && !plainHeader(reader.bytes, primary[0].offset, num, primary[0].gen)) incomplete('header');
-    // Syntax pdf.js and qpdf read differently, even where both readings hold the same entries: qpdf may still
-    // insert keys of its own or refuse the object.
-    if (defs.some((x) => x.syntax) || primary[0].irregularRefs) incomplete('syntax');
     // The object stream that holds it: its data said to be in another file is not read by pdf.js.
     const container = primary[0].container?.value;
     if (container instanceof PdfDict && (EXTERNAL_DATA.some((k) => container.has(k)) || !lengthFits(container) || !integerLength(primary[0].container!))) incomplete('object-stream');

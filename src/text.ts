@@ -40,8 +40,8 @@ export function stringBytes(reader: Reader, s: PdfString, holder: Definition | u
  * differently: a UTF-16LE byte order mark (some readers take it, others read PDFDocEncoding), UTF-16BE of an
  * odd length or with an unpaired surrogate, a UTF-8 byte order mark before bytes that are not UTF-8, or a
  * PDFDocEncoding code that is not defined (0x7F, 0x9F, 0xAD); nor when the text holds a control character
- * (C0, DEL or C1: language escapes and NULs are dropped or cut at by some readers) or a backslash (some
- * readers show it as a path separator).
+ * (C0, DEL or C1: language escapes and NULs are dropped or cut at by some readers), a backslash (some
+ * readers show it as a path separator), or a byte order mark after the first (some readers drop it).
  */
 export function plainText(b: Uint8Array): boolean {
   if (b[0] === 0xff && b[1] === 0xfe) return false;
@@ -65,7 +65,7 @@ export function plainText(b: Uint8Array): boolean {
   }
   for (let i = 0; i < text.length; i += 1) {
     const c = text.charCodeAt(i);
-    if (c < 0x20 || (c >= 0x7f && c <= 0x9f) || c === 0x5c) return false;
+    if (c < 0x20 || (c >= 0x7f && c <= 0x9f) || c === 0x5c || c === 0xfeff) return false;
   }
   return true;
 }

@@ -143,6 +143,52 @@ function hexIrregular(raw: Uint8Array): boolean {
   return false;
 }
 
+/**
+ * Whether the escape at `i` (a backslash) is one readers read differently: an escape that is not defined (`\\q`),
+ * an octal code above 377, or a backslash at the end of the data.
+ */
+function escapeIrregular(b: Uint8Array, i: number): boolean {
+  const e = b[i + 1];
+  if (e === undefined) return true;
+  if (e >= 0x30 && e <= 0x37) {
+    let x = e - 0x30;
+    for (let n = 2; n <= 3 && b[i + n] >= 0x30 && b[i + n] <= 0x37; n += 1) x = x * 8 + b[i + n] - 0x30;
+    return x > 0xff;
+  }
+  // n r t b f ( ) \ and a line end
+  return !(e === 0x6e || e === 0x72 || e === 0x74 || e === 0x62 || e === 0x66 || e === 0x28 || e === 0x29 || e === 0x5c || e === 0x0d || e === 0x0a);
+}
+
+/** The index of the first value in sorted `list` that is at least `x` (list.length when none). */
+function lowerBound(list: number[], x: number): number {
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (list[mid] < x) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** Whether a number token is written as an optional sign, digits and at most one point (`1.2.3`, `--1` are not). */
+function numberIrregular(b: Uint8Array, start: number, end: number): boolean {
+  let points = 0;
+  let digits = 0;
+  for (let i = start; i < end; i += 1) {
+    const c = b[i];
+    if (c === 0x2e) points += 1;
+    else if (c === 0x2b || c === 0x2d) {
+      if (i !== start) return true;
+    } else if (c >= 0x30 && c <= 0x39) digits += 1;
+    else return true;
+  }
+  return points > 1 || digits === 0;
+}
+
+/** A control byte that is not white space (C0 other than NUL, HT, LF, FF, CR; and DEL): not part of PDF syntax. */
+const isControl = (c: number): boolean => (c < 0x20 && c !== 0x00 && c !== 0x09 && c !== 0x0a && c !== 0x0c && c !== 0x0d) || c === 0x7f;
+
 /** Whether `b` from `start` to `end` is digits only. */
 function digitsOnly(b: Uint8Array, start: number, end: number): boolean {
   for (let i = start; i < end; i += 1) if (!isDigit(b[i])) return false;
@@ -232,8 +278,14 @@ export interface ValueReading {
   lengthCandidates: number;
   /** How many values it parsed. */
   values: number;
-  /** A reference written in a way qpdf does not read as one (R glued to the generation, a real number). */
-  irregularRefs?: boolean;
+  /**
+   * Syntax that readers read differently, though this reading is pdf.js's: a reference qpdf does not read as
+   * one (R glued to the generation, a real number), a literal string with an escape that is not defined or an
+   * octal code above 377, a hex string with a character that is neither a hex digit nor white space, a key
+   * that is not a name, a word that is not a value (a stray `R`, `}`, an unknown keyword), a number written
+   * with more than one sign or point, or a control byte outside strings.
+   */
+  irregular?: boolean;
 }
 
 /** One indirect object read at an offset. */
@@ -255,8 +307,8 @@ export interface ParsedObject {
   values: number;
   /** Where the header's `obj` keyword is. */
   objAt: number;
-  /** A reference written in a way qpdf does not read as one. */
-  irregularRefs?: boolean;
+  /** Syntax that readers read differently (see ValueReading). */
+  irregular?: boolean;
 }
 
 // Tokens.
@@ -277,6 +329,8 @@ type Token = (
 ) & {
   /** pdf.js would give up on the object at this token; marked when the token is used. */
   odd?: boolean;
+  /** Written in a way readers read differently (see ValueReading); marked when the token is used. */
+  irregular?: boolean;
 };
 
 const isCmd = (t: Token, v: string): boolean => t.k === CMD && t.v === v;
@@ -298,7 +352,7 @@ export class Lexer {
   /** How streams are read in this reading (see ReadOptions). */
   private options: ReadOptions = {};
   private nestedStream = false;
-  private irregularRefs = false;
+  private irregular = false;
   private indirectLength = false;
   private lengthCandidates = 0;
   /** Where the last token used ends. */
@@ -307,8 +361,11 @@ export class Lexer {
   private endstreams: number[] | undefined;
   /** Where the string opened by the parenthesis at each offset closes, plus one (0: not known). */
   private closes: Int32Array | undefined;
-  /** The last hex string scanned: no `>` lies between its start and its end. */
-  private lastHex = { start: -1, end: -1 };
+  /** The last hex string scanned: no `>` lies between its start and its end; `bad`, its last character that is neither a hex digit nor white space (-1: none). */
+  private lastHex = { start: -1, end: -1, bad: -1 };
+  /** Where the string scans found an escape readers read differently, in order once sorted. */
+  private escapes: number[] = [];
+  private escapesSorted = true;
 
   constructor(bytes: Uint8Array, work: Work) {
     this.bytes = bytes;
@@ -320,7 +377,9 @@ export class Lexer {
     this.bytes = bytes;
     this.endstreams = undefined;
     this.closes = undefined;
-    this.lastHex = { start: -1, end: -1 };
+    this.lastHex = { start: -1, end: -1, bad: -1 };
+    this.escapes = [];
+    this.escapesSorted = true;
   }
 
   // ---- tokens (pdf.js Lexer.getObj) ----
@@ -329,7 +388,14 @@ export class Lexer {
     const odd = { flag: false };
     const t = this.readToken(odd);
     if (odd.flag) t.odd = true;
+    // A number glued to the next (`1.2.3` is 1.2 then .3 for pdf.js, one bad token for qpdf).
+    if (t.k === NUM ? numberIrregular(this.bytes, t.start, t.end) || isNumberStart(this.bytes[t.end]) : t.k === NAME || t.k === CMD ? this.hasControl(t.start, t.end) : false) t.irregular = true;
     return t;
+  }
+
+  private hasControl(start: number, end: number): boolean {
+    for (let i = start; i < end; i += 1) if (isControl(this.bytes[i])) return true;
+    return false;
   }
 
   private readToken(odd: { flag: boolean }): Token {
@@ -472,6 +538,10 @@ export class Lexer {
       for (let i = at; i < b.length; i += 1) {
         const c = b[i];
         if (c === 0x5c) {
+          if (escapeIrregular(b, i)) {
+            if (this.escapes.length > 0 && this.escapes[this.escapes.length - 1] > i) this.escapesSorted = false;
+            this.escapes.push(i);
+          }
           i += 1;
         } else if (c === 0x28) {
           open.push(i);
@@ -496,25 +566,45 @@ export class Lexer {
         end = b.length;
       }
     }
+    // An escape readers read differently, inside: every scan that covered these bytes noted it. (A string that
+    // starts at an inner parenthesis was scanned as part of the outer one, with the same escapes.)
+    if (!this.escapesSorted) {
+      this.escapes.sort((x, y) => x - y);
+      this.escapesSorted = true;
+    }
+    const k = lowerBound(this.escapes, at);
+    const irregular = k < this.escapes.length && this.escapes[k] < Math.min(end, b.length);
     if (end >= b.length) {
       // Unterminated: pdf.js keeps what there is, to the end of data.
       this.pos = b.length;
-      return { k: STR, a: at + 1, b: b.length, start: at, end: b.length };
+      return { k: STR, a: at + 1, b: b.length, start: at, end: b.length, ...(irregular ? { irregular } : {}) };
     }
     this.pos = end + 1;
-    return { k: STR, a: at + 1, b: end, start: at, end: end + 1 };
+    return { k: STR, a: at + 1, b: end, start: at, end: end + 1, ...(irregular ? { irregular } : {}) };
   }
 
   /** A hex string, up to `>` or the end of data. */
   private hex(at: number): Token {
     const b = this.bytes;
     // No `>` lies inside the last hex string, so one that starts within it ends where it ended.
-    let end = at > this.lastHex.start && at < this.lastHex.end ? this.lastHex.end : b.indexOf(0x3e, at + 1);
+    const inner = at > this.lastHex.start && at < this.lastHex.end;
+    let end = inner ? this.lastHex.end : b.indexOf(0x3e, at + 1);
     if (end < 0) end = b.length;
     if (end - at >= SCAN_CHECK) this.work.checkpoint();
-    this.lastHex = { start: at, end };
+    if (!inner) {
+      let bad = -1;
+      for (let i = end - 1; i > at; i -= 1) {
+        if (hexDigit(b[i]) < 0 && !isWhite(b[i])) {
+          bad = i;
+          break;
+        }
+      }
+      this.lastHex = { start: at, end, bad };
+    }
     this.pos = Math.min(b.length, end + 1);
-    return { k: HEX, a: at + 1, b: end, start: at, end: this.pos };
+    // A character that is neither a hex digit nor white space: pdf.js skips it, qpdf and pypdf refuse the string.
+    const irregular = this.lastHex.bad > at;
+    return { k: HEX, a: at + 1, b: end, start: at, end: this.pos, ...(irregular ? { irregular } : {}) };
   }
 
   // ---- values (pdf.js Parser.getObj) ----
@@ -522,6 +612,7 @@ export class Lexer {
   /** Uses up `buf1`. */
   private shift(): void {
     if (this.buf1.odd) this.odd = true;
+    if (this.buf1.irregular) this.irregular = true;
     this.consumedEnd = this.buf1.end;
     this.buf1 = this.buf2;
     this.buf2 = this.token();
@@ -559,7 +650,7 @@ export class Lexer {
           const gen = this.buf1.v;
           // Digits only, and space between the three tokens: what qpdf reads as a reference.
           if (!digitsOnly(this.bytes, t.start, t.end) || !digitsOnly(this.bytes, this.buf1.start, this.buf1.end) || this.buf1.start === t.end || this.buf2.start === this.buf1.end) {
-            this.irregularRefs = true;
+            this.irregular = true;
           }
           this.shift();
           this.shift();
@@ -585,6 +676,8 @@ export class Lexer {
       case CMD:
         if (t.v === '[') return this.array();
         if (t.v === '<<') return this.dict();
+        // A word where a value should be: readers skip it, take it as null, or give up on the object.
+        this.irregular = true;
         return new PdfKeyword(t.v);
     }
   }
@@ -624,6 +717,7 @@ export class Lexer {
         if (this.buf1.k !== NAME) {
           // pdf.js: "key must be a name object"; the token is skipped.
           this.ambiguous = true;
+          this.irregular = true;
           this.countValue();
           this.shift();
           continue;
@@ -745,7 +839,7 @@ export class Lexer {
     this.odd = false;
     this.ambiguous = false;
     this.nestedStream = false;
-    this.irregularRefs = false;
+    this.irregular = false;
     this.indirectLength = false;
     this.lengthCandidates = 0;
     this.qpdf = qpdf;
@@ -764,7 +858,7 @@ export class Lexer {
         indirectLength: this.indirectLength,
         lengthCandidates: this.lengthCandidates,
         values: this.objectValues,
-        ...(this.irregularRefs ? { irregularRefs: true } : {}),
+        ...(this.irregular ? { irregular: true } : {}),
       };
     } finally {
       this.qpdf = false;
@@ -831,7 +925,7 @@ export class Lexer {
       values: r.values,
       objAt,
       ...(r.alternate !== undefined ? { alternate: r.alternate } : {}),
-      ...(r.irregularRefs ? { irregularRefs: true } : {}),
+      ...(r.irregular ? { irregular: true } : {}),
     };
   }
 }

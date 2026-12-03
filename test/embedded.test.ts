@@ -260,7 +260,7 @@ describe('what is attached, reported truthfully', () => {
   });
 
   it('/F only, and /UF only', async () => {
-    const r = await report(attachmentDoc({ attachments: [{ name: 'a.xml', uf: null }, { name: 'b.xml', f: null }] }));
+    const r = await report(attachmentDoc({ attachments: [{ name: 'a.xml', uf: null, ef: '<< /F $S 0 R >>' }, { name: 'b.xml', f: null }] }));
     expect(r.files.files.map((f) => f.name)).toEqual(['a.xml', 'b.xml']);
     expect(r.files.complete).toBe(true);
   });
@@ -1487,10 +1487,10 @@ describe('the end of line before endstream', () => {
   });
 
   it.each([
-    ['two LF', 'ab\n\nendstream'],
-    ['a space then LF', 'ab \nendstream'],
-    ['LF then a space', 'ab\n endstream'],
-    ['CR LF LF', 'a\r\n\nendstream'],
+    ['two LF', 'abc\n\nendstream'],
+    ['a space then LF', 'abc \nendstream'],
+    ['LF then a space', 'abc\n endstream'],
+    ['CR LF LF', 'ab\r\n\nendstream'],
   ])('%s between the /Length bytes and endstream (MuPDF reads the data longer)', async (_name, to) => {
     const length = /^[a-z]+/.exec(to)![0].length;
     const r = await report(swap(swap(plainDoc(), '/Length 4', `/Length ${length}`), 'abcd\nendstream', to));

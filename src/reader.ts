@@ -39,12 +39,23 @@ export interface Definition {
   alternateOf?: Definition;
   /** A further reading made because pdf.js and qpdf read the object's syntax differently (not another length). */
   syntax?: boolean;
-  /** A reference in it written in a way qpdf does not read as one. */
-  irregularRefs?: boolean;
+  /** Syntax in it that readers read differently (see ValueReading in lexer.ts). */
+  irregular?: boolean;
 }
 
 /** A cross-reference entry; for an object in use, `odd` when its fields are not written in 10 and 5 digits. */
 type Entry = { type: 0 } | { type: 1; offset: number; gen: number; odd?: boolean } | { type: 2; stream: number; index: number };
+
+/**
+ * Whether trailer `dict`, written as `text`, has one /Size that is a whole number written in digits, directly:
+ * qpdf refuses a trailer whose /Size is missing, a reference, or a real number, and rebuilds the file.
+ */
+function plainSize(dict: PdfDict, text: Uint8Array): boolean {
+  const all = dict.all('Size');
+  if (all.length !== 1 || typeof all[0] !== 'number') return false;
+  const found = [...Buffer.from(text).toString('latin1').matchAll(/\/Size(?![^\s/<>[\]()%])\s*([^\s/<>[\]()%]*)/g)];
+  return found.length > 0 && found.every((m) => /^\d+$/.test(m[1]));
+}
 
 interface Section {
   kind: 'table' | 'stream';
@@ -159,6 +170,12 @@ export class Reader {
   trailerSyntax = false;
   /** Whether a cross-reference table entry is not written as 10 digits, 5 digits and n or f, then an end of line. */
   xrefTableForm = false;
+  /** Whether a cross-reference stream has an entry of a type other than 0, 1 or 2 (readers drop it or refuse the file). */
+  xrefEntryType = false;
+  /** Whether a trailer's /Size is missing, or not a whole number written in digits directly. */
+  trailerSize = false;
+  /** Whether an object stream holds an object of its own number, or an entry gives an object as held by itself. */
+  objectStreamSelf = false;
   objectStreams = false;
   xrefStreams = false;
   trailer: Trailer = {};
@@ -183,7 +200,7 @@ export class Reader {
   private addParsed(parsed: ParsedObject, offset: number, hidden: boolean, keyed = true): void {
     this.objOfDefinitions.add(parsed.objAt);
     if (this.readingObjs.has(parsed.objAt)) this.readKeys.add(`${parsed.objAt}:${parsed.num}:${parsed.gen}`);
-    const d: Definition = { num: parsed.num, gen: parsed.gen, value: parsed.value, offset, order: offset, hidden, ...(parsed.irregularRefs ? { irregularRefs: true } : {}) };
+    const d: Definition = { num: parsed.num, gen: parsed.gen, value: parsed.value, offset, order: offset, hidden, ...(parsed.irregular ? { irregular: true } : {}) };
     if (parsed.odd) {
       // pdf.js would give up on this object; what could be read is kept, and the object counts as unresolved.
       d.undecodable = true;
@@ -546,9 +563,10 @@ export class Reader {
   private readTrailer(at: number, standalone = false): number {
     this.trailersRead.add(at);
     try {
-      const { value, end, alternate, odd } = this.lexer.valueAt(skipSpace(this.bytes, at + 7));
-      // Syntax pdf.js and qpdf read differently, or that pdf.js gives up on: noted for the description.
-      if (alternate !== undefined || odd) this.trailerSyntax = true;
+      const { value, end, alternate, odd, irregular, valueEnd } = this.lexer.valueAt(skipSpace(this.bytes, at + 7));
+      // Syntax readers read differently, or that pdf.js gives up on: noted for the description.
+      if (alternate !== undefined || odd || irregular) this.trailerSyntax = true;
+      if (value instanceof PdfDict && !plainSize(value, this.bytes.subarray(at, valueEnd))) this.trailerSize = true;
       if (value instanceof PdfDict) {
         const table = this.sections.at(-1);
         if (!standalone && table && table.kind === 'table' && !table.trailer && table.offset < at) table.trailer = value;
@@ -863,6 +881,7 @@ export class Reader {
     if (this.readXrefStreamDefs.has(d)) return;
     this.readXrefStreamDefs.add(d);
     this.xrefStreams = true;
+    if (d.container || !dict.stream || !plainSize(dict, this.bytes.subarray(d.offset, dict.stream.start))) this.trailerSize = true;
     for (const v of this.variants(d, dict)) {
       try {
         this.readXrefStream(d, dict, v.data);
@@ -1010,7 +1029,10 @@ export class Reader {
         if (entries.has(num)) continue;
         if (type === 0) entries.set(num, { type: 0 });
         else if (type === 1) entries.set(num, { type: 1, offset: second, gen: third });
-        else if (type === 2) entries.set(num, { type: 2, stream: second, index: third });
+        else if (type === 2) {
+          entries.set(num, { type: 2, stream: second, index: third });
+          if (second === num) this.objectStreamSelf = true;
+        } else this.xrefEntryType = true;
       }
     }
     const section: Section = { kind: 'stream', offset: d.offset, entries, trailer: dict };
@@ -1029,6 +1051,11 @@ export class Reader {
       if (h && this.sectionAt.has(h.start)) return this.sectionAt.get(h.start);
     }
     return undefined;
+  }
+
+  /** The offset the last `startxref` gives: where the chain of cross-reference sections starts. */
+  chainStart(): number | undefined {
+    return this.startxrefs.at(-1);
   }
 
   /** Follows the last `startxref` and every /Prev, and settles the trailer and the entries in force. */
@@ -1244,16 +1271,17 @@ export class Reader {
       yield;
       this.work.object();
       const [num, off] = pairs[i];
+      if (num === d.num) this.objectStreamSelf = true;
       const offset = first + off;
       if (offset >= data.length) throw damaged('an object stream has a wrong offset', d.offset);
       let value: PdfValue;
       let odd: boolean;
       let alternateValue: PdfValue | undefined;
-      let irregularRefs = false;
+      let irregular = false;
       try {
         const r = lexer.valueAt(offset, { lengths: this.lengthsOf });
         ({ value, alternate: alternateValue } = r);
-        irregularRefs = r.irregularRefs === true;
+        irregular = r.irregular === true;
         // pdf.js reads a member only within its slot (up to the next member's offset): a member that runs past
         // it, or holds a nested stream, is one pdf.js gives up on.
         const slotEnd = i + 1 < pairs.length ? first + pairs[i + 1][1] : data.length;
@@ -1270,7 +1298,7 @@ export class Reader {
       // A member read from the second reading of the stream is a further reading of the member at the same
       // index in the first: it adds only what it has beyond that one.
       const earlier = alternate ? this.firstReading.get(`${d.num} ${d.offset} ${i}`) : undefined;
-      const member: Definition = { num, gen: 0, value, offset: d.offset, order: d.order + (i + 1) / (pairs.length + 2), hidden: d.hidden || alternate, container: d, index: i, ...(odd ? { undecodable: true } : {}), ...(earlier ? { alternateOf: earlier } : {}), ...(irregularRefs ? { irregularRefs: true } : {}) };
+      const member: Definition = { num, gen: 0, value, offset: d.offset, order: d.order + (i + 1) / (pairs.length + 2), hidden: d.hidden || alternate, container: d, index: i, ...(odd ? { undecodable: true } : {}), ...(earlier ? { alternateOf: earlier } : {}), ...(irregular ? { irregular: true } : {}) };
       this.addDefinition(member);
       if (!alternate) this.firstReading.set(`${d.num} ${d.offset} ${i}`, member);
       if (alternateValue !== undefined) this.addDefinition({ ...member, value: alternateValue, hidden: true, undecodable: false, alternateOf: member, syntax: true });
