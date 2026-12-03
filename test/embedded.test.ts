@@ -760,6 +760,13 @@ describe('readings other readers make: the encryption dictionary', () => {
     expect(r.files.complete).toBe(false);
   });
 
+  it('a key /Length that is not the one of its version (pdf.js refuses the file)', async () => {
+    const t = encrypted();
+    expect(t).toContain('/V 5 /R 6 /Length 256');
+    const r = await report(latin1(t.replace('/V 5 /R 6 /Length 256', '/V 5 /R 6 /Length 255')));
+    expect(r.files.complete).toBe(false);
+  });
+
   it('/StmF that is not a name', async () => {
     const t = encrypted();
     expect(t).toContain('/StmF /StdCF');
