@@ -247,6 +247,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   // trailer in the file counts, those of older revisions too.
   if (reader.trailerSize) incomplete('size');
   if (reader.objectStreamSelf) incomplete('object-stream');
+  // An offset of the chain that points near its section, not at it: pypdf and others look elsewhere.
+  if (reader.chainOffsets) incomplete('xref-offset');
   const xrefDicts = new Set<PdfDict>();
   for (const t of reader.trailerDicts()) {
     if (!t.stream) continue;
@@ -322,7 +324,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
             const keyFound = follow(list.value[i], list.holder);
             const bytes = keyBytes(keyFound);
             const spec = follow(list.value[i + 1], list.holder).value;
-            if (bytes === null || !(spec instanceof PdfDict)) {
+            // A key given by reference: pypdf takes the reference for a value and pairs the items otherwise.
+            if (bytes === null || !(spec instanceof PdfDict) || !(list.value[i] instanceof PdfString)) {
               incomplete('tree-entry');
               continue;
             }

@@ -199,6 +199,8 @@ export class Reader {
    * stream (/Size, /Prev, /XRefStm, /W, /Index, /N, /First) is not a whole number written in digits directly.
    */
   trailerSize = false;
+  /** Whether startxref, a /Prev or an /XRefStm gives an offset that is not exactly that of its section. */
+  chainOffsets = false;
   /** Whether an object stream holds an object of its own number, or an entry gives an object as held by itself. */
   objectStreamSelf = false;
   objectStreams = false;
@@ -1117,9 +1119,12 @@ export class Reader {
       }
       visited.add(s);
       chain.push(s);
+      // The offset must be that of the section itself, at the start of a line: `xref`, or the header of the stream.
+      if (this.sectionAt.get(at) !== s || (at > 0 && this.bytes[at - 1] !== 0x0a && this.bytes[at - 1] !== 0x0d)) this.chainOffsets = true;
       if (s.kind === 'table') {
         const x = this.resolve(s.trailer?.get('XRefStm'));
         const hybrid = typeof x === 'number' ? this.findSection(x) : undefined;
+        if (hybrid && (this.sectionAt.get(x as number) !== hybrid || (this.bytes[(x as number) - 1] !== 0x0a && this.bytes[(x as number) - 1] !== 0x0d))) this.chainOffsets = true;
         if (hybrid && hybrid.kind === 'stream' && !visited.has(hybrid)) {
           s.hybrid = hybrid;
           visited.add(hybrid);
