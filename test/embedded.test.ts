@@ -1712,7 +1712,15 @@ describe('one form: names, gaps, object streams, the ending and /Size', () => {
   });
 });
 
-describe('every trailer names the catalog', () => {
+describe('the newest trailer names the catalog', () => {
+  it('an older trailer without /Root, as in the main trailer of a linearized file: complete', async () => {
+    const page = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>';
+    const base = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const older = latin1(base.replace('/Root 1 0 R', ' '.repeat(11)));
+    const r = await report(appendUpdate(older, { objects: [{ num: 3, body: page }] }));
+    expect(r.files.complete).toBe(true);
+  });
+
   it('an update whose trailer has no /Root (qpdf reads /Root from the newest trailer only)', async () => {
     const page = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>';
     const t = Buffer.from(appendUpdate(invoiceDoc(FACTUR), { objects: [{ num: 3, body: page }] })).toString('latin1');

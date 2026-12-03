@@ -199,6 +199,8 @@ export class Reader {
    * stream (/Size, /Prev, /XRefStm, /W, /Index, /N, /First) is not a whole number written in digits directly.
    */
   trailerSize = false;
+  /** The trailer of the section the chain starts from (for a cross-reference stream, its dictionary). */
+  newestTrailer: PdfDict | undefined;
   /** Whether startxref, a /Prev or an /XRefStm gives an offset that is not exactly that of its section. */
   chainOffsets = false;
   /**
@@ -1154,6 +1156,7 @@ export class Reader {
       }
     }
     this.chainLength = chain.length;
+    this.newestTrailer = chain[0]?.trailer;
 
     // The trailer: newest first, each key from the newest section that has it. Without a chain, every
     // trailer in the file, the last one first.

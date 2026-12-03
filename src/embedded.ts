@@ -228,9 +228,11 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   const rootNum = reader.trailer.Root instanceof PdfRef ? reader.trailer.Root.num : undefined;
   for (const t of reader.trailerDicts()) {
     const roots = t.all('Root');
-    // Every trailer names the catalog itself: qpdf reads /Root from the newest trailer only, others merge them.
-    if (roots.length !== 1 || roots.some((r) => !(r instanceof PdfRef) || r.num !== rootNum)) incomplete('trailer-roots');
+    if (roots.length > 1 || roots.some((r) => !(r instanceof PdfRef) || r.num !== rootNum)) incomplete('trailer-roots');
   }
+  // The newest trailer names the catalog itself: qpdf reads /Root from it only, other readers from any trailer.
+  // (Older trailers may leave it out, as the main trailer of a linearized file does.)
+  if (reader.newestTrailer?.all('Root').length !== 1) incomplete('trailer-roots');
   const catalogHolder = root.holder;
   // A catalog whose /Pages is not a page tree node: pdf.js and qpdf refuse the file.
   const pages = follow(once(catalog, 'Pages'), catalogHolder).value;
