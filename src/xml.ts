@@ -69,7 +69,7 @@ function referenced(ref: string): string | null {
 function* contentOk(text: string, from: number, to: number, attribute: boolean, due: () => boolean): Generator<void, boolean, void> {
   let brackets = 0;
   for (let k = from; k < to; k += 1) {
-    if (due()) yield;
+    if ((k & 63) === 0 && due()) yield;
     const c = text.charCodeAt(k);
     if (c === 0x5d) {
       brackets += 1;
@@ -177,7 +177,7 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
       if (open.length === 0) {
         // Outside the root element only whitespace may stand.
         for (let k = i; k < end; k += 1) {
-          if (due()) yield;
+          if ((k & 63) === 0 && due()) yield;
           if (!isSpace(text.charCodeAt(k))) return notWellFormed();
         }
       } else {
