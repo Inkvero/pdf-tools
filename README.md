@@ -32,8 +32,7 @@ for later versions.
 npm install @inkvero/pdf-tools
 ```
 
-Node 22 or later. ES modules only. The one runtime dependency is [pdf-lib](https://github.com/Hopding/pdf-lib)
-1.17.1 (MIT), whose parser reads the values in the file (see [How a file is read](#how-a-file-is-read)).
+Node 22 or later. ES modules only. No runtime dependencies.
 
 ## What you get
 
@@ -113,7 +112,14 @@ Where a reference leads nowhere:
   action position (`/S`, `/A`, `/AA` and its entries, `/OpenAction`, `/Next`, `/JS`, the `/Subtype` of an annotation,
   `/EF`, a file specification's `/F` and `/FS`, `/XFA`, the `/JavaScript` and `/EmbeddedFiles` name trees and their
   nodes, `/AcroForm`, `/RichMediaContent`, `/3DA`, and the structural values of a stream) it counts as `unresolved`;
-- to an object that exists but cannot be parsed (for example in a cut-off file): anywhere, it counts as `unresolved`.
+- an object that pdf.js gives up on (cut off by the end of the file, a stray `)`, a stream without `endstream`...)
+  counts as `unresolved` whether or not anything refers to it: a more tolerant reader may read it, and reach it
+  through its own rebuilt table. What could be read of it is inspected too. The one exception is an object header
+  followed by nothing at all, which holds nothing to read;
+- in a trailer, a `/Root`, `/Encrypt`, `/Prev` or `/XRefStm` that leads nowhere, loops, or leads to an object that
+  cannot be read counts as `unresolved` (a missing `/Info` does not: it holds only metadata text). A `/Root` that
+  names an object that cannot be read is never replaced by another catalog; without a usable catalog the file is
+  `DAMAGED`.
 
 What counts as found:
 
@@ -125,6 +131,8 @@ What counts as found:
   readers read them (`+4 0 obj`, `4.0 0 obj`, `00004 0 obj`, `4 -0 obj`, comments and any whitespace between the
   tokens), and one that is not a valid object number makes the file `DAMAGED`. Numbers written `--1` or `1e5`
   are not read as numbers (pdf.js and qpdf do not agree on them), so a value holding one is not parsed;
+- **every reading**: where pdf.js and qpdf read the syntax of an object differently in a way that changes what a
+  dictionary holds (a key that is not a name, a key without a value, a vertical tab), both readings are inspected;
 - **every candidate**: where readers can disagree about which definition an object number means (by cross-reference
   offset, by the number in an object header, by position in an object stream, by file order, by revision), all
   candidates are considered, and a kind counts if any of them makes it active. A member of an object stream whose
@@ -197,7 +205,7 @@ Every failure is a `PdfToolsError` with a `code` and bounded `details` (numbers 
 | `ENCRYPTED`, `WRONG_PASSWORD`, `UNSUPPORTED_SECURITY` | see above |
 | `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED` | a limit, the time limit or the abort signal |
 | `INVALID_ARGUMENT` | the input is not a `Uint8Array`, or an option is wrong (`details.path` names it) |
-| `INTERNAL` | a defect in this library or in pdf-lib: please report it |
+| `INTERNAL` | a defect in this library: please report it |
 
 The library **fails closed** where something could hide, and reads damaged files where nothing can. Nothing
 reachable is skipped silently:
@@ -228,13 +236,14 @@ sequence of objects find, which is every object a reader could reach.
 
 ## How a file is read
 
-The values in the file (numbers, strings, names, arrays, dictionaries and the extent of each stream) are parsed by
-pdf-lib's object parser. Around it, this library adds what an inspection of untrusted files needs: the byte limit
-before parsing, limits on values, nesting and objects, capped decompression, time checkpoints and abort, a parser
-that keeps no global state between files, and its own reading of the file structure, which collects object
-definitions from the sequence of objects, from every cross-reference offset, from every object header anywhere in the
-file and from every object stream. [SECURITY.md](SECURITY.md) describes the threat model and what the tests compare
-against other readers (qpdf, Poppler and pdf.js).
+Everything is this library's own code: the parser for values (numbers, strings, names, arrays, dictionaries, the
+extent of each stream), which reads odd syntax the way pdf.js reads it and, where pdf.js and qpdf differ in a way
+that changes what a dictionary holds, both ways ([docs/syntax.md](docs/syntax.md) lists every case); the reading of
+the file structure, which collects object definitions from the sequence of objects, from every cross-reference
+offset, from every object header anywhere in the file and from every object stream; decompression and decryption;
+and the detection. Everything runs under the limits, with time checkpoints and abort, and keeps no state between
+files. [SECURITY.md](SECURITY.md) describes the threat model and what the tests compare against other readers (qpdf,
+Poppler and pdf.js).
 
 ## Contributing and security
 
