@@ -113,6 +113,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   if (unresolved !== 0) incomplete('unresolved');
   // A file that had to be repaired is read from what a rebuilding reader finds, which another reader may not.
   if (reader.repaired) incomplete('repaired');
+  // An object whose header and entry give different generations is missing for qpdf and pdf.js.
+  if (reader.entryGenerationsDiffer()) incomplete('entry-generation');
   let nodes = 0;
   const tick = (): boolean => {
     nodes += 1;
@@ -296,7 +298,13 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     while (stack.length > 0) {
       if (tick()) yield;
       const v = stack.pop()!;
-      if (Array.isArray(v)) {
+      if (v instanceof PdfRef) {
+        // A reference whose generation is not its object's is null for readers that compare them.
+        if (inForce) {
+          const target = reader.inForce(v.num);
+          if (target && target.gen !== v.gen) incomplete('reference-generation');
+        }
+      } else if (Array.isArray(v)) {
         for (const x of v) if (x !== null && typeof x === 'object') stack.push(x);
       } else if (v instanceof PdfDict) {
         if (v.has('EF')) {
