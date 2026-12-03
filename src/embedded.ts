@@ -174,10 +174,9 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       num(v) &&
       num(r) &&
       num(get('P')) &&
-      ['Length', 'EncryptMetadata'].every((k) => {
-        const x = get(k);
-        return x === undefined || (k === 'Length' ? num(x) : typeof x === 'boolean');
-      }) &&
+      [get('EncryptMetadata')].every((x) => x === undefined || typeof x === 'boolean') &&
+      // The key length in bits: 256 for version 5, else a multiple of 8 from 40 to 128 (pdf.js refuses others).
+      [get('Length')].every((x) => x === undefined || (num(x) && (v === 5 ? x === 256 : x >= 40 && x <= 128 && x % 8 === 0))) &&
       (r >= 5
         ? str(get('O'), 48) && str(get('U'), 48) && str(get('OE'), 32) && str(get('UE'), 32) && (r === 5 || str(get('Perms'), 16))
         : str(get('O'), 32) && str(get('U'), 32));
