@@ -742,6 +742,32 @@ describe('readings other readers make: name-tree keys', () => {
   });
 });
 
+describe('readings other readers make: the encryption dictionary', () => {
+  const encrypted = (): string => Buffer.from(invoiceDoc(FACTUR, { encrypt: { user: '', owner: 'o' } })).toString('latin1');
+
+  it('as written by the standard: complete', async () => {
+    const r = await report(latin1(encrypted()));
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('a /U string of another length than the revision gives it (pdf.js and qpdf refuse the file)', async () => {
+    const t = encrypted();
+    const u = /\/U <([0-9a-f]+)>/.exec(t)!;
+    expect(u[1]).toHaveLength(96);
+    // Two bytes longer, and two spaces fewer in the same dictionary, so that no offset moves.
+    const r = await report(latin1(t.replace(` ${u[0]} /OE`, `${u[0].slice(0, -1)}00>/OE`)));
+    expect(r.inspection.encrypted).not.toBeNull();
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('/StmF that is not a name', async () => {
+    const t = encrypted();
+    expect(t).toContain('/StmF /StdCF');
+    const r = await report(latin1(t.replace('/StmF /StdCF', '/StmF (StdCF)')));
+    expect(r.files.complete).toBe(false);
+  });
+});
+
 describe('readings other readers make: crypt filters', () => {
   const enc = (extra?: string) => ({ user: '', owner: 'o', ...(extra ? { extra } : {}) });
   const one = (more: Partial<Attachment>, extra?: string): Uint8Array =>
