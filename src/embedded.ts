@@ -528,7 +528,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     if (!primary[0].container && !plainHeader(reader.bytes, primary[0].offset, num, primary[0].gen)) incomplete('header');
     // Syntax pdf.js and qpdf read differently, even where both readings hold the same entries: qpdf may still
     // insert keys of its own or refuse the object.
-    if (defs.some((x) => x.syntax)) incomplete('syntax');
+    if (defs.some((x) => x.syntax) || primary[0].irregularRefs) incomplete('syntax');
     // The object stream that holds it: its data said to be in another file is not read by pdf.js.
     const container = primary[0].container?.value;
     if (container instanceof PdfDict && (EXTERNAL_DATA.some((k) => container.has(k)) || !lengthFits(container))) incomplete('object-stream');

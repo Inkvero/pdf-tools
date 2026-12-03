@@ -39,6 +39,8 @@ export interface Definition {
   alternateOf?: Definition;
   /** A further reading made because pdf.js and qpdf read the object's syntax differently (not another length). */
   syntax?: boolean;
+  /** A reference in it written in a way qpdf does not read as one. */
+  irregularRefs?: boolean;
 }
 
 /** A cross-reference entry; for an object in use, `odd` when its fields are not written in 10 and 5 digits. */
@@ -179,7 +181,7 @@ export class Reader {
   private addParsed(parsed: ParsedObject, offset: number, hidden: boolean, keyed = true): void {
     this.objOfDefinitions.add(parsed.objAt);
     if (this.readingObjs.has(parsed.objAt)) this.readKeys.add(`${parsed.objAt}:${parsed.num}:${parsed.gen}`);
-    const d: Definition = { num: parsed.num, gen: parsed.gen, value: parsed.value, offset, order: offset, hidden };
+    const d: Definition = { num: parsed.num, gen: parsed.gen, value: parsed.value, offset, order: offset, hidden, ...(parsed.irregularRefs ? { irregularRefs: true } : {}) };
     if (parsed.odd) {
       // pdf.js would give up on this object; what could be read is kept, and the object counts as unresolved.
       d.undecodable = true;
@@ -1245,9 +1247,11 @@ export class Reader {
       let value: PdfValue;
       let odd: boolean;
       let alternateValue: PdfValue | undefined;
+      let irregularRefs = false;
       try {
         const r = lexer.valueAt(offset, { lengths: this.lengthsOf });
         ({ value, alternate: alternateValue } = r);
+        irregularRefs = r.irregularRefs === true;
         // pdf.js reads a member only within its slot (up to the next member's offset): a member that runs past
         // it, or holds a nested stream, is one pdf.js gives up on.
         const slotEnd = i + 1 < pairs.length ? first + pairs[i + 1][1] : data.length;
@@ -1264,7 +1268,7 @@ export class Reader {
       // A member read from the second reading of the stream is a further reading of the member at the same
       // index in the first: it adds only what it has beyond that one.
       const earlier = alternate ? this.firstReading.get(`${d.num} ${d.offset} ${i}`) : undefined;
-      const member: Definition = { num, gen: 0, value, offset: d.offset, order: d.order + (i + 1) / (pairs.length + 2), hidden: d.hidden || alternate, container: d, index: i, ...(odd ? { undecodable: true } : {}), ...(earlier ? { alternateOf: earlier } : {}) };
+      const member: Definition = { num, gen: 0, value, offset: d.offset, order: d.order + (i + 1) / (pairs.length + 2), hidden: d.hidden || alternate, container: d, index: i, ...(odd ? { undecodable: true } : {}), ...(earlier ? { alternateOf: earlier } : {}), ...(irregularRefs ? { irregularRefs: true } : {}) };
       this.addDefinition(member);
       if (!alternate) this.firstReading.set(`${d.num} ${d.offset} ${i}`, member);
       if (alternateValue !== undefined) this.addDefinition({ ...member, value: alternateValue, hidden: true, undecodable: false, alternateOf: member, syntax: true });

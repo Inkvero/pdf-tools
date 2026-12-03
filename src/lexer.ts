@@ -143,6 +143,12 @@ function hexIrregular(raw: Uint8Array): boolean {
   return false;
 }
 
+/** Whether `b` from `start` to `end` is digits only. */
+function digitsOnly(b: Uint8Array, start: number, end: number): boolean {
+  for (let i = start; i < end; i += 1) if (!isDigit(b[i])) return false;
+  return end > start;
+}
+
 /** The bytes of a hex string, decoded as pdf.js decodes them: other characters ignored, an odd digit padded. */
 function decodeHex(raw: Uint8Array): Uint8Array {
   const out: number[] = [];
@@ -226,6 +232,8 @@ export interface ValueReading {
   lengthCandidates: number;
   /** How many values it parsed. */
   values: number;
+  /** A reference written in a way qpdf does not read as one (R glued to the generation, a real number). */
+  irregularRefs?: boolean;
 }
 
 /** One indirect object read at an offset. */
@@ -247,6 +255,8 @@ export interface ParsedObject {
   values: number;
   /** Where the header's `obj` keyword is. */
   objAt: number;
+  /** A reference written in a way qpdf does not read as one. */
+  irregularRefs?: boolean;
 }
 
 // Tokens.
@@ -288,6 +298,7 @@ export class Lexer {
   /** How streams are read in this reading (see ReadOptions). */
   private options: ReadOptions = {};
   private nestedStream = false;
+  private irregularRefs = false;
   private indirectLength = false;
   private lengthCandidates = 0;
   /** Where the last token used ends. */
@@ -546,6 +557,10 @@ export class Lexer {
       case NUM:
         if (Number.isInteger(t.v) && this.buf1.k === NUM && Number.isInteger(this.buf1.v) && isCmd(this.buf2, 'R')) {
           const gen = this.buf1.v;
+          // Digits only, and space between the three tokens: what qpdf reads as a reference.
+          if (!digitsOnly(this.bytes, t.start, t.end) || !digitsOnly(this.bytes, this.buf1.start, this.buf1.end) || this.buf1.start === t.end || this.buf2.start === this.buf1.end) {
+            this.irregularRefs = true;
+          }
           this.shift();
           this.shift();
           if (t.v < 0 || gen < 0 || !Number.isSafeInteger(t.v) || !Number.isSafeInteger(gen)) {
@@ -730,6 +745,7 @@ export class Lexer {
     this.odd = false;
     this.ambiguous = false;
     this.nestedStream = false;
+    this.irregularRefs = false;
     this.indirectLength = false;
     this.lengthCandidates = 0;
     this.qpdf = qpdf;
@@ -748,6 +764,7 @@ export class Lexer {
         indirectLength: this.indirectLength,
         lengthCandidates: this.lengthCandidates,
         values: this.objectValues,
+        ...(this.irregularRefs ? { irregularRefs: true } : {}),
       };
     } finally {
       this.qpdf = false;
@@ -814,6 +831,7 @@ export class Lexer {
       values: r.values,
       objAt,
       ...(r.alternate !== undefined ? { alternate: r.alternate } : {}),
+      ...(r.irregularRefs ? { irregularRefs: true } : {}),
     };
   }
 }
