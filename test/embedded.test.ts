@@ -1092,3 +1092,17 @@ describe('readings other readers make: decode parameters', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('readings that differ by the end of line before endstream', () => {
+  it('unfiltered data that ends in CR LF, with a /Length by reference: complete', async () => {
+    const content = `${INVOICE_XML.trimEnd()}\r\n`;
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', content, plain: true, lengthRef: 41 }], xmp: invoiceXmp() }));
+    expect(r.files.files[0].size).toBe(Buffer.byteLength(content));
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('compressed data with a /Length by reference: complete', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', lengthRef: 41 }], xmp: invoiceXmp() }));
+    expect(r.files.complete).toBe(true);
+  });
+});
