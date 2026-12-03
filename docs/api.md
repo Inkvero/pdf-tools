@@ -3,8 +3,8 @@
 ```ts
 import { open, inspect, defaultLimits, PdfToolsError } from '@inkvero/pdf-tools';
 import type {
-  PdfDoc, Inspection, Metadata, EInvoiceClaim, EmbeddedFiles, EmbeddedFile, OpenOptions, Limits, ActiveKind,
-  ActiveCounts, PageSize, InfoField, PdfToolsErrorCode, PdfToolsErrorDetails,
+  PdfDoc, Inspection, Metadata, EInvoiceClaim, EmbeddedFiles, EmbeddedFile, XmlCheck, OpenOptions, Limits,
+  ActiveKind, ActiveCounts, PageSize, InfoField, PdfToolsErrorCode, PdfToolsErrorDetails,
 } from '@inkvero/pdf-tools';
 ```
 
@@ -91,15 +91,20 @@ The properties of an invoice extension schema in the XMP packet. Declared, not v
 | `version` | `string \| null`: `Version` |
 | `conformanceLevel` | `string \| null`: `ConformanceLevel`, the profile, for example `'EN 16931'`, `'BASIC'` or `'XRECHNUNG'` |
 
-Any prefix bound to one of the namespaces counts, with the properties written as elements or as attributes. The
-namespace is compared without regard to case (early Factur-X samples spell it in lower case). Values are trimmed;
-entities in them are not decoded. Comments are skipped. Order-X (`urn:factur-x:pdfa:CrossIndustryDocument:1p0#`)
+The properties are read as an RDF reading gives them to the document: those of an `rdf:Description` directly under
+`rdf:RDF` (the rdf namespace recognised by its URI, under any prefix) that is about the document (`rdf:about`
+absent or empty, no `rdf:ID` or `rdf:nodeID`), written as its attributes or as its child elements with a plain text
+value (no child elements or comments, no attribute but `xml:lang`). Prefixes are resolved in scope: a binding on the
+element or one of its ancestors. A property nested in the value of another property, one about another resource,
+and a typed node are not the document's. The namespaces are compared exactly (a namespace in another case is
+another namespace). Values are the text as an XML parser reports it: the five predefined entities and character
+references decoded, white space kept (not trimmed). Order-X (`urn:factur-x:pdfa:CrossIndustryDocument:1p0#`)
 declares an order, not an invoice, and is not read.
 
 `eInvoice` is `null` when the packet declares no invoice, and also when it does not say one thing for sure:
-properties in more than one of the namespaces, one property given twice with different values, an invoice
-namespace bound as the default namespace, a prefix bound both to an invoice namespace and to another one, a value
-that holds markup, or a packet with a CDATA section, a DOCTYPE or a tag that does not end.
+properties in more than one of the namespaces, one property given twice with different values, a packet that is not
+well-formed XML (the check of embedded XML files, which reads no DTD) or that holds a CDATA section, an unbound
+prefix or more than one `rdf:RDF`, or a property element that is not a plain text value.
 
 ## `EmbeddedFiles`
 
@@ -120,15 +125,15 @@ Text from the file; treat it as untrusted input.
 | `size` | `number \| null`: bytes after decoding; `null` when the data cannot be decoded within `maxStreamBytes` and `maxInflateBytes`, is damaged or uses a filter this library does not decode |
 | `inNameTree` | `boolean`: the `/EmbeddedFiles` name tree (the document's list of attachments) lists the file specification |
 | `inAssociatedFiles` | `boolean`: the catalog's `/AF` array lists the file specification (a file associated with the whole document) |
-| `xml` | `null \| { wellFormed, doctype, root }`: for a file whose declared media type is XML (`text/xml`, `application/xml` or one ending in `+xml`, in any case) and whose data was decoded, the result of a strict check (see below); `null` otherwise |
+| `xml` | `XmlCheck \| null`: for a file whose declared media type is XML (`text/xml`, `application/xml` or one ending in `+xml`, in any case) and whose data was decoded, the result of a strict check (see below); `null` otherwise |
 
-`xml`:
+`XmlCheck`:
 
 | Field | |
 | --- | --- |
 | `wellFormed` | `boolean`: the data is a well-formed XML 1.0 document with no DOCTYPE |
 | `doctype` | `boolean`: the data has a DOCTYPE declaration; a document with one is never reported as well-formed (its internal subset is not read: no entity is expanded, no external subset fetched) |
-| `root` | `null \| { name, namespace }`: when the document is well-formed, the root element's local name and namespace URI (`null` for none). Text from the file |
+| `root` | `null \| { name, namespace }`: when the document is well-formed, the root element's local name and namespace URI (`null` for none), the namespace as a conforming parser reports it: references decoded, white space normalised (XML 1.0, 3.3.3). Text from the file |
 
 The check reads the bytes as UTF-8 (with or without a byte order mark) or as UTF-16 with a byte order mark; bytes
 that are not valid in that encoding, or an XML declaration that names another encoding, are not well-formed. It
@@ -139,7 +144,8 @@ end tags; attributes quoted, unique in their element, without `<`; only the five
 references to legal characters; no `]]>` in character data; comments without `--` inside; no processing instruction
 named `xml` in any case; CDATA sections only inside the root element. Of namespaces, only the root's prefix is
 resolved, through the `xmlns` and `xmlns:prefix` attributes of the root itself (`xml` is predefined); an unbound
-prefix there, or a root name that is not a qualified name, is not well-formed. The rest of the document is not
+prefix there, a root name that is not a qualified name, or a root namespace with white space around it (readers
+report it differently: saxes trims it, libxml2 keeps it) is not well-formed. The rest of the document is not
 checked against namespaces, and no schema is applied. The work is linear in the size of the data (no recursion:
 100 000 levels of nesting are read like any other document) and checks the time limit as it goes; a malformed
 document is `wellFormed: false`, never an error. `complete` does not depend on `xml`.
@@ -148,27 +154,70 @@ Each file is decoded only to measure it (and to check it, for XML), and its data
 `maxInflateBytes`; a file over them, or damaged, has `size: null` and never makes `open` fail. After one file that
 cannot be decoded, no further file is decoded (their sizes are `null` too), so that many of them cannot add up.
 
-`complete` is `true` only when all of these hold:
+`complete` is `true` only when all of these hold. Each is a way in which readers were seen, or can be expected, to
+read the same file differently; the description is conservative, and a file it cannot vouch for is not complete.
+
+The file as a whole:
 
 - the files described are exactly the embedded files `inspect().active.embeddedFile` counts, and `active.unresolved`
   is 0;
 - the file did not need repair (`structure.repaired` is `false`);
-- every object read on the way (the catalog, the name tree, the `/AF` array, each file specification and the object
-  that holds it, each `/EF` dictionary and stream, and every object a value used is referred through) has one
-  definition only, found through the cross-reference chain, and no second reading of its syntax that differs; and
-  every trailer names the same catalog;
-- no key read is repeated in its dictionary (`/EF`, `/F`, `/UF`, `/AFRelationship`, `/Type`, `/Subtype`,
-  `/Length`, `/Filter`, `/DecodeParms`, `/Names`, `/Kids`, `/EmbeddedFiles`, `/AF`);
-- each file specification has a name, and `/F` and `/UF` give the same one; it has no `/DOS`, `/Mac`, `/Unix`,
-  `/RF` or `/FS`; its `/EF` holds only `/F` and `/UF`, both references, leading to one stream; its `/Type`, if any,
-  is `/Filespec`;
-- the name tree is made of dictionaries without loops, no deeper than `maxDepth`, each node with `/Kids` or
-  `/Names` but not both; it lists each file specification once, under the file's name; it and `/AF` list only file
-  specifications described here, `/AF` each once;
-- each stream is given by one file specification only, has no `/F`, `/FFilter` or `/FDecodeParms` (data in another
-  file), its `/Type`, if any, is `/EmbeddedFile`, its `/Length` matches its data (up to an end of line before
-  `endstream`), and it was decoded (`size` is not `null`);
-- no dictionary with `/EF` is found in a definition that is not in force.
+- every trailer names the same catalog (`/Root`, once each), and either none has `/Encrypt` or all name the same
+  encryption dictionary; in an encrypted file, all give the same first `/ID`;
+- in an encrypted file, the encryption dictionary has one reading, `/Filter /Standard`, whole numbers `/V`, `/R` and
+  `/P`, a boolean `/EncryptMetadata` if any, a key `/Length` (if any) of 256 for version 5 and a multiple of 8 from 40
+  to 128 otherwise, `/O` and `/U` of 32 bytes (revisions 2 to 4) or 48 bytes with `/OE` and `/UE` of 32 bytes and,
+  for revision 6, `/Perms` of 16 bytes; every crypt filter it names (`/StmF`, `/StrF`, `/EFF`) is `/Identity` or one
+  that `/CF` defines with `/CFM` `/None`, `/V2`, `/AESV2` or `/AESV3`; and an `/EFF`, if any, is the same as
+  `/StmF` (readers that ignore `/EFF` decrypt embedded files with `/StmF`);
+- when a file is counted: no object in force has a header that gives another generation than its cross-reference
+  entry, no reference in a definition in force has another generation than its object, and no dictionary with
+  `/EF` is found in a definition that is not in force (another revision, a hidden or a free object).
+
+Every object read on the way (the catalog, the `/Names` dictionary, every name-tree node, the `/AF` array, each file
+specification and the object that holds it, each `/EF` dictionary and stream, the encryption dictionary, and every
+object a value used is referred through):
+
+- has one definition only, not one pdf.js gives up on, and no second reading of its syntax that differs;
+- is the one an in-use cross-reference entry leads to, and the references to it, its header and its entry (written
+  with a 10-digit offset and a 5-digit generation) give one generation (0 for a member of an object stream).
+
+In every dictionary read, no key read is repeated (`/EF`, `/F`, `/UF`, `/AFRelationship`, `/Type`, `/Subtype`,
+`/Length`, `/Filter`, `/DecodeParms`, `/DP`, `/Names`, `/Kids`, `/Limits`, `/EmbeddedFiles`, `/AF`, `/Root`,
+`/Encrypt`, `/ID` and the entries of the encryption dictionary). The catalog's `/Names` is a dictionary and its
+`/AF` an array of dictionaries, if present.
+
+The name tree:
+
+- is made of dictionaries, without loops or shared nodes, no deeper than `maxDepth`; no node has both `/Kids` and
+  `/Names`; `/Kids` is an array and `/Names` an array of pairs of a string and a dictionary;
+- every node below the root has `/Limits`, and every `/Limits` is two strings in order, with every key below the
+  node within them;
+- its keys are in strictly increasing byte order across the tree (so each is there once), and no two decode to the
+  same text (pdf.js keeps one attachment per key);
+- it lists each file specification once, under the file's name; it and `/AF` list only file specifications
+  described here, and `/AF` lists each once.
+
+Each file specification:
+
+- has a name: `/UF` or `/F`, a string, and when both are present the same text; its `/AFRelationship`, if any, is a
+  name; it has no `/DOS`, `/Mac`, `/Unix`, `/RF` or `/FS`; its `/Type`, if any, is `/Filespec`;
+- its names, and the name-tree key it is listed under, are strings every reader decodes to the same text: not with a
+  UTF-16LE byte order mark (`FF FE`), not UTF-16BE of an odd length or with an unpaired surrogate, not a UTF-8 byte
+  order mark before bytes that are not UTF-8, without the undefined PDFDocEncoding codes 0x7F, 0x9F and 0xAD, and
+  holding no control character (C0, DEL, C1: some readers drop a NUL or a language escape and what follows) and no
+  backslash (some readers show it as a path separator);
+- its `/EF` is a dictionary that holds only `/F` and `/UF`, both references, leading to one stream (if they lead to
+  two, both are listed, and the report is not complete).
+
+Each stream:
+
+- is given by one file specification only, through a reference to the stream itself (not through a chain);
+- has no `/F`, `/FFilter` or `/FDecodeParms` (data in another file), not both `/DecodeParms` and `/DP`, and no
+  `/Crypt` filter in any form; its `/Type`, if any, is `/EmbeddedFile`, and its `/Subtype`, if any, a name;
+- has a `/Length` that matches its data (up to an end of line before `endstream`);
+- was decoded (`size` is not `null`), and ASCIIHex data in it has an even number of digits (pdf.js drops an odd
+  last digit, the standard reads it as followed by 0).
 
 When `complete` is `false`, another reader may see other files or other values: do not rely on `files`.
 

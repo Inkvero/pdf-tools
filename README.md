@@ -62,8 +62,8 @@ any other text from the file, and neither do error messages. The text of the met
 only on request, from `open(...)` then `doc.readMetadata()`.
 
 `open(bytes, options?)` resolves to a `PdfDoc` with `pageCount`, `inspect()`, `readMetadata()` and
-`readEmbeddedFiles()`. All the reading happens in `open`, under the limits; the methods only return copies of what
-was read.
+`readEmbeddedFiles()` (see [Embedded files](#embedded-files)). All the reading happens in `open`, under the limits;
+the methods only return copies of what was read.
 
 The full API is in [docs/api.md](docs/api.md).
 
@@ -157,16 +157,63 @@ active content.
 A count says that something is there, not that it is harmful: `uri` counts ordinary links too. A strict upload
 check refuses a file when any count is above zero; a looser one can allow `uri`.
 
-## Embedded files and e-invoices
+## Embedded files
 
-`inspect()` counts embedded files. To decide about them one by one, `readEmbeddedFiles()` describes each embedded
-file of the document: its name, the media type and relationship the file declares, its size after decoding, and
-whether the document's attachment list (the `/EmbeddedFiles` name tree) and its associated files (the catalog's
-`/AF`) list it. An embedded XML file (declared `text/xml`, `application/xml` or `+xml`) is also checked for
-well-formedness: `xml` says whether it is a well-formed XML 1.0 document without a DOCTYPE, and names its root
-element. `readMetadata().eInvoice` is what the XMP metadata declares about an embedded e-invoice in the
-Factur-X or ZUGFeRD extension schema (XRechnung included, in the Factur-X schema); like `pdfa`, it is declared, not
-validated.
+`inspect()` counts embedded files. To decide about them one by one, `open(...)` then `doc.readEmbeddedFiles()`
+describes each embedded file of the document:
+
+- `name`: the file name its file specification gives;
+- `mediaType` and `relationship`: what the file declares (`/Subtype`, `/AFRelationship`);
+- `size`: its size after decoding (it is decoded to be measured, never kept);
+- `inNameTree` and `inAssociatedFiles`: whether the document's list of attachments (the `/EmbeddedFiles` name
+  tree) and its associated files (the catalog's `/AF`) list it;
+- `xml`: for a file declared as XML (`text/xml`, `application/xml` or `+xml`), whether it is a well-formed XML 1.0
+  document without a DOCTYPE, and the name and namespace of its root element.
+
+Names and media types are text from the file: treat them as untrusted input.
+
+```ts
+const pdf = await open(bytes);
+const { files, complete } = pdf.readEmbeddedFiles();
+
+// Accept attachments of a few known kinds only, and nothing this report cannot vouch for.
+const allowed = new Set(['text/xml', 'application/pdf', 'image/png']);
+const ok =
+  complete &&
+  files.length === pdf.inspect().active.embeddedFile &&
+  files.every((f) => f.size !== null && allowed.has(f.mediaType ?? '') && (f.xml === null || f.xml.wellFormed));
+```
+
+**What `complete` promises.** Detection counts what *any* reading of the file holds; a description can follow only
+one reading, the document in force. `complete` is `true` only when that reading is the one every reader that follows
+the file's structure arrives at: the files described are exactly the files counted, nothing is `unresolved`, the
+file did not need repair, every trailer agrees on the catalog and the encryption, and every object, key, name and
+stream read on the way has one reading only. [docs/api.md](docs/api.md#embeddedfiles) lists every rule. When it is
+`false`, another reader may see other files or other values: do not rely on `files`.
+
+**What it does not promise.** It says nothing about what the files contain, beyond the XML check. It is
+conservative: **a signed or incrementally updated file whose update rewrites the catalog, a file specification or
+anything else the description reads reports `complete: false`**, as does any file with damage, unusual encoding of a
+name or a crypt filter on an embedded file.
+
+Each file is decoded under `maxStreamBytes` and `maxInflateBytes`. A file that cannot be decoded within them, or is
+damaged, has `size: null` (and the report is not complete); it never makes `open` fail. After one such file, no
+further file is decoded.
+
+The XML check is strict and reads no DTD: a document with a DOCTYPE is never well-formed (`doctype: true`), so no
+entity is expanded and nothing is fetched. It accepts UTF-8 and UTF-16 with a byte order mark, XML 1.0 only, the
+five predefined entities and character references. Of namespaces, only the root element's prefix is resolved,
+through the root's own attributes; the rest of the document is not checked against namespaces, nor against any
+schema. A malformed document is reported as such, never as an error. `complete` does not depend on it.
+
+### E-invoices
+
+`readMetadata().eInvoice` is what the XMP metadata declares about an embedded e-invoice in the Factur-X or ZUGFeRD
+extension schema (XRechnung included, in the Factur-X schema); like `pdfa`, it is declared, not validated.
+
+### Example: accepting an e-invoice
+
+One way to accept a PDF/A-3 e-invoice that carries its invoice XML and nothing else:
 
 ```ts
 const pdf = await open(bytes);
@@ -174,7 +221,6 @@ const report = pdf.inspect();
 const { files, complete } = pdf.readEmbeddedFiles();
 const invoice = pdf.readMetadata().eInvoice;
 
-// Accept a PDF/A-3 e-invoice that carries its invoice XML and nothing else.
 const [file] = files;
 const ok =
   report.active.embeddedFile === 1 &&
@@ -187,30 +233,12 @@ const ok =
   file.inNameTree &&
   file.inAssociatedFiles &&
   file.xml?.wellFormed === true &&
-  // a Factur-X or ZUGFeRD 2.x invoice is a UN/CEFACT Cross Industry Invoice
+  // A Factur-X or ZUGFeRD 2.x invoice is a UN/CEFACT Cross Industry Invoice. An XRechnung in UBL syntax has
+  // another root (Invoice or CreditNote in the UBL namespaces).
   file.xml.root?.name === 'CrossIndustryInvoice' &&
   file.xml.root.namespace === 'urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100' &&
   report.pdfa?.part === 3;
 ```
-
-Detection counts what *any* reading of the file holds; a description can follow only one reading, the document in
-force. `complete` says whether that is the whole story: `true` only when the files described are exactly the files
-counted, nothing counts as `unresolved`, the file did not need repair, and every object and key read on the way has
-one reading only (no other definition in an earlier revision or hidden in the file, no repeated key, `/F` and `/UF`
-giving the same name, one file specification for each stream, the name in the attachment list matching the file
-name, the stream's `/Length` matching its data). When it is `false`, another reader may see other files or other
-values: do not rely on `files`. A document signed or edited by an incremental update that rewrites an object on the
-way (the catalog, for example) is therefore not complete.
-
-Each file is decoded only to measure its size (and to check it, for XML), under `maxStreamBytes` and
-`maxInflateBytes`; its data is not kept. A file that cannot be decoded within them, or is damaged, has `size: null`
-(and the report is not complete); it never makes `open` fail. After one such file, no further file is decoded.
-
-The XML check is strict and reads no DTD: a document with a DOCTYPE is never well-formed (`doctype: true`), so no
-entity is expanded and nothing is fetched. It accepts UTF-8 and UTF-16 with a byte order mark, XML 1.0 only, the
-five predefined entities and character references. Of namespaces, only the root element's prefix is resolved, through
-the root's own attributes; the rest of the document is not checked against namespaces, nor against any schema. A
-malformed document is reported as such, never as an error. `complete` does not depend on it.
 
 ## Limits
 
@@ -240,8 +268,8 @@ declares (`/Size`, `/Index`, `/N`, `/Count`); what the data holds is counted ins
 
 The work runs in short steps and gives the event loop a turn every few milliseconds; the time limit is checked
 inside steps too. An `AbortSignal` takes effect at the next turn. With the default limits the longest step measured
-on the hostile test files was 130 ms (scanning a 19 MB string), the slowest file took 0.9 s, and an abort took effect at
-most 40 ms late (the numbers are in
+on the hostile test files was 130 ms (scanning a 19 MB string), the slowest file took 0.9 s (1.6 s with six large
+embedded XML files to measure and check), and an abort took effect at most 40 ms late (the numbers are in
 [SECURITY.md](SECURITY.md#measured-worst-cases)). On a server, run `inspect` in a child process with its own heap
 limit, as shown in [docs/server.md](docs/server.md); a worker thread keeps the main thread free but does not
 reliably contain memory exhaustion.
