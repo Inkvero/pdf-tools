@@ -272,7 +272,7 @@ export function* countActive(reader: Reader): Generator<void, ActiveCounts, void
   for (const def of reader.defs) if (def.undecodable && !def.container?.undecodable) counts.unresolved += 1;
   // In-use cross-reference entries whose object is found nowhere, and `obj` keywords that may begin an object
   // no reading here accounts for.
-  counts.unresolved += reader.unreadableEntries() + reader.unaccountedObj;
+  counts.unresolved += reader.unreadableEntries() + reader.unaccountedObj + reader.ambiguousObj;
 
   // Trailers are sources of references too: a /Root, /Encrypt, /Prev or /XRefStm that leads nowhere, loops or
   // leads to an object that cannot be read counts as unresolved. (/Info only holds metadata text, which no

@@ -28,11 +28,13 @@ async function countedOrRefused(bytes: Uint8Array): Promise<Inspection | undefin
 
 describe('object headers that are integers written unusually', () => {
   for (const f of HEADER_FORMS) {
+    // A comment between the tokens of a header: a reader may take another number, so it also counts unresolved.
+    const commented = /\d\s*%/.test(f.header) ? { unresolved: 1 } : {};
     it(`in the sequence of objects: ${f.name}`, async () => {
-      expectActive(await inspect(inSequence(f.header, launch, f.marker)), { launch: 1 });
+      expectActive(await inspect(inSequence(f.header, launch, f.marker)), { launch: 1, ...commented });
     });
     it(`inside unused stream data, at a cross-reference offset: ${f.name}`, async () => {
-      expectActive(await inspect(inStream(f.header, launch, f.marker)), { launch: 1 });
+      expectActive(await inspect(inStream(f.header, launch, f.marker)), { launch: 1, ...commented });
     });
   }
   it('also where nothing points at them (header scan): read when whitespace separates the tokens, unresolved when a comment does', async () => {
@@ -298,11 +300,11 @@ describe('a page object with comments between its header tokens, hidden in parse
     }
   }
 
-  it('a top-level object with comments between its header tokens is read as usual and counts nothing extra', async () => {
+  it('a top-level object with comments between its header tokens is read, and counts unresolved (another reader may take 9)', async () => {
     const body = '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 %c\n0 %d9\nobj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>\nendobj\n';
     const r = await inspect(rawPdf(body, { 1: '1 0 obj', 2: '2 0 obj', 3: '3 %c' }));
     expect(r.pages).toBe(1);
-    expect(r.active.unresolved).toBe(0);
+    expect(r.active.unresolved).toBe(1);
   });
 });
 

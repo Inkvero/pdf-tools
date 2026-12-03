@@ -779,6 +779,11 @@ export class Lexer {
   objectAt(offset: number, options: ReadOptions = {}): ParsedObject | undefined {
     const header = this.headerAt(offset);
     if (!header) return undefined;
+    return this.objectWith(header, options);
+  }
+
+  /** The indirect object whose header is `header` (read or given): the value after its `obj`. */
+  objectWith(header: Header, options: ReadOptions = {}): ParsedObject {
     if (!header.valid) throw new ParseError('object number');
     const b = this.bytes;
     const start = skipSpace(b, header.after);

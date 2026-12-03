@@ -16,7 +16,7 @@ import { endsToken, offsetsOf, firstAtLeast, intAt, isDelimiter, isDigit, isWhit
 import { decryptStream, openSecurity, revisionOf, type SecurityHandler } from './crypt.ts';
 import { damaged, PdfToolsError } from './errors.ts';
 import { decode, filtersOf } from './filters.ts';
-import { Lexer, mergeEnds, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
+import { Lexer, mergeEnds, pdfNumber, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
 import { isName, PdfDict, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
@@ -60,33 +60,22 @@ export interface Trailer {
 /** Whether `c` can be part of a number token. */
 const isNumberChar = (c: number | undefined): boolean => isDigit(c) || c === 0x2b || c === 0x2d || c === 0x2e;
 
-/**
- * For each `obj` that stands as a keyword (followed by a delimiter, whitespace, a digit or the end of data;
- * preceded by whitespace, a number character or a delimiter): the starts of the two runs of number characters
- * before it, found backwards over whitespace and number characters only. These are candidates: the lexer reads
- * each forwards, exactly as pdf.js tokenises, and keeps those whose `obj` is this one. `words` receives every
- * such `obj`. The backward runs of two occurrences never overlap, so the scan is linear.
- */
-function* headerCandidates(bytes: Uint8Array, take: (start: number, obj: number) => void, words: number[]): Generator<void, void, void> {
-  const found: number[] = [];
-  yield* offsetsOf(bytes, 'obj', found);
-  let seen = 0;
-  for (const at of found) {
-    if ((seen += 1) % 4096 === 0) yield;
-    const next = bytes[at + 3];
-    if (!(next === undefined || endsToken(next) || isDigit(next))) continue;
-    const before = bytes[at - 1];
-    if (!(at === 0 || isWhite(before) || isNumberChar(before) || isDelimiter(before))) continue;
-    words.push(at);
-    let j = at - 1;
-    for (let runs = 0; runs < 2 && j >= 0; runs += 1) {
-      while (j >= 0 && isWhite(bytes[j])) j -= 1;
-      const end = j;
-      while (j >= 0 && isNumberChar(bytes[j])) j -= 1;
-      if (j === end) break;
-      take(j + 1, at);
-    }
-  }
+/** The most readings of one `obj` that become definitions; an `obj` with more counts as unresolved. */
+const MAX_READINGS = 16;
+
+const isEol = (c: number): boolean => c === 0x0a || c === 0x0d;
+
+/** A run of number characters: [start, end). */
+interface Run {
+  start: number;
+  end: number;
+}
+
+/** One reading of the header before an `obj`: the object number and generation, and where the number starts. */
+interface Reading {
+  num: number;
+  gen: number;
+  start: number;
 }
 
 /** NUL, HT, VT, FF and SP: whitespace for some reader, within a line. */
@@ -140,6 +129,13 @@ export class Reader {
   private readonly junk: [number, number][] = [];
   /** `obj` keywords not accounted for that may begin an object a reader reads (see classifyObjWords). */
   unaccountedObj = 0;
+  /** Readings of headers from the backward enumeration, read as definitions by readScannedHeaders. */
+  private readonly readings: { objAt: number; list: Reading[] }[] = [];
+  /** `obj` keywords whose header has more than one reading, or a `%` among its lines: each counts. */
+  ambiguousObj = 0;
+  /** (objAt, num, gen) of every definition read with its header, for the `obj` keywords in `readings`. */
+  private readonly readKeys = new Set<string>();
+  private readonly readingObjs = new Set<number>();
   private readonly keywords: number[] = [];
   private entries = new Map<number, Entry>();
   /** One lexer for the data of every object stream, pointed at each in turn. */
@@ -171,8 +167,9 @@ export class Reader {
     list.push(d);
   }
 
-  private addParsed(parsed: ParsedObject, offset: number, hidden: boolean): void {
+  private addParsed(parsed: ParsedObject, offset: number, hidden: boolean, keyed = true): void {
     this.objOfDefinitions.add(parsed.objAt);
+    if (this.readingObjs.has(parsed.objAt)) this.readKeys.add(`${parsed.objAt}:${parsed.num}:${parsed.gen}`);
     const d: Definition = { num: parsed.num, gen: parsed.gen, value: parsed.value, offset, order: offset, hidden };
     if (parsed.odd) {
       // pdf.js would give up on this object; what could be read is kept, and the object counts as unresolved.
@@ -187,7 +184,7 @@ export class Reader {
       this.undecodable.add(parsed.num);
     }
     if (parsed.nestedStream || parsed.indirectLength) this.rereads.push(d);
-    this.defsAt.set(offset, d);
+    if (keyed || !this.defsAt.has(offset)) this.defsAt.set(offset, d);
     this.addDefinition(d);
     // Where pdf.js and qpdf read the syntax differently, qpdf's reading is a further candidate definition.
     if (parsed.alternate !== undefined) this.addDefinition({ ...d, value: parsed.alternate, hidden: true, undecodable: false, alternateOf: d });
@@ -195,27 +192,228 @@ export class Reader {
     if (s && s.declaredLength !== undefined && s.declaredLength !== s.data.length) this.repaired = true;
   }
 
-  private addUndecodable(header: Header, offset: number, hidden: boolean): void {
+  private addUndecodable(header: Header, offset: number, hidden: boolean, keyed = true): void {
     this.objOfDefinitions.add(header.after - 3);
+    if (this.readingObjs.has(header.after - 3)) this.readKeys.add(`${header.after - 3}:${header.num}:${header.gen}`);
     const d: Definition = { num: header.num, gen: header.gen, value: null, offset, order: offset, hidden, undecodable: true };
-    this.defsAt.set(offset, d);
+    if (keyed || !this.defsAt.has(offset)) this.defsAt.set(offset, d);
     this.addDefinition(d);
     this.undecodable.add(header.num);
     this.repaired = true;
+  }
+
+  /**
+   * For each `obj` that stands as a keyword (followed by a delimiter, whitespace, a digit or the end of data;
+   * preceded by whitespace, a number character or a delimiter), every reading of the bytes before it as
+   * `<number> [separators] <number> [separators] obj`, without choosing a tokenisation: separators are
+   * whitespace and comments, and a comment may start at any `%` (so a number after a `%` may be a token, or
+   * comment content). Every number start is read forwards by the lexer, exactly as pdf.js tokenises, and kept
+   * in `starts` when it reaches this `obj`; every reading is also kept for readScannedHeaders, which reads the
+   * value after `obj` under each number. An `obj` with more than one reading, or with a `%` on the lines its
+   * header spans, counts as ambiguous. See docs/syntax.md, "Which number a header defines".
+   *
+   * Cost: the walk from an `obj` goes back over its own line and up over lines that may be only separators
+   * (blank, or whose first byte that is not whitespace is `%`) to the first that may not; that line holds an
+   * `obj` of no other walk, so every byte is walked a bounded number of times, and the readings are capped.
+   */
+  private *headerReadings(starts: number[]): Generator<void, void, void> {
+    const b = this.bytes;
+    const found: number[] = [];
+    yield* offsetsOf(b, 'obj', found);
+    // Forward pointers over the file for the last line end and the last % before each obj (native searches,
+    // each occurrence visited once).
+    const last = [-1, -1, -1];
+    const nextOf = [0x0a, 0x0d, 0x25].map((c) => b.indexOf(c));
+    const lastBefore = (k: number, at: number): number => {
+      const c = [0x0a, 0x0d, 0x25][k];
+      while (nextOf[k] >= 0 && nextOf[k] < at) {
+        last[k] = nextOf[k];
+        nextOf[k] = b.indexOf(c, nextOf[k] + 1);
+      }
+      return last[k];
+    };
+    let seen = 0;
+    for (const at of found) {
+      if ((seen += 1) % 4096 === 0) {
+        this.work.checkpoint();
+        yield;
+      }
+      const next = b[at + 3];
+      if (!(next === undefined || endsToken(next) || isDigit(next))) continue;
+      const before = b[at - 1];
+      if (!(at === 0 || isWhite(before) || isNumberChar(before) || isDelimiter(before))) continue;
+      this.objWords.push(at);
+      // The starts of the two runs of number characters right before it, over whitespace only: read forwards
+      // (this also finds headers whose numbers are not valid, which are DAMAGED).
+      let j = at - 1;
+      let triedAt = -1;
+      let tried: Header | undefined;
+      for (let runs = 0; runs < 2 && j >= 0; runs += 1) {
+        while (j >= 0 && isWhite(b[j])) j -= 1;
+        const end = j;
+        while (j >= 0 && isNumberChar(b[j])) j -= 1;
+        if (j === end) break;
+        const h = this.lexer.headerAt(j + 1);
+        triedAt = j + 1;
+        tried = h;
+        if (h && h.after === at + 3 && starts[starts.length - 1] !== h.start) starts.push(h.start);
+      }
+      const { list, pct, over } = this.readingsOf(at);
+      if (list.length === 0) continue;
+      // Readings the lexer confirms forwards are read by readScannedHeaders from `starts`; only the others are kept.
+      let others: Reading[] | undefined;
+      for (const r of list) {
+        const h = r.start === triedAt ? tried : this.lexer.headerAt(r.start);
+        const confirmed = h !== undefined && h.after === at + 3 && h.num === r.num && h.gen === r.gen;
+        if (h && h.after === at + 3 && starts[starts.length - 1] !== h.start) starts.push(h.start);
+        if (!confirmed) (others ??= []).push(r);
+      }
+      if (others) {
+        this.readings.push({ objAt: at, list: others });
+        this.readingObjs.add(at);
+      }
+      let percent = pct;
+      if (!percent) percent = lastBefore(2, at) > Math.max(lastBefore(0, at), lastBefore(1, at));
+      let distinct = false;
+      for (const r of list) if (r.num !== list[0].num || r.gen !== list[0].gen) distinct = true;
+      if (distinct || percent || over) {
+        this.ambiguousObj += 1;
+        // Each further reading becomes a definition: charged now, so that a file of them stops early.
+        for (let i = 1; i < list.length; i += 1) this.work.object();
+      }
+    }
+  }
+
+  /** The readings of the header before the `obj` at `at`, whether a `%` was on the lines walked, and whether the cap was hit. */
+  private readingsOf(at: number): { list: Reading[]; pct: boolean; over: boolean } {
+    const b = this.bytes;
+    const list: Reading[] = [];
+    let pct = false;
+    let over = false;
+    // The generation: the number run right before obj on its own line, or runs on the lines above.
+    const gens: Run[] = [];
+    let k = at - 1;
+    while (k >= 0 && isLineSpace(b[k])) k -= 1;
+    if (k >= 0 && isNumberChar(b[k])) gens.push(this.runEndingAt(k));
+    else if (k < 0 || isEol(b[k])) {
+      const w = this.walkUp(k + 1, gens);
+      pct ||= w.pct;
+      over ||= w.over;
+    }
+    for (const g of gens) {
+      const gt = this.lastTokens(g);
+      if (gt.length === 0) continue;
+      const gen = gt[gt.length - 1];
+      const nums: { value: number; start: number }[] = [];
+      if (gt.length >= 2) nums.push(gt[gt.length - 2]);
+      else {
+        const runs: Run[] = [];
+        let j = g.start - 1;
+        while (j >= 0 && isLineSpace(b[j])) j -= 1;
+        if (j >= 0 && isNumberChar(b[j])) runs.push(this.runEndingAt(j));
+        else if (j < 0 || isEol(b[j])) {
+          const w = this.walkUp(j + 1, runs);
+          pct ||= w.pct;
+          over ||= w.over;
+        }
+        for (const r of runs) {
+          const t = this.lastTokens(r);
+          if (t.length > 0) nums.push(t[t.length - 1]);
+        }
+      }
+      for (const n of nums) {
+        if (!(Number.isSafeInteger(n.value) && n.value >= 0 && Number.isSafeInteger(gen.value) && gen.value >= 0)) continue;
+        let dup = false;
+        for (const r of list) if (r.num === n.value && r.gen === gen.value && r.start === n.start) dup = true;
+        if (dup) continue;
+        if (list.length >= MAX_READINGS) {
+          over = true;
+          break;
+        }
+        list.push({ num: n.value + 0, gen: gen.value + 0, start: n.start });
+      }
+    }
+    return { list, pct, over };
+  }
+
+  /** The run of number characters that ends at `k` (inclusive). */
+  private runEndingAt(k: number): Run {
+    let s = k;
+    while (s > 0 && isNumberChar(this.bytes[s - 1])) s -= 1;
+    return { start: s, end: k + 1 };
+  }
+
+  /** The last two number tokens of a run, as pdf.js splits it (`+4+0` is 4 then 0). */
+  private lastTokens(r: Run): { value: number; start: number }[] {
+    const out: { value: number; start: number }[] = [];
+    let i = r.start;
+    while (i < r.end) {
+      const n = pdfNumber(this.bytes, i);
+      if (n.end <= i) break;
+      if (!Number.isNaN(n.value)) {
+        out.push({ value: n.value, start: i });
+        if (out.length > 2) out.shift();
+      }
+      i = n.end;
+    }
+    return out;
+  }
+
+  /**
+   * The lines above the line that starts at `lineStart`: on each, every number run followed by only whitespace
+   * up to the line end or up to some `%` (a number that may end the line) goes to `out`; the walk goes on while
+   * the line may be only separators and stops after the first line that may not.
+   */
+  private walkUp(lineStart: number, out: Run[]): { pct: boolean; over: boolean } {
+    const b = this.bytes;
+    let pct = false;
+    let over = false;
+    // The runs of the lines that may be only separators, and of the first line that may not (the earliest
+    // start, which goes first so that the cap never drops it).
+    const mid: Run[] = [];
+    const top: Run[] = [];
+    let end = lineStart - 1;
+    while (end >= 0) {
+      let s = end;
+      while (s > 0 && !isEol(b[s - 1])) s -= 1;
+      let first = -1;
+      const line: Run[] = [];
+      for (let i = s; i < end; ) {
+        const c = b[i];
+        if (first < 0 && !isLineSpace(c)) first = c;
+        if (c === 0x25) pct = true;
+        if (isNumberChar(c)) {
+          const rs = i;
+          while (i < end && isNumberChar(b[i])) i += 1;
+          let q = i;
+          while (q < end && isLineSpace(b[q])) q += 1;
+          if (q === end || b[q] === 0x25) {
+            if (line.length < MAX_READINGS) line.push({ start: rs, end: i });
+            else over = true;
+          }
+          continue;
+        }
+        i += 1;
+      }
+      if (!(first < 0 || first === 0x25)) {
+        top.push(...line);
+        break;
+      }
+      for (const r of line) {
+        if (mid.length < MAX_READINGS) mid.push(r);
+        else over = true;
+      }
+      end = s - 1;
+    }
+    out.push(...top, ...mid.reverse());
+    return { pct, over };
   }
 
   /** Finds every object header and structure keyword in the file (the scan gives way as it goes). */
   *scan(): Generator<void, void, void> {
     // Each candidate is read forward at once; the header starts are kept as plain numbers.
     const starts: number[] = [];
-    yield* headerCandidates(
-      this.bytes,
-      (start, obj) => {
-        const h = this.lexer.headerAt(start);
-        if (h && h.after === obj + 3) starts.push(h.start);
-      },
-      this.objWords,
-    );
+    yield* this.headerReadings(starts);
     yield;
     starts.sort((a, b) => a - b);
     for (let i = 0; i < starts.length; i += 1) if (i === 0 || starts[i] !== starts[i - 1]) this.headers.push(starts[i]);
@@ -408,6 +606,25 @@ export class Reader {
       if (!h.valid) throw damaged('an object header has no valid object number', offset);
       if (this.defsAt.has(h.start)) continue;
       found += this.readHidden(h.start);
+    }
+    // Every other reading of a header: the value after its obj, under that number.
+    for (const { objAt, list } of this.readings) {
+      const missing = list.filter((r) => !this.readKeys.has(`${objAt}:${r.num}:${r.gen}`));
+      if (missing.length === 0) continue;
+      yield;
+      const header = (r: Reading): Header => ({ num: r.num, gen: r.gen, start: r.start, after: objAt + 3, valid: true });
+      let parsed: ParsedObject | undefined;
+      try {
+        this.work.object();
+        parsed = this.lexer.objectWith(header(missing[0]));
+      } catch (error) {
+        if (error instanceof PdfToolsError) throw error;
+      }
+      for (const r of missing) {
+        if (parsed) this.addParsed({ ...parsed, num: r.num, gen: r.gen }, r.start, true, false);
+        else this.addUndecodable(header(r), r.start, true, false);
+        found += 1;
+      }
     }
     return found;
   }
