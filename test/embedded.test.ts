@@ -8,6 +8,7 @@ import { open, type EInvoiceClaim, type EmbeddedFile, type EmbeddedFiles, type I
 import { appendUpdate, doc, latin1 } from './support/build.ts';
 import {
   attachmentDoc,
+  type Attachment,
   FACTUR_X,
   INVOICE_KINDS,
   INVOICE_XML,
@@ -724,6 +725,44 @@ describe('readings other readers make: name-tree keys', () => {
       { num: 30, body: '<< /Kids [31 0 R] >>' },
       { num: 31, body: `<< /Limits [{{a.xml}}] /Names [{{a.xml}} ${S0} {{b.bin}} ${S1}] >>` },
     ]));
+    expect(r.files.complete).toBe(false);
+  });
+});
+
+describe('readings other readers make: crypt filters', () => {
+  const enc = (extra?: string) => ({ user: '', owner: 'o', ...(extra ? { extra } : {}) });
+  const one = (more: Partial<Attachment>, extra?: string): Uint8Array =>
+    attachmentDoc({ attachments: [{ name: 'factur-x.xml', ...more }], xmp: invoiceXmp(), encrypt: enc(extra) });
+
+  it('/EFF naming the same crypt filter as /StmF: complete', async () => {
+    const r = await report(one({}, '/EFF /StdCF'));
+    expect(r.files.files).toEqual([file('factur-x.xml')]);
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('/EFF /Identity: readers that ignore /EFF decrypt the data', async () => {
+    const r = await report(one({ unencrypted: true }, '/EFF /Identity'));
+    expect(r.files.files).toEqual([file('factur-x.xml')]);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('/EFF naming a crypt filter /CF does not hold', async () => {
+    const r = await report(one({}, '/EFF /Nope'));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a /Crypt filter naming /Identity on the stream', async () => {
+    const r = await report(one({ unencrypted: true, plain: true, streamExtra: '/Filter /Crypt /DecodeParms << /Name /Identity >>' }));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a /Crypt filter in an array', async () => {
+    const r = await report(one({ unencrypted: true, plain: true, streamExtra: '/Filter [/Crypt] /DecodeParms [<< /Name /Identity >>]' }));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a /Crypt filter in a file that is not encrypted', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', plain: true, streamExtra: '/Filter /Crypt' }], xmp: invoiceXmp() }));
     expect(r.files.complete).toBe(false);
   });
 });
