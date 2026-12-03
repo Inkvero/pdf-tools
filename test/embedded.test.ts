@@ -1517,3 +1517,58 @@ describe('/EF and the names of a file specification', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('one form for every structure readers parse', () => {
+  it.each([
+    ['the header line with a space before its end of line', (t: string) => t.replace('%PDF-1.7\n', '%PDF-1.7 ')],
+    ['a stream keyword followed by CR alone', (t: string) => t.replace('/Subtype /XML /Length', '/Subtype /XML/Length').replace(/(\/Type \/Metadata[^]*?stream)\n/, '$1 \r')],
+    ['a stream keyword followed by a space, then LF', (t: string) => t.replace('/Subtype /XML /Length', '/Subtype /XML/Length').replace(/(\/Type \/Metadata[^]*?stream)\n/, '$1 \n')],
+    ['an object header with two spaces', (t: string) => t.replace('\n12 0 obj\n', '\n12  0 obj')],
+    ['an object header with a tab', (t: string) => t.replace('\n12 0 obj', '\n12\t0 obj')],
+    ['an object header that does not start a line', (t: string) => t.replace('endobj\n12 0 obj', 'endobj 12 0 obj')],
+    ['a cross-reference subsection header with a tab', (t: string) => t.replace(/\nxref\n0 /, '\nxref\n0\t')],
+    ['a comment in a cross-reference table', (t: string) => t.replace(/\ntrailer\n/, '%\ntrailer')],
+  ])('%s', async (_name, change) => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const changed = change(t);
+    expect(changed).not.toBe(t);
+    expect(changed.length).toBe(t.length);
+    const r = await report(latin1(changed));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a stream elsewhere in the file with two ends of line before endstream', async () => {
+    const bytes = invoiceDoc(FACTUR, { objects: [{ num: 40, dict: '/Type /X', stream: 'abcd' }] });
+    expect((await report(bytes)).files.complete).toBe(true);
+    const r = await report(swap(swap(bytes, '/Type /X /Length 4', '/Type /X /Length 2'), 'abcd\nendstream', 'ab\n\n\nendstream'));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a stream elsewhere in the file whose /Length is wrong', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR, { objects: [{ num: 40, dict: '/Type /X', stream: 'abcdef' }] })).toString('latin1');
+    const r = await report(swap(latin1(t), '/Type /X /Length 6', '/Type /X /Length 9'));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it.each([
+    ['/Prev written as a real number', /\/Prev (\d+)/, (n: string) => `/Prev ${n.slice(1)}.0`],
+  ])('an update trailer with %s', async (_name, find, to) => {
+    const page = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>';
+    const t = Buffer.from(appendUpdate(invoiceDoc(FACTUR), { objects: [{ num: 3, body: page }] })).toString('latin1');
+    expect((await report(latin1(t))).files.complete).toBe(true);
+    const last = t.lastIndexOf('trailer');
+    const m = find.exec(t.slice(last))!;
+    const r = await report(latin1(t.slice(0, last) + t.slice(last).replace(m[0], to(m[1]).padEnd(m[0].length))));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it.each([
+    ['/N with a sign', '/N 3 ', '/N +3'],
+    ['/W with a real number', '/W [1 4 2] ', '/W [1 4 2.]'],
+  ])('a stream of the file structure with %s', async (_name, from, to) => {
+    const bytes = attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], xmp: invoiceXmp(), objectStream: true });
+    expect((await report(bytes)).files.complete).toBe(true);
+    const r = await report(swap(bytes, from, to.padEnd(from.length)));
+    expect(r.files.complete).toBe(false);
+  });
+});
