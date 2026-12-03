@@ -1177,6 +1177,14 @@ describe('readings other readers make: syntax qpdf reads otherwise', () => {
     expect(r.files.complete).toBe(false);
   });
 
+  it('a cross-reference stream whose dictionary has syntax qpdf reads otherwise (a bare word after a number)', async () => {
+    const t = Buffer.from(doc({ xref: 'stream', predictor: true })).toString('latin1');
+    expect(t).toContain('/Columns 7 >>');
+    expect((await report(latin1(t))).files.complete).toBe(true);
+    const r = await report(latin1(t.replace('/Columns 7 >>', '/Columns 7M>>')));
+    expect(r.files.complete).toBe(false);
+  });
+
   it('a cross-reference stream whose /Type is not the name /XRef (qpdf rebuilds the file)', async () => {
     const r = await report(edit(invoiceDoc(FACTUR, { xref: 'stream' }), '/Type /XRef', '/Type IXRef'));
     expect(r.files.complete).toBe(false);
