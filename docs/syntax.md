@@ -71,10 +71,11 @@ This library reads headers as follows:
   (no cap rejects a header), with whitespace (VT included) and comments allowed between the tokens and nothing
   required where the tokens split by themselves, then `obj` followed by a delimiter, whitespace, a digit or the
   end of data. This is the union of what the readers above accept at an offset;
-- **the scan anywhere in the file** (strings, stream data, junk): before each `obj` keyword it looks back over
-  whitespace and number characters only, and reads each candidate start forwards as above. This finds exactly
-  the headers whose tokens are separated by whitespace, which is everything pdf.js's rebuild, Poppler and
-  Ghostscript find;
+- **the scan anywhere in the file** (strings, stream data, junk): before each `obj` keyword it enumerates every
+  number that may start its header (see [Which number a header defines](#which-number-a-header-defines)) and
+  reads each forwards as above; every start that reaches this `obj` is a header, and the sequence of objects,
+  skipping junk, goes on at the earliest of them. This finds everything pdf.js's rebuild, Poppler, Ghostscript and
+  qpdf's rebuild find;
 - a header whose numbers are not a valid object number and generation is `DAMAGED`.
 
 Every `obj` keyword that is not the header of a definition read this way is classified once. The rule does not
@@ -106,16 +107,51 @@ One forward pass keeps, for the current line, the kind of the last byte that is 
 may end the line so far, whether the line may be only separators, and whether some line above may end in a number
 through lines that may be only separators; each `obj` is decided in O(1) when the pass reaches it, so the check is
 linear in the size of the file with no backward walk (9.5 million `%` lines between a number and `obj` take 0.16 s).
-A legitimate commented header at the top level (`7 0 %c` / `obj`) is read forwards by the sequence of objects or at
-its cross-reference offset, and so stays clean.
+
+### Which number a header defines
+
+Readers can disagree about the number a header defines, not only about whether it is one. In `9 %c 8` / `0 obj`,
+qpdf's rebuild and Ghostscript's repair skip the comment and read object 9; a reader that takes the `%` as
+anything but a comment start (it may sit in a string
+that ends after it, as in `(%) 9 %c 8`) reads 8. So for every `obj` keyword, also one that belongs to a definition already read, the library
+enumerates every reading of the bytes before it as `<number> [separators] <number> [separators] obj`, with the
+same separators as above (whitespace of any reader, and a comment from **any** `%` to the line end), where a
+number after a `%` on its line may be a token or comment content:
+
+- the generation is the number right before `obj` on its own line (the last token of its run, as pdf.js splits
+  `+4+0`), or, when only whitespace precedes `obj` there, any number on the lines above that may end its line
+  (followed by only whitespace up to the line end or up to some `%`), going up past lines that may be only
+  separators to the first that may not;
+- the object number is found the same way before the generation: the token before it in the same run, the number
+  right before it on its line, or, when only whitespace precedes it there, any number that may end a line above.
+
+Every start is read forwards with the lexer's exact rules; a reading the lexer does not confirm becomes a
+definition of its number anyway, holding the value after `obj`, so detection sees that value under each number
+(the union of candidate definitions). An `obj` with **more than one** reading, or with a `%` anywhere on the
+lines its header spans, counts as `unresolved` in addition: no choice a reader makes can then give a clean report.
+This includes a top-level header with comments between its tokens (`7 0 %c` / `obj`): it is read, and counts.
+Examples: `9 %c 8` / `0 obj` (readings 9 and 8), `9 %8` / `0 obj`, `9` / `%c 8` / `0 obj`, `9`, NUL, `%8` /
+`0 obj`, `1 %2` / `0 obj`.
+
+The forward readers are covered by the same enumeration: every header they read ends in an `obj` keyword, and
+the readings of that keyword include the forward reading and every number a comment or a `%` in a string could
+hide, so a header read at a cross-reference offset or in the sequence of objects is unambiguous only when no
+other number could be taken.
+
+At most 16 readings of one `obj` become definitions; an `obj` with more counts as `unresolved`, and the readings
+of an ambiguous `obj` are charged to `maxObjects`. The walk back from an `obj` covers its own line and the lines
+above that may be only separators, up to the first that may not; such a line holds no other `obj` whose walk
+passes it, so every byte is walked a bounded number of times and the enumeration is linear in the size of the file
+(19 MB of `1 %2` / `0 obj` lines stop at `maxObjects` in 0.3 s).
 
 **The accepted cost.** A document whose visible text contains an object header spelled out (`1 0 obj`), stored
 uncompressed (as `qpdf --qdf` or `--stream-data=uncompress` writes it), is reported as `unresolved`: the scan
 reads the header in the content stream as a definition that cannot be decoded. Over the 238 files of the sweep
 in SECURITY.md ("Known limits"), with the texts `obj`, `1 0 obj`, `50% obj`, `%` then `12 0 obj`, and `(Total 1 0 obj) Tj` planted
-in the visible text of every generated document, the 18 files reported as `unresolved` are all of this shape, and
-the classifier above added no count to any file. In compressed or binary data a false count needs the three bytes
-`obj` with a fitting byte after and a number before: measured at 5 % of planted `obj` words in random bytes, which
+in the visible text of every generated document, the 18 files reported as `unresolved` are all of this shape;
+the classifier above added no count to any file, and no header in the corpus had more than one reading or a `%`
+among its lines. In compressed or binary data a false count needs the three bytes
+`obj` with a fitting byte after and a number before: measured at 5.1 % of planted `obj` words in random bytes, which
 gives about 3·10⁻⁴ counts per MB (one per 3 GB); 1 GB of random stream data and the 5.3 MB of compressed streams
 in the corpus gave none.
 

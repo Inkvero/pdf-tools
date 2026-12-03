@@ -132,9 +132,11 @@ What counts as found:
 - **every object definition anywhere in the file**, also one placed inside another object's stream data or a string,
   or reachable only through a cross-reference offset (`structure.hiddenObjects`); object headers are read as the
   union of what pdf.js, qpdf, Poppler and Ghostscript accept (`5 0obj`, `+4+0 obj`, numbers of any length, comments
-  between the tokens; see [docs/syntax.md](docs/syntax.md#object-headers)); any other `obj` keyword that some
-  reading of the bytes before it (whitespace, and comments starting at any `%`) puts after a number, and an in-use
-  cross-reference entry whose object is found nowhere, count as `unresolved`. The cost: a document whose visible
+  between the tokens; see [docs/syntax.md](docs/syntax.md#object-headers)); every number a header may define
+  (a digit inside a comment between its tokens included) gets the value after its `obj`; a header with more than
+  one reading or with a comment among its tokens, any other `obj` keyword that some reading of the bytes before it
+  (whitespace, and comments starting at any `%`) puts after a number, and an in-use cross-reference entry whose
+  object is found nowhere, count as `unresolved`. The cost: a document whose visible
   text contains an object header spelled out, stored uncompressed, is reported as unresolved;
 - **every reading**: where pdf.js and qpdf read the syntax of an object differently in a way that changes what a
   dictionary holds (a key that is not a name, a key without a value, a vertical tab), both readings are inspected;
