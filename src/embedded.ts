@@ -19,7 +19,7 @@ import type { DecodeNotes } from './filters.ts';
 import type { Definition, Reader } from './reader.ts';
 import { plainText, stringBytes, textOf } from './text.ts';
 import type { EmbeddedFile, EmbeddedFiles } from './types.ts';
-import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
+import { isName, PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import { checkXml } from './xml.ts';
 
 /** Nodes visited between two yields. */
@@ -151,6 +151,54 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   /** The bytes of a string found, decrypted; null for anything else. */
   const keyBytes = (f: Found): Uint8Array | null => (f.value instanceof PdfString ? stringBytes(reader, f.value, f.holder) : null);
 
+  /**
+   * The encryption dictionary, as readers that check it strictly read it: every entry of the type and size
+   * its revision gives, every crypt filter named one that /CF defines; and an /EFF, if any, the same as
+   * /StmF (readers that ignore /EFF decrypt embedded files with /StmF). This library reads more leniently.
+   */
+  const checkEncryption = (enc: PdfValue): void => {
+    if (!(enc instanceof PdfDict)) {
+      incomplete('encryption-dictionary');
+      return;
+    }
+    const get = (key: string): PdfValue | undefined => {
+      const v = once(enc, key);
+      return v === undefined ? undefined : follow(v, undefined).value;
+    };
+    const num = (v: PdfValue | undefined): v is number => typeof v === 'number' && Number.isInteger(v);
+    const str = (v: PdfValue | undefined, n: number): boolean => v instanceof PdfString && v.bytes().length === n;
+    const v = get('V');
+    const r = get('R');
+    const ok =
+      isName(get('Filter'), 'Standard') &&
+      num(v) &&
+      num(r) &&
+      num(get('P')) &&
+      ['Length', 'EncryptMetadata'].every((k) => {
+        const x = get(k);
+        return x === undefined || (k === 'Length' ? num(x) : typeof x === 'boolean');
+      }) &&
+      (r >= 5
+        ? str(get('O'), 48) && str(get('U'), 48) && str(get('OE'), 32) && str(get('UE'), 32) && (r === 5 || str(get('Perms'), 16))
+        : str(get('O'), 32) && str(get('U'), 32));
+    if (!ok) incomplete('encryption-dictionary');
+    if (num(v) && v >= 4) {
+      const cf = get('CF');
+      for (const key of ['StmF', 'StrF', 'EFF']) {
+        const f = get(key);
+        if (f === undefined || isName(f, 'Identity')) continue;
+        const def = f instanceof PdfName && cf instanceof PdfDict ? follow(cf.get(f.name), undefined).value : undefined;
+        const cfm = def instanceof PdfDict ? follow(def.get('CFM'), undefined).value : undefined;
+        if (!(cfm instanceof PdfName) || !['None', 'V2', 'AESV2', 'AESV3'].includes(cfm.name)) incomplete('encryption-dictionary');
+      }
+      const eff = get('EFF');
+      if (eff !== undefined) {
+        const stmf = get('StmF');
+        if (!(eff instanceof PdfName) || !(stmf instanceof PdfName) || eff.name !== stmf.name) incomplete('eff');
+      }
+    }
+  };
+
   // ---- the catalog: the one the trailer names, named the same by every trailer ----
   const root = follow(reader.trailer.Root, undefined);
   if (root.value !== catalog || !root.holder) incomplete('root-differs');
@@ -177,15 +225,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   }
   if (encrypts.size > 1 || encrypts.has('direct')) incomplete('trailer-encrypt');
   if (reader.security && ids.size > 1) incomplete('trailer-id');
-  // Embedded files may have a crypt filter of their own (/EFF); readers that ignore it use /StmF.
-  if (reader.security) {
-    const enc = reader.resolve(reader.trailer.Encrypt);
-    if (enc instanceof PdfDict && enc.has('EFF')) {
-      const eff = reader.resolve(enc.get('EFF'));
-      const stmf = reader.resolve(enc.get('StmF'));
-      if (!(eff instanceof PdfName) || !(stmf instanceof PdfName) || eff.name !== stmf.name) incomplete('eff');
-    }
-  }
+  if (reader.security) checkEncryption(follow(reader.trailer.Encrypt, undefined).value);
 
   // ---- the /EmbeddedFiles name tree: each listing, with its key ----
   // Readers list the tree in order (pdf.js keeps one entry per key), or search it by /Limits; so the keys
