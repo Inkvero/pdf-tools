@@ -120,8 +120,31 @@ Text from the file; treat it as untrusted input.
 | `size` | `number \| null`: bytes after decoding; `null` when the data cannot be decoded within `maxStreamBytes` and `maxInflateBytes`, is damaged or uses a filter this library does not decode |
 | `inNameTree` | `boolean`: the `/EmbeddedFiles` name tree (the document's list of attachments) lists the file specification |
 | `inAssociatedFiles` | `boolean`: the catalog's `/AF` array lists the file specification (a file associated with the whole document) |
+| `xml` | `null \| { wellFormed, doctype, root }`: for a file whose declared media type is XML (`text/xml`, `application/xml` or one ending in `+xml`, in any case) and whose data was decoded, the result of a strict check (see below); `null` otherwise |
 
-Each file is decoded only to measure it, and its data is not kept. Decoding counts against `maxStreamBytes` and
+`xml`:
+
+| Field | |
+| --- | --- |
+| `wellFormed` | `boolean`: the data is a well-formed XML 1.0 document with no DOCTYPE |
+| `doctype` | `boolean`: the data has a DOCTYPE declaration; a document with one is never reported as well-formed (its internal subset is not read: no entity is expanded, no external subset fetched) |
+| `root` | `null \| { name, namespace }`: when the document is well-formed, the root element's local name and namespace URI (`null` for none). Text from the file |
+
+The check reads the bytes as UTF-8 (with or without a byte order mark) or as UTF-16 with a byte order mark; bytes
+that are not valid in that encoding, or an XML declaration that names another encoding, are not well-formed. It
+requires: an XML declaration, if any, at the very start, with version `1.0` (XML 1.1 is not accepted), then
+optionally `encoding` and `standalone`; legal characters (the Char production) and names (the Name production);
+exactly one root element, with only comments, processing instructions and whitespace around it; matching start and
+end tags; attributes quoted, unique in their element, without `<`; only the five predefined entities and character
+references to legal characters; no `]]>` in character data; comments without `--` inside; no processing instruction
+named `xml` in any case; CDATA sections only inside the root element. Of namespaces, only the root's prefix is
+resolved, through the `xmlns` and `xmlns:prefix` attributes of the root itself (`xml` is predefined); an unbound
+prefix there, or a root name that is not a qualified name, is not well-formed. The rest of the document is not
+checked against namespaces, and no schema is applied. The work is linear in the size of the data (no recursion:
+100 000 levels of nesting are read like any other document) and checks the time limit as it goes; a malformed
+document is `wellFormed: false`, never an error. `complete` does not depend on `xml`.
+
+Each file is decoded only to measure it (and to check it, for XML), and its data is not kept. Decoding counts against `maxStreamBytes` and
 `maxInflateBytes`; a file over them, or damaged, has `size: null` and never makes `open` fail. After one file that
 cannot be decoded, no further file is decoded (their sizes are `null` too), so that many of them cannot add up.
 
