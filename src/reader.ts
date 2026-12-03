@@ -60,6 +60,8 @@ export interface Trailer {
   Info?: PdfValue;
   Encrypt?: PdfValue;
   ID?: PdfValue;
+  /** Read for the description of embedded files only. */
+  Size?: PdfValue;
 }
 
 /** Whether `c` can be part of a number token. */
@@ -1073,7 +1075,7 @@ export class Reader {
           ...this.sections.filter((s) => s.trailer).map((s) => ({ offset: s.offset, dict: s.trailer! })),
           ...this.standaloneTrailers,
         ].sort((a, b) => b.offset - a.offset).map((t) => t.dict);
-    for (const key of ['Root', 'Info', 'Encrypt', 'ID'] as const) {
+    for (const key of ['Root', 'Info', 'Encrypt', 'ID', 'Size'] as const) {
       for (const t of dicts) {
         const v = t.get(key);
         if (v !== undefined && v !== null) {

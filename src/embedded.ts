@@ -176,6 +176,28 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   /** The bytes of a string found, decrypted; null for anything else. */
   const keyBytes = (f: Found): Uint8Array | null => (f.value instanceof PdfString ? stringBytes(reader, f.value, f.holder) : null);
 
+  /**
+   * Whether the /Length of stream definition `d` is written as a whole number in digits, directly or in the
+   * object a reference leads to: qpdf ignores another (13.0, +13) and looks for `endstream`.
+   */
+  const integerLength = (d: Definition): boolean => {
+    const dict = d.value;
+    if (!(dict instanceof PdfDict) || !dict.stream || d.container) return true;
+    const v = dict.get('Length');
+    const text = (from: number, to: number): string => Buffer.from(reader.bytes.subarray(from, to)).toString('latin1');
+    if (v instanceof PdfRef) {
+      const target = reader.inForce(v.num);
+      if (!target || target.container) return target !== undefined;
+      // The object's text after its header, up to endobj: a whole number only.
+      const body = /^\d+[ \t\r\n]+\d+[ \t\r\n]+obj([\s\S]*?)endobj/.exec(text(target.offset, target.offset + 64));
+      return body !== null && /^\s*\d+\s*$/.test(body[1]);
+    }
+    // The dictionary's text, from the header to the stream data: every /Length in it followed by digits only.
+    const dictText = text(d.offset, dict.stream.start);
+    const found = [...dictText.matchAll(/\/Length(?![\w#.-])\s*([^\s/<>[\]()]+)/g)];
+    return found.length > 0 && found.every((m) => /^\d+$/.test(m[1]));
+  };
+
   /** Whether a structural stream has one /Length, a number (or a reference to one) that is the length of its data. */
   const lengthFits = (d: PdfDict): boolean => {
     const all = d.all('Length');
@@ -212,7 +234,10 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   // A cross-reference stream whose dictionary has syntax pdf.js and qpdf read differently (one pass over the
   // definitions, for every such stream at once).
   if (xrefDicts.size > 0) {
-    for (const d of reader.defs) if (d.syntax && d.alternateOf && xrefDicts.has(d.alternateOf.value as PdfDict)) incomplete('xref-stream');
+    for (const d of reader.defs) {
+      if (d.syntax && d.alternateOf && xrefDicts.has(d.alternateOf.value as PdfDict)) incomplete('xref-stream');
+      if (!d.alternateOf && xrefDicts.has(d.value as PdfDict) && !integerLength(d)) incomplete('xref-stream');
+    }
   }
 
   // ---- the /EmbeddedFiles name tree: each listing, with its key ----
@@ -473,6 +498,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       }
       // The extent of the data: readers that trust /Length and readers that look for `endstream` must agree.
       const length = follow(once(s, 'Length'), def).value;
+      // qpdf ignores a /Length that is not written as a whole number (13.0, +13) and looks for `endstream`.
+      if (!integerLength(def)) incomplete('extent');
       const data = s.stream!.data;
       const extent = typeof length === 'number' && Number.isSafeInteger(length) && length >= 0 && length <= data.length && eolAfter(data, length);
       if (!extent) incomplete('extent');
@@ -516,11 +543,9 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
 
   // ---- every object read has one reading ----
   // The largest /Size of a trailer: qpdf ignores objects whose number is not below it.
-  let size = 0;
-  for (const t of reader.trailerDicts()) {
-    const n = t.get('Size');
-    if (typeof n === 'number' && n > size) size = n;
-  }
+  // The newest trailer's /Size, as qpdf takes it: it ignores objects whose number is not below it.
+  const trailerSize = reader.resolve(reader.trailer.Size);
+  const size = typeof trailerSize === 'number' ? trailerSize : Infinity;
   for (const [num, gens] of used) {
     if (tick()) yield;
     if (num >= size) incomplete('size');
@@ -547,7 +572,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     if (defs.some((x) => x.syntax) || primary[0].irregularRefs) incomplete('syntax');
     // The object stream that holds it: its data said to be in another file is not read by pdf.js.
     const container = primary[0].container?.value;
-    if (container instanceof PdfDict && (EXTERNAL_DATA.some((k) => container.has(k)) || !lengthFits(container))) incomplete('object-stream');
+    if (container instanceof PdfDict && (EXTERNAL_DATA.some((k) => container.has(k)) || !lengthFits(container) || !integerLength(primary[0].container!))) incomplete('object-stream');
+    if (primary[0].container && primary[0].container.num >= size) incomplete('size');
     // A second reading that differs has so far always come with repair, an unresolved count or a repeated key;
     // kept, since nothing guarantees that.
     for (const alt of defs) if (alt.alternateOf && !same(alt.value, primary[0].value)) incomplete('alternates');
