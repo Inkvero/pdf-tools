@@ -1787,3 +1787,21 @@ describe('a stray word between objects', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('/Size and names, further', () => {
+  it('an object no section lists, numbered exactly /Size (qpdf ignores it)', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const size = Number(/\/Size (\d+)/.exec(t.slice(t.lastIndexOf('trailer')))![1]);
+    const at = t.lastIndexOf('\nxref\n') + 1;
+    const extra = `${size} 0 obj\nnull\nendobj\n`;
+    const body = t.slice(0, at) + extra + t.slice(at, t.lastIndexOf('startxref'));
+    const r = await report(latin1(`${body}startxref\n${at + extra.length}\n%%EOF\n`));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a file specification with no name, listed in /AF only', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'a.xml', f: null, uf: null, inNameTree: false, ef: '<< /F $S 0 R >>' }] }));
+    expect(r.files.files.map((f) => f.name)).toEqual([null]);
+    expect(r.files.complete).toBe(false);
+  });
+});
