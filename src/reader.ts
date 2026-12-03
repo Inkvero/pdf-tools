@@ -89,48 +89,8 @@ function* headerCandidates(bytes: Uint8Array, take: (start: number, obj: number)
   }
 }
 
-/** Where the backward walk from an `obj` at `at` over whitespace and number characters stops (-1: the start of data). */
-function stopBefore(bytes: Uint8Array, at: number): number {
-  let j = at - 1;
-  while (j >= 0 && (isWhite(bytes[j]) || isNumberChar(bytes[j]))) j -= 1;
-  return j;
-}
-
-/**
- * One forward pass: for each byte, whether a comment may cover it (a `%` earlier on its line, or this byte),
- * and the offset of every `%` that begins such a stretch, in order.
- */
-function* commentMap(bytes: Uint8Array, work: Work): Generator<void, { map: Uint8Array; starts: number[] }, void> {
-  const map = new Uint8Array(bytes.length);
-  const starts: number[] = [];
-  let inComment = 0;
-  for (let i = 0; i < bytes.length; i += 1) {
-    const c = bytes[i];
-    if (c === 0x0a || c === 0x0d) inComment = 0;
-    else if (c === 0x25 && inComment === 0) {
-      inComment = 1;
-      starts.push(i);
-    }
-    map[i] = inComment;
-    if ((i & 0xfffff) === 0xfffff) {
-      work.checkpoint();
-      yield;
-    }
-  }
-  return { map, starts };
-}
-
-/** The last value in a sorted list that is at most `at`, or -1. */
-function lastAtMost(sorted: number[], at: number): number {
-  let lo = 0;
-  let hi = sorted.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (sorted[mid] <= at) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo > 0 ? sorted[lo - 1] : -1;
-}
+/** NUL, HT, VT, FF and SP: whitespace for some reader, within a line. */
+const isLineSpace = (c: number): boolean => c === 0x00 || c === 0x09 || c === 0x0b || c === 0x0c || c === 0x20;
 
 /** Offsets of the keywords that start a cross-reference section or trailer (not inside a longer word). */
 function* keywordOffsets(bytes: Uint8Array, out: number[]): Generator<void, void, void> {
@@ -547,44 +507,74 @@ export class Reader {
 
   /**
    * Every `obj` keyword in the file (in strings, comments, stream data and junk alike) that is not the header
-   * of a definition read is classified once. It counts as unresolved when it lies in bytes the sequence of
-   * objects skipped as junk, or when a comment may sit between it and a number before it: it is not itself in
-   * a comment, the walk back over whitespace and number characters stops inside a comment on an earlier line,
-   * and the token before that comment ends in a number character (qpdf reads such a header; the scan here does
-   * not parse it). Otherwise it is ignored: the token before it is neither a number nor such a comment, so it
-   * ends a header for no reader. One forward pass maps comments; the classification is linear.
+   * of a definition read is classified once, without choosing how the bytes before it are tokenised. It counts
+   * as unresolved when it lies in bytes skipped as junk, or when there is any way to read the bytes before it
+   * as `<number> [separators] obj`, where separators are whitespace bytes of any reader (NUL, HT, LF, VT, FF,
+   * CR, SP) and comments, and a comment may start at ANY `%` and runs to the end of its line:
+   *
+   * - on its own line, the last byte before it that is not whitespace is a number character (`0-9 + - .`);
+   * - or only whitespace precedes it on its line, and going up, past lines that may be only whitespace and
+   *   comment (blank, or whose first non-whitespace byte is `%`), some line on the way, or the first line that
+   *   may not, may end in a number: a number character followed by only whitespace up to the line end or up
+   *   to some `%`.
+   *
+   * Otherwise it is ignored: on its own line the byte before it is something no number ends with (a `%` there
+   * puts the `obj` itself in a comment for every reader). One forward pass keeps, for the line above, whether
+   * such a number may end it or the lines above it; each `obj` costs O(1).
    */
   *classifyObjWords(): Generator<void, void, void> {
     const loose = this.objWords.filter((at) => !this.objOfDefinitions.has(at));
     if (loose.length === 0) return;
-    const { map, starts } = yield* commentMap(this.bytes, this.work);
     const b = this.bytes;
+    let next = 0;
     let r = 0;
-    let n = 0;
-    for (const at of loose) {
-      if ((n += 1) % 4096 === 0) yield;
-      while (r < this.junk.length && this.junk[r][1] <= at) r += 1;
-      if (r < this.junk.length && this.junk[r][0] <= at) {
-        this.unaccountedObj += 1;
-        continue;
+    // The current line: whether only whitespace has been seen so far, the type of the last non-whitespace byte
+    // (0 none, 1 number, 2 other), whether a number may end it so far, and whether a number may end the lines
+    // above (through lines that may be only whitespace and comment).
+    let blankSoFar = true;
+    let firstIsPercent = false;
+    let last = 0;
+    let pending = false;
+    let mayEnd = false;
+    let above = false;
+    for (let i = 0; i <= b.length && next < loose.length; i += 1) {
+      if ((i & 0xfffff) === 0xfffff) {
+        this.work.checkpoint();
+        yield;
       }
-      // The `obj` must not itself lie in a comment, and the walk back over whitespace and number characters
-      // must stop inside a comment on an earlier line.
-      const q = stopBefore(b, at);
-      if (q < 0 || map[q] === 0 || map[at] === 1) continue;
-      // Before that comment (and any comments right before it), the last token must end in a number character:
-      // the end of a header's number. Each comment line is stepped over at most once for all `obj` together,
-      // since the walk stops at the first byte that is neither whitespace nor in a comment.
-      let j = lastAtMost(starts, q) - 1;
-      for (;;) {
-        while (j >= 0 && isWhite(b[j])) j -= 1;
-        if (j >= 0 && map[j] === 1) {
-          j = lastAtMost(starts, j) - 1;
-          continue;
+      if (i === loose[next]) {
+        const at = i;
+        next += 1;
+        while (r < this.junk.length && this.junk[r][1] <= at) r += 1;
+        const inJunk = r < this.junk.length && this.junk[r][0] <= at;
+        if (inJunk || last === 1 || (last === 0 && above)) this.unaccountedObj += 1;
+      }
+      if (i === b.length) break;
+      const c = b[i];
+      if (c === 0x0a || c === 0x0d) {
+        if (pending) mayEnd = true;
+        const blankable = blankSoFar || firstIsPercent;
+        above = blankable ? mayEnd || above : mayEnd;
+        blankSoFar = true;
+        firstIsPercent = false;
+        last = 0;
+        pending = false;
+        mayEnd = false;
+      } else if (isLineSpace(c)) {
+        // whitespace: nothing changes
+      } else if (isNumberChar(c)) {
+        if (blankSoFar) blankSoFar = false;
+        last = 1;
+        pending = true;
+      } else {
+        if (blankSoFar) {
+          blankSoFar = false;
+          firstIsPercent = c === 0x25;
         }
-        break;
+        if (c === 0x25 && pending) mayEnd = true;
+        last = 2;
+        pending = false;
       }
-      if (j >= 0 && isNumberChar(b[j])) this.unaccountedObj += 1;
     }
   }
 

@@ -221,6 +221,11 @@ export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
     make: () => latin1(`${head}4 0 obj\n<< /Length 0 >>\nstream\n1\n${'%\n'.repeat(9_500_000)}obj\nendstream endobj\n${tail}`),
   },
   {
+    // 19 MB of a commented header after a % inside a string on its line.
+    name: "1.2 million '(%) 7 %c' lines, each followed by '0 obj'",
+    make: () => latin1(`${head}4 0 obj\n<< /Length 0 >>\nstream\n${'(%) 7 %c\n0 obj\n'.repeat(1_200_000)}endstream endobj\n${tail}`),
+  },
+  {
     name: '800 000 tiny objects',
     make: () => latin1(head + Array.from({ length: 800_000 }, (_, i) => `${10 + i} 0 obj null endobj\n`).join('') + tail),
   },

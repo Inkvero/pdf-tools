@@ -24,7 +24,7 @@ export interface HiddenOptions {
 
 /** The hidden page: an annotation whose action is a script. */
 export const hiddenPage = (o: HiddenOptions): string =>
-  `${o.prefix ?? ''}${o.header}\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [<< /Type /Annot /Subtype /Link /Rect [0 0 300 300] /A << /S /JavaScript /JS (app.alert\\(2\\)) >> >>] >>\nendobj\n`;
+  `${o.prefix ?? ''}${o.header}\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [<< /Type /Annot /Subtype /Link /Rect [0 0 300 300] /A << /S /JavaScript /JS (app.launchURL\\("https://reached.invalid/"\\)) >> >>] >>\nendobj\n`;
 
 export function hiddenFile(o: HiddenOptions): Uint8Array {
   const hidden = hiddenPage(o);
@@ -44,7 +44,8 @@ export function hiddenFile(o: HiddenOptions): Uint8Array {
     add(6, `<< /Length ${data.length} >>\nstream\n${data}\nendstream`);
   }
   if (o.where === 'string') add(6, `(${hidden.replace(/[()\\]/g, (c) => `\\${c}`)})`);
-  if (o.where === 'hex') add(6, `<${hidden.replace(/[<>]/g, ' ')}>`);
+  // Raw: the first > ends the hex string for a parser; a reader rebuilding the file sees the header.
+  if (o.where === 'hex') add(6, `<${hidden}>`);
   let xref = '';
   if (o.xref === 'wrong') {
     const at = body.length;
@@ -58,4 +59,25 @@ export function hiddenFile(o: HiddenOptions): Uint8Array {
   body += xref;
   if (o.where === 'eof') body += hidden;
   return latin1(body);
+}
+
+interface PdfjsDocument {
+  numPages: number;
+  getPage(n: number): Promise<{ getAnnotations(): Promise<{ unsafeUrl?: string; url?: string }[]> }>;
+}
+
+/**
+ * Whether pdf.js reaches the hidden script: pdf.js turns a script that only opens a URL into the link's URL (its
+ * page count alone follows /Count, and it does not hand out other scripts without scripting enabled).
+ */
+export async function reachesScript(d: PdfjsDocument): Promise<boolean> {
+  for (let p = 1; p <= Math.min(d.numPages, 4); p += 1) {
+    try {
+      const annotations = await (await d.getPage(p)).getAnnotations();
+      if (annotations.some((a) => `${a.unsafeUrl ?? ''}${a.url ?? ''}`.includes('reached.invalid'))) return true;
+    } catch {
+      // this page does not load
+    }
+  }
+  return false;
 }

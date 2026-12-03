@@ -12,6 +12,7 @@ import { CASES, KINDS, caseParts, escaped, zero } from './support/kinds.ts';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { reachesScript } from './support/hidden.ts';
 import { hasTool, qpdfTransform, runOn, withTempDir } from './support/tools.ts';
 import { HEADER_FORMS, INVALID_FORMS, inSequence, inStream } from './support/forms.ts';
 import { PdfToolsError } from '../src/index.ts';
@@ -346,6 +347,7 @@ describe('headers with comments between their tokens, hidden in stream data, aga
 describe('hidden pages behind odd header lines, against Ghostscript, qpdf, Poppler and pdf.js', () => {
   it.skipIf(!hasTool('gs'))('whenever any reader reaches the hidden page, it is flagged', async () => {
     const { hiddenFile } = await import('./support/hidden.ts');
+    const latin1Text = (b: Uint8Array): string => Buffer.from(b).toString('latin1');
     const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
     let reached = 0;
     const prefixes = ['', '(%) ', '(abc\n%) ', '[(%)] ', '(\\%) '];
@@ -365,27 +367,25 @@ describe('hidden pages behind odd header lines, against Ghostscript, qpdf, Poppl
               return new Uint8Array(readFileSync(b));
             });
             const g = await inspect(out);
-            if (g.pages > 1 || g.active.javascript > 0) readers.push('gs');
+            if (g.active.javascript > 0) readers.push('gs');
           } catch {
             // Ghostscript wrote nothing readable
           }
           if (hasTool('qpdf')) {
             try {
-              if (Number(runOn('qpdf', (p) => ['--show-npages', p], bytes).trim()) > 1) readers.push('qpdf');
+              // qpdf writes only what it reaches from the catalog.
+              const out = qpdfTransform(bytes, ['--qdf', '--object-streams=disable']);
+              if (latin1Text(out).includes('/JavaScript')) readers.push('qpdf');
             } catch {
               // qpdf could not read it
             }
           }
           if (hasTool('pdfinfo')) {
-            try {
-              if (Number(/^Pages:\s+(\d+)/m.exec(runOn('pdfinfo', (p) => [p], bytes))?.[1] ?? 0) > 1) readers.push('poppler');
-            } catch {
-              // pdfinfo could not read it
-            }
+            if (runOn('pdfinfo', (p) => ['-js', p], bytes).includes('reached.invalid')) readers.push('poppler');
           }
           const task = pdfjs.getDocument({ data: bytes.slice(), verbosity: 0, stopAtErrors: false });
           try {
-            if ((await task.promise).numPages > 1) readers.push('pdf.js');
+            if (await reachesScript(await task.promise)) readers.push('pdf.js');
           } catch {
             // pdf.js could not open it
           } finally {
@@ -394,7 +394,7 @@ describe('hidden pages behind odd header lines, against Ghostscript, qpdf, Poppl
           const r = await inspect(bytes);
           if (readers.length > 0) {
             reached += 1;
-            expect(r.active.javascript + r.active.unresolved + (r.pages > 1 ? 1 : 0), `${JSON.stringify(prefix + header)} ${where}: ${readers.join(',')}`).toBeGreaterThan(0);
+            expect(r.active.javascript + r.active.unresolved, `${JSON.stringify(prefix + header)} ${where}: ${readers.join(',')}`).toBeGreaterThan(0);
           }
         }
       }

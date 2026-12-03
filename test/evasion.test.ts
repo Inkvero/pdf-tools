@@ -334,3 +334,8 @@ describe('a commented header after a % inside a string or other data on its line
     expect(r.active.unresolved).toBe(0);
   });
 });
+
+it('19 MB of the pattern in stream data is unresolved, not a clean zero', async () => {
+  const r = await inspect(hiddenFile({ header: `7 %c\n0 obj\n${'(%) 7 %c\n0 obj\n'.repeat(2_000)}`, prefix: '(%) ', where: 'stream', xref: 'none' }));
+  expect(r.active.javascript + r.active.unresolved).toBeGreaterThan(0);
+});

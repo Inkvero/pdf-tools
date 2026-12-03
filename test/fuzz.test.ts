@@ -10,7 +10,7 @@ import { CASES, caseParts } from './support/kinds.ts';
 import { GLITCHES, HEADER_FORMS } from './support/forms.ts';
 import { ODDITIES } from './support/oddities.ts';
 import { mismatchFile, streamFile, type StreamFileOptions } from './support/streams.ts';
-import { hiddenFile } from './support/hidden.ts';
+import { hiddenFile, reachesScript } from './support/hidden.ts';
 
 /** mulberry32: a small seeded generator, so a failure can be replayed from its seed. */
 function rng(seed: number): () => number {
@@ -375,22 +375,21 @@ describe('glued headers (N+Gobj) with prefixes and single-byte mutations, agains
     const pick = <T>(xs: T[]): T => xs[Math.floor(r() * xs.length)];
     let reached = 0;
     for (let run = 0; run < 200; run += 1) {
-      const header = pick(['7+0obj', '7+0 obj', '+7+0obj', '7.0+0obj', '7 0obj', '7-0obj']);
-      let bytes = hiddenFile({ header, prefix: pick(['(100%) ', '(%) ', '', '[1 2] ']), where: pick(['stream', 'eof', 'junk'] as const), decoy: r() < 0.5, xref: 'none' });
+      const header = pick(['7+0obj', '7+0 obj', '+7+0obj', '7.0+0obj', '7 0obj', '7-0obj', '7 0 obj', '7 0 obj']);
+      const o = { header, prefix: pick(['(100%) ', '(%) ', '', '[1 2] ']), where: pick(['stream', 'eof', 'junk'] as const), decoy: r() < 0.5, xref: 'none' as const };
+      let bytes = hiddenFile(o);
+      let mutation = '';
       if (r() < 0.5) {
         bytes = bytes.slice();
-        bytes[Math.floor(r() * bytes.length)] = Math.floor(r() * 256);
+        const at = Math.floor(r() * bytes.length);
+        const to = Math.floor(r() * 256);
+        mutation = ` byte ${at} ${bytes[at]}->${to}`;
+        bytes[at] = to;
       }
       let theirs = false;
       const task = pdfjs.getDocument({ data: bytes.slice(), verbosity: 0, stopAtErrors: false });
       try {
-        const d = await task.promise;
-        theirs = (await d.hasJSActions()) || d.numPages > 1;
-        if (!theirs && d.numPages >= 1) {
-          for (let p = 1; p <= d.numPages; p += 1) {
-            if ((await (await d.getPage(p)).getAnnotations()).some((a: { actions?: unknown }) => a.actions)) theirs = true;
-          }
-        }
+        theirs = await reachesScript(await task.promise);
       } catch {
         // pdf.js could not open it
       } finally {
@@ -399,14 +398,14 @@ describe('glued headers (N+Gobj) with prefixes and single-byte mutations, agains
       let ours = 0;
       try {
         const result = await inspect(bytes, { limits: { timeoutMs: 2_000 } });
-        ours = result.active.javascript + result.active.unresolved + (result.pages > 1 ? 1 : 0);
+        ours = result.active.javascript + result.active.unresolved;
       } catch (error) {
         if (!(error instanceof PdfToolsError) || error.code === 'INTERNAL') throw error;
         ours = 1;
       }
       if (theirs) {
         reached += 1;
-        expect(ours, `${run}: ${header}`).toBeGreaterThan(0);
+        expect(ours, `${run}: ${JSON.stringify(o)}${mutation}`).toBeGreaterThan(0);
       }
     }
     expect(reached).toBeGreaterThan(0);
