@@ -74,7 +74,11 @@ function same(a: PdfValue, b: PdfValue, depth = 0): boolean {
     if (!(b instanceof PdfDict) || a.entries.length !== b.entries.length) return false;
     if (!a.entries.every(([k, v], i) => k === b.entries[i][0] && same(v, b.entries[i][1], depth + 1))) return false;
     if (!a.stream || !b.stream) return !a.stream && !b.stream;
-    return bytesEqual(a.stream.data, b.stream.data) || bytesEqual(withoutEol(a.stream.data), withoutEol(b.stream.data));
+    // One reading may hold the end of line before `endstream`, the other not (never strip both: data that
+    // itself ends in an end of line would then compare unequal). The decoded bytes are compared too, below.
+    const x = a.stream.data;
+    const y = b.stream.data;
+    return bytesEqual(x, y) || bytesEqual(withoutEol(x), y) || bytesEqual(x, withoutEol(y));
   }
   return false;
 }
@@ -498,9 +502,24 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
         try {
           // The data is decoded to be measured (and an XML file checked), and not kept.
           const notes: DecodeNotes = {};
-          const decoded = reader.streamData(def, s, extent ? data.subarray(0, length as number) : data, notes);
+          const read = extent ? data.subarray(0, length as number) : data;
+          const decoded = reader.streamData(def, s, read, notes);
           if (notes.oddHex) incomplete('odd-hex');
           size = decoded.length;
+          // Another reading of the stream (by /Length, or up to `endstream`) may hold one more end of line: for
+          // filtered data the decoded bytes must be the same; unfiltered, the sizes differ by that end of line
+          // for a reader that ignores /Length (a difference stated in the documentation).
+          for (const alt of reader.definitionsOf(def.num)) {
+            const other = alt.alternateOf && alt.value instanceof PdfDict ? alt.value.stream?.data : undefined;
+            if (!other || bytesEqual(other, read) || filterNames.length === 0) continue;
+            let same = false;
+            try {
+              same = bytesEqual(reader.streamData(def, s, other), decoded);
+            } catch (error) {
+              if (!(error instanceof PdfToolsError) || error.code === 'TIMEOUT' || error.code === 'ABORTED') throw error;
+            }
+            if (!same) incomplete('alternates');
+          }
           if (isXmlType(mediaType)) xml = yield* checkXml(decoded, () => work.checkpoint());
         } catch (error) {
           const budget = error instanceof PdfToolsError && error.code === 'LIMIT_EXCEEDED' && (error.details.limit === 'maxStreamBytes' || error.details.limit === 'maxInflateBytes');
