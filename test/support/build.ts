@@ -20,8 +20,6 @@ export interface PdfObject {
   stream?: Uint8Array | string;
   /** The `/Length` to write instead of the real one (for tests of wrong lengths), or the text of an indirect one. */
   length?: number | string;
-  /** In an encrypted file: write the stream data as given, not encrypted (for streams with a crypt filter). */
-  plainData?: boolean;
 }
 
 /** Objects stored in one object stream. */
@@ -51,8 +49,8 @@ export interface BuildOptions extends Section {
   version?: string;
   /** Bytes written before `%PDF-`. */
   prefix?: string;
-  /** Standard security handler, revision 6 (AES-256); `extra` is written into the encryption dictionary. */
-  encrypt?: { user: string; owner: string; extra?: string };
+  /** Standard security handler, revision 6 (AES-256). */
+  encrypt?: { user: string; owner: string };
 }
 
 export const latin1 = (text: string): Uint8Array => new Uint8Array(Buffer.from(text, 'latin1'));
@@ -98,7 +96,7 @@ function writeSection(w: Writer, section: Section, crypt: Encryption | undefined
     w.offsets.set(o.num, { type: 1, offset: at, gen });
     if (o.stream !== undefined) {
       let data = typeof o.stream === 'string' ? latin1(o.stream) : o.stream;
-      if (crypt && !o.plainData && !/\/Type\s*\/XRef/.test(o.dict ?? '')) data = crypt.stream(o.num, gen, data);
+      if (crypt && !/\/Type\s*\/XRef/.test(o.dict ?? '')) data = crypt.stream(o.num, gen, data);
       const length = o.length ?? data.length;
       push(w, `<< ${strings(o.num, gen, o.dict ?? '')} /Length ${length} >>\nstream\n`);
       push(w, data);
@@ -217,8 +215,7 @@ export function buildPdf(options: BuildOptions): Uint8Array {
   if (options.encrypt) {
     const maxNum = maxOf([...objects.map((o) => o.num), ...(options.objectStreams ?? []).map((s) => s.num), ...(options.objectStreams ?? []).flatMap((s) => s.members.map((m) => m.num))]);
     crypt = encryptionFor(options.encrypt.user, options.encrypt.owner, maxNum + 1);
-    const dictionary = options.encrypt.extra ? crypt.dictionary.replace(/>>$/, ` ${options.encrypt.extra} >>`) : crypt.dictionary;
-    objects = [...objects, { num: maxNum + 1, body: dictionary }];
+    objects = [...objects, { num: maxNum + 1, body: crypt.dictionary }];
   }
   writeSection(w, { ...options, objects }, crypt, undefined);
   return concat(w.parts);

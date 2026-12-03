@@ -15,7 +15,7 @@
 // conservative: when in doubt the report is not complete.
 
 import { PdfToolsError } from './errors.ts';
-import type { DecodeNotes } from './filters.ts';
+import { inflateWhole } from './filters.ts';
 import type { Definition, Reader } from './reader.ts';
 import { plainText, stringBytes, textOf } from './text.ts';
 import type { EmbeddedFile, EmbeddedFiles } from './types.ts';
@@ -120,6 +120,11 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   const incomplete = (_rule: string): void => {
     complete = false;
   };
+  // ---- the profile: a file that is not encrypted, starts with %PDF- at byte 0 (offsets from there) ----
+  // Encryption and bytes before the header are where readers were seen to differ most (padding of partial
+  // cipher blocks, offsets counted from the file or from the header): such a file is never complete.
+  if (reader.security || reader.trailer.Encrypt !== undefined || reader.trailerDicts().some((t) => t.has('Encrypt'))) incomplete('encrypted');
+  if (reader.headerOffset !== 0) incomplete('header-offset');
   if (unresolved !== 0) incomplete('unresolved');
   // A file that had to be repaired is read from what a rebuilding reader finds, which another reader may not.
   if (reader.repaired) incomplete('repaired');
@@ -162,55 +167,6 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   /** The bytes of a string found, decrypted; null for anything else. */
   const keyBytes = (f: Found): Uint8Array | null => (f.value instanceof PdfString ? stringBytes(reader, f.value, f.holder) : null);
 
-  /**
-   * The encryption dictionary, as readers that check it strictly read it: every entry of the type and size
-   * its revision gives, every crypt filter named one that /CF defines; and an /EFF, if any, the same as
-   * /StmF (readers that ignore /EFF decrypt embedded files with /StmF). This library reads more leniently.
-   */
-  const checkEncryption = (enc: PdfValue): void => {
-    if (!(enc instanceof PdfDict)) {
-      incomplete('encryption-dictionary');
-      return;
-    }
-    const get = (key: string): PdfValue | undefined => {
-      const v = once(enc, key);
-      return v === undefined ? undefined : follow(v, undefined).value;
-    };
-    const num = (v: PdfValue | undefined): v is number => typeof v === 'number' && Number.isInteger(v);
-    const str = (v: PdfValue | undefined, n: number): boolean => v instanceof PdfString && !v.irregular() && v.bytes().length === n;
-    const v = get('V');
-    const r = get('R');
-    const ok =
-      isName(get('Filter'), 'Standard') &&
-      num(v) &&
-      num(r) &&
-      num(get('P')) &&
-      // The version that goes with the revision (pdf.js derives the key from both).
-      ((r === 2 && v === 1) || (r === 3 && (v === 1 || v === 2 || v === 3)) || (r === 4 && v === 4) || ((r === 5 || r === 6) && v === 5)) &&
-      [get('EncryptMetadata')].every((x) => x === undefined || typeof x === 'boolean') &&
-      // The key length in bits: 256 for version 5, else a multiple of 8 from 40 to 128 (pdf.js refuses others).
-      [get('Length')].every((x) => x === undefined || (num(x) && (v === 5 ? x === 256 : x >= 40 && x <= 128 && x % 8 === 0))) &&
-      (r >= 5
-        ? str(get('O'), 48) && str(get('U'), 48) && str(get('OE'), 32) && str(get('UE'), 32) && (r === 5 || str(get('Perms'), 16))
-        : str(get('O'), 32) && str(get('U'), 32));
-    if (!ok) incomplete('encryption-dictionary');
-    if (num(v) && v >= 4) {
-      const cf = get('CF');
-      for (const key of ['StmF', 'StrF', 'EFF']) {
-        const f = get(key);
-        if (f === undefined || isName(f, 'Identity')) continue;
-        const def = f instanceof PdfName && cf instanceof PdfDict ? follow(cf.get(f.name), undefined).value : undefined;
-        const cfm = def instanceof PdfDict ? follow(def.get('CFM'), undefined).value : undefined;
-        if (!(cfm instanceof PdfName) || !['None', 'V2', 'AESV2', 'AESV3'].includes(cfm.name)) incomplete('encryption-dictionary');
-      }
-      const eff = get('EFF');
-      if (eff !== undefined) {
-        const stmf = get('StmF');
-        if (!(eff instanceof PdfName) || !(stmf instanceof PdfName) || eff.name !== stmf.name) incomplete('eff');
-      }
-    }
-  };
-
   /** Whether a structural stream has one /Length, a number (or a reference to one) that is the length of its data. */
   const lengthFits = (d: PdfDict): boolean => {
     const all = d.all('Length');
@@ -233,26 +189,6 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   const pages = follow(once(catalog, 'Pages'), catalogHolder).value;
   if (!(pages instanceof PdfDict) || pages.stream || !isName(follow(once(pages, 'Type'), undefined).value, 'Pages')) incomplete('page-tree');
 
-  // ---- encryption: every trailer names the same encryption dictionary, and, if there is one, the same first
-  // /ID (the file key is made from it). Readers take the newest trailer, or merge the trailers key by key. ----
-  const encrypts = new Set<string>();
-  const ids = new Set<string>();
-  for (const t of reader.trailerDicts()) {
-    const e = t.all('Encrypt');
-    const id = t.all('ID');
-    if (e.length > 1) incomplete('trailer-encrypt');
-    if (id.length > 1) incomplete('trailer-id');
-    const ev = e.at(-1);
-    encrypts.add(ev === undefined || ev === null ? '' : ev instanceof PdfRef ? `${ev.num} ${ev.gen}` : 'direct');
-    const iv = id.at(-1);
-    const first = Array.isArray(iv) ? iv[0] : undefined;
-    // An /ID is an array of two strings; qpdf refuses one with a hex string it reads otherwise.
-    if (iv !== undefined && (!Array.isArray(iv) || iv.length !== 2 || iv.some((x) => !(x instanceof PdfString) || x.irregular()))) incomplete('trailer-id');
-    ids.add(first instanceof PdfString ? Buffer.from(first.bytes()).toString('hex') : iv === undefined ? '' : 'other');
-  }
-  if (encrypts.size > 1 || encrypts.has('direct')) incomplete('trailer-encrypt');
-  if (reader.security && ids.size > 1) incomplete('trailer-id');
-  if (reader.security) checkEncryption(follow(reader.trailer.Encrypt, undefined).value);
   // Cross-reference streams: data said to be in another file, or not as long as the entries declare, are
   // refused or read otherwise by strict readers.
   if (reader.xrefStreamSizes) incomplete('xref-stream');
@@ -406,6 +342,43 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   const entries: Entry[] = [];
   const owners = new Map<number, number>();
   let decoding = true;
+  interface Measured {
+    size: number | null;
+    xml: EmbeddedFile['xml'];
+    /** Flate data that is not one whole zlib stream: readers extract different bytes from it. */
+    flateDiffers: boolean;
+  }
+  const measuredStreams = new Map<Definition, Measured>();
+  /**
+   * The size of a stream's data once decoded, and the XML check of it. In a file that may be complete, Flate
+   * data is read as one whole zlib stream; data readers read differently is measured as this library reads it.
+   * A decoder that fails has done work the budget does not count: after one, nothing more is decoded, so many
+   * such files cannot add up.
+   */
+  const measure = function* (def: Definition, s: PdfDict, read: Uint8Array, flate: boolean, mediaType: string | null): Generator<void, Measured, void> {
+    const result: Measured = { size: null, xml: null, flateDiffers: false };
+    if (!decoding) return result;
+    try {
+      let decoded: Uint8Array | undefined;
+      if (flate && !reader.security) {
+        try {
+          decoded = inflateWhole(read, work);
+        } catch (error) {
+          if (!(error instanceof PdfToolsError) || error.code !== 'DAMAGED') throw error;
+          result.flateDiffers = true;
+        }
+      }
+      // The data is decoded to be measured (and an XML file checked), and not kept.
+      decoded ??= reader.streamData(def, s, read);
+      result.size = decoded.length;
+      if (isXmlType(mediaType)) result.xml = yield* checkXml(decoded, () => work.checkpoint());
+    } catch (error) {
+      const budget = error instanceof PdfToolsError && error.code === 'LIMIT_EXCEEDED' && (error.details.limit === 'maxStreamBytes' || error.details.limit === 'maxInflateBytes');
+      if (!(error instanceof PdfToolsError) || (error.code !== 'DAMAGED' && !budget)) throw error;
+      decoding = false;
+    }
+    return result;
+  };
   for (const spec of specs) {
     yield;
     const d = spec.dict;
@@ -494,59 +467,26 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       const data = s.stream!.data;
       const extent = typeof length === 'number' && Number.isSafeInteger(length) && length >= 0 && length <= data.length && eolAfter(data, length);
       if (!extent) incomplete('extent');
-      // Filters and their parameters are read through references: those objects are used too.
-      const filterNames: string[] = [];
-      for (const key of ['Filter', 'DecodeParms', 'DP']) {
-        const fv = follow(once(s, key), def);
-        const list = Array.isArray(fv.value) ? fv.value.map((x) => follow(x, fv.holder).value) : [fv.value];
-        if (key === 'Filter') for (const x of list) if (x instanceof PdfName) filterNames.push(x.name);
-      }
-      // A /Crypt filter decides how the data is decrypted; readers apply it differently, or not at all.
-      if (filterNames.includes('Crypt')) incomplete('crypt-filter');
-      // /Filter written directly: a name, or an array of names (readers resolve references in it differently).
+      // The profile: no filter, or one whole /FlateDecode stream, written directly (not /Fl, which is meant for
+      // inline images). Every other filter or chain was seen, or can be expected, to be read differently.
       const filter = once(s, 'Filter');
-      if (filter !== undefined && filter !== null && !(filter instanceof PdfName) && !(Array.isArray(filter) && filter.every((x) => x instanceof PdfName))) {
-        incomplete('filter-form');
-      }
+      const flate = isName(filter, 'FlateDecode') || (Array.isArray(filter) && filter.length === 1 && isName(filter[0], 'FlateDecode'));
+      if (filter !== undefined && filter !== null && !flate) incomplete('filter');
       // Decode parameters: readers apply them differently (partial rows, a shape that is not /Filter's, indirect
       // or non-integer values, /DP), and an embedded file never needs them. Only null, or an array of nulls.
       for (const key of ['DecodeParms', 'DP']) {
         const parms = once(s, key);
         if (parms !== undefined && parms !== null && !(Array.isArray(parms) && parms.every((x) => x === null))) incomplete('decode-parms');
       }
-      let size: number | null = null;
-      let xml: EmbeddedFile['xml'] = null;
-      if (decoding) {
-        try {
-          // The data is decoded to be measured (and an XML file checked), and not kept.
-          const notes: DecodeNotes = {};
-          const read = extent ? data.subarray(0, length as number) : data;
-          const decoded = reader.streamData(def, s, read, notes);
-          if (notes.oddHex) incomplete('odd-hex');
-          size = decoded.length;
-          // Another reading of the stream (by /Length, or up to `endstream`) may hold one more end of line: for
-          // filtered data the decoded bytes must be the same; unfiltered, the sizes differ by that end of line
-          // for a reader that ignores /Length (a difference stated in the documentation).
-          for (const alt of reader.definitionsOf(def.num)) {
-            const other = alt.alternateOf && alt.value instanceof PdfDict ? alt.value.stream?.data : undefined;
-            if (!other || bytesEqual(other, read) || filterNames.length === 0) continue;
-            let same = false;
-            try {
-              same = bytesEqual(reader.streamData(def, s, other), decoded);
-            } catch (error) {
-              if (!(error instanceof PdfToolsError) || error.code === 'TIMEOUT' || error.code === 'ABORTED') throw error;
-            }
-            if (!same) incomplete('alternates');
-          }
-          if (isXmlType(mediaType)) xml = yield* checkXml(decoded, () => work.checkpoint());
-        } catch (error) {
-          const budget = error instanceof PdfToolsError && error.code === 'LIMIT_EXCEEDED' && (error.details.limit === 'maxStreamBytes' || error.details.limit === 'maxInflateBytes');
-          if (!(error instanceof PdfToolsError) || (error.code !== 'DAMAGED' && !budget)) throw error;
-          // A decoder that fails has done work the budget does not count: after one, nothing more is decoded,
-          // so many such files cannot add up.
-          decoding = false;
-        }
+      // Decoded and checked once per stream, however many file specifications or /EF entries give it: the work
+      // is then bounded by maxInflateBytes for compressed data and by the size of the input for the rest.
+      let measured = measuredStreams.get(def);
+      if (!measured) {
+        measured = yield* measure(def, s, extent ? data.subarray(0, length as number) : data, flate, mediaType);
+        measuredStreams.set(def, measured);
       }
+      const { size, xml } = measured;
+      if (measured.flateDiffers) incomplete('flate');
       if (size === null) incomplete('not-decoded');
       entries.push({
         spec,

@@ -15,7 +15,7 @@
 import { endsToken, offsetsOf, firstAtLeast, intAt, isDelimiter, isDigit, isWhite, keywordAt, skipSpace } from './bytes.ts';
 import { decryptStream, openSecurity, revisionOf, type SecurityHandler } from './crypt.ts';
 import { damaged, PdfToolsError } from './errors.ts';
-import { decode, filtersOf, type DecodeNotes } from './filters.ts';
+import { decode, filtersOf } from './filters.ts';
 import { Lexer, mergeEnds, pdfNumber, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
 import { isName, PdfDict, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
@@ -1136,14 +1136,14 @@ export class Reader {
   }
 
   /** The decoded data of stream `dict` of definition `d`, decrypted when the file is encrypted. */
-  streamData(d: Definition | undefined, dict: PdfDict, raw?: Uint8Array, notes?: DecodeNotes): Uint8Array {
+  streamData(d: Definition | undefined, dict: PdfDict, raw?: Uint8Array): Uint8Array {
     const resolve = (v: PdfValue | undefined): PdfValue => this.resolve(v);
     let { names, parms } = filtersOf(dict, resolve);
     let data = raw ?? dict.stream!.data;
     if (d && this.security && this.encrypted(d)) {
       ({ data, names, parms } = decryptStream(this.security, d.num, d.gen, dict, data, names, parms, resolve));
     }
-    return decode(data, names, parms, this.work, notes);
+    return decode(data, names, parms, this.work);
   }
 
   // ---- 3. object streams ----

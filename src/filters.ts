@@ -77,6 +77,28 @@ function inflate(data: Uint8Array, work: Work): Uint8Array {
   return out.byteOffset === 0 && out.buffer.byteLength === out.length ? new Uint8Array(out.buffer) : new Uint8Array(out);
 }
 
+/**
+ * Flate data read as one whole zlib stream: header, final block and Adler-32 checksum, as every reader reads
+ * it alike (bytes after it are ignored by all). Throws `DAMAGED` for data that ends early, a wrong checksum, a
+ * preset dictionary or a header that is not zlib, where readers extract different bytes; the limits as
+ * `inflate` does. Used only to check embedded files; the streams the library reads use `inflate`.
+ */
+export function inflateWhole(data: Uint8Array, work: Work): Uint8Array {
+  const { room, limit } = work.inflateRoom();
+  let out: Buffer;
+  try {
+    out = inflateSync(data, { maxOutputLength: Math.max(1, room) });
+  } catch (error) {
+    if ((error as { code?: string }).code === 'ERR_BUFFER_TOO_LARGE' || error instanceof RangeError) {
+      throw limitError(limit, work.limits[limit], 'a stream decompresses to too many bytes');
+    }
+    throw damaged('compressed data');
+  }
+  if (out.length > room) throw limitError(limit, work.limits[limit], 'a stream decompresses to too many bytes');
+  work.inflate(out.length);
+  return out.byteOffset === 0 && out.buffer.byteLength === out.length ? new Uint8Array(out.buffer) : new Uint8Array(out);
+}
+
 function lzw(data: Uint8Array, earlyChange: number, work: Work): Uint8Array {
   const out = new Out(work, data.length * 3);
   // Each code is an earlier output range: where it starts and how long it is (codes 258 and up), so a
@@ -130,13 +152,7 @@ function lzw(data: Uint8Array, earlyChange: number, work: Work): Uint8Array {
   return out.done();
 }
 
-/** What decoding noticed that readers read differently, for a caller that asks. */
-export interface DecodeNotes {
-  /** ASCIIHex data with an odd number of digits: the standard reads the last as followed by 0, pdf.js drops it. */
-  oddHex?: boolean;
-}
-
-function asciiHex(data: Uint8Array, work: Work, notes?: DecodeNotes): Uint8Array {
+function asciiHex(data: Uint8Array, work: Work): Uint8Array {
   const out = new Out(work, data.length / 2 + 1);
   let high = -1;
   for (const c of data) {
@@ -150,10 +166,7 @@ function asciiHex(data: Uint8Array, work: Work, notes?: DecodeNotes): Uint8Array
       high = -1;
     }
   }
-  if (high >= 0) {
-    out.push(high * 16);
-    if (notes) notes.oddHex = true;
-  }
+  if (high >= 0) out.push(high * 16);
   return out.done();
 }
 
@@ -279,7 +292,7 @@ export function filtersOf(dict: PdfDict, resolve: (v: PdfValue | undefined) => P
 }
 
 /** Decodes `data` through `names` (in order), within the budget. */
-export function decode(data: Uint8Array, names: string[], parms: (PdfDict | undefined)[], work: Work, notes?: DecodeNotes): Uint8Array {
+export function decode(data: Uint8Array, names: string[], parms: (PdfDict | undefined)[], work: Work): Uint8Array {
   let out = data;
   names.forEach((name, i) => {
     const parm = parms[i];
@@ -294,7 +307,7 @@ export function decode(data: Uint8Array, names: string[], parms: (PdfDict | unde
         break;
       case 'ASCIIHexDecode':
       case 'AHx':
-        out = asciiHex(out, work, notes);
+        out = asciiHex(out, work);
         break;
       case 'ASCII85Decode':
       case 'A85':
