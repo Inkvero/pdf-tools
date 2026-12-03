@@ -5,7 +5,7 @@
 // reports, and when it says the report is complete.
 
 import { open, type EInvoiceClaim, type EmbeddedFile, type EmbeddedFiles, type Inspection, type OpenOptions } from '../src/index.ts';
-import { deflateRawSync, deflateSync } from 'node:zlib';
+import { deflateRawSync, deflateSync, inflateSync } from 'node:zlib';
 import { appendUpdate, doc, flate, latin1 } from './support/build.ts';
 import {
   attachmentDoc,
@@ -1185,9 +1185,10 @@ function runLength(b: Uint8Array): Uint8Array {
 }
 
 describe('files qpdf reads otherwise at their end', () => {
-  it('up to about 1 KB after the last %%EOF: complete', async () => {
+  it('data after the last %%EOF (readers that look for startxref from the end find another, or none)', async () => {
     const r = await report(new Uint8Array(Buffer.concat([Buffer.from(invoiceDoc(FACTUR)), Buffer.from(`\n${'x'.repeat(900)}\n`)])));
-    expect(r.files.complete).toBe(true);
+    expect(r.files.files).toEqual([file('factur-x.xml')]);
+    expect(r.files.complete).toBe(false);
   });
 
   it('more than 1 KB after the last startxref (qpdf no longer finds it, and rebuilds the file)', async () => {
@@ -1228,6 +1229,291 @@ describe('numbers qpdf reads otherwise', () => {
     const last = t.lastIndexOf('trailer');
     const size = /\/Size (\d\d)/.exec(t.slice(last))!;
     const r = await report(latin1(t.slice(0, last) + t.slice(last).replace(size[0], '/Size 10')));
+    expect(r.files.complete).toBe(false);
+  });
+});
+
+/** `bytes` with `from` replaced by `to`, which must be as long (no offset moves). */
+function swap(bytes: Uint8Array, from: string, to: string): Uint8Array {
+  const t = Buffer.from(bytes).toString('latin1');
+  expect(t).toContain(from);
+  expect(to.length).toBe(from.length);
+  return latin1(t.replace(from, to));
+}
+
+/** `bytes` with its last `%%EOF` and what follows replaced by `ending`. */
+const ending = (bytes: Uint8Array, end: string): Uint8Array => {
+  const t = Buffer.from(bytes).toString('latin1');
+  return latin1(t.slice(0, t.lastIndexOf('%%EOF')) + end);
+};
+
+describe('the end of the file: startxref, its number, %%EOF, at most one end of line', () => {
+  it.each([
+    ['LF', '%%EOF\n'],
+    ['CR LF', '%%EOF\r\n'],
+    ['CR', '%%EOF\r'],
+    ['nothing', '%%EOF'],
+  ])('the end marker followed by %s: complete', async (_name, end) => {
+    const r = await report(ending(invoiceDoc(FACTUR), end));
+    expect(r.files.complete).toBe(true);
+  });
+
+  it.each([
+    ['a comment holding another startxref', '%%EOF\n% startxref 99999\n'],
+    ['a comment', '%%EOF\n% end\n'],
+    ['two ends of line', '%%EOF\n\n'],
+    ['a space', '%%EOF \n'],
+    ['a NUL byte', '%%EOF\n\u0000'],
+  ])('the end marker followed by %s', async (_name, end) => {
+    const r = await report(ending(invoiceDoc(FACTUR), end));
+    expect(r.files.files).toEqual([file('factur-x.xml')]);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('no %%EOF', async () => {
+    const r = await report(ending(invoiceDoc(FACTUR), ''));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a startxref in a comment after the one the file is read from (qpdf takes the last one it finds)', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const at = t.lastIndexOf('startxref');
+    const r = await report(latin1(`${t.slice(0, at)}startxref\n${/startxref\n(\d+)/.exec(t.slice(at))![1]}\n%startxref\n9\n%%EOF\n`));
+    expect(r.files.complete).toBe(false);
+  });
+});
+
+describe('file-wide syntax: every definition, read or not, has one reading', () => {
+  /** An invoice with one further object that nothing refers to. */
+  const withObject = (body: string): Uint8Array => invoiceDoc(FACTUR, { objects: [{ num: 40, body }] });
+
+  it('a further object written plainly: complete', async () => {
+    const r = await report(withObject('<< /A (text \\(x\\) \\101\\n) /B <41 42> /C [1 -2 +3 .5 4. -.5 3 0 R] /D true /E null >>'));
+    expect(r.files.complete).toBe(true);
+  });
+
+  it.each([
+    ['a literal string with an unknown escape', '<< /A (a\\qb) >>'],
+    ['a literal string with an octal escape above \\377', '<< /A (\\501) >>'],
+    ['a hex string with a character that is not a hex digit', '<< /A <4G> >>'],
+    ['a control byte between tokens', '[\u0006 1]'],
+    ['a control byte in a name', '<< /A\u0001b 1 >>'],
+    ['a DEL byte between tokens', '[\u007f 1]'],
+    ['an unknown word', '[1 foo 2]'],
+    ['a key that is not a name', '<< 1 2 /A 3 >>'],
+    ['R glued to the generation', '[3 0R]'],
+    ['a reference with a real number', '[3.0 0 R]'],
+    ['a number with two points', '[1.2.3]'],
+    ['a number with two signs', '[--1]'],
+    ['a stray closing bracket', '<< /A 1 ] >>'],
+    ['a brace', '[{ 1 }]'],
+  ])('%s, in an object nothing refers to', async (_name, body) => {
+    const r = await report(withObject(body));
+    expect(r.files.files).toEqual([file('factur-x.xml')]);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a hex string with a character that is not a hex digit, in a file specification (/H)', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', specExtra: '/H <0G>' }], xmp: invoiceXmp() }));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a header with a vertical tab, of an object nothing refers to', async () => {
+    const r = await report(swap(withObject('<< /A 1 >>'), '\n40 0 obj', '\n40\u000b0 obj'));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a further object in an object stream, with an unknown word', async () => {
+    const bytes = attachmentDoc({
+      attachments: [{ name: 'factur-x.xml' }],
+      xmp: invoiceXmp(),
+      objectStream: true,
+      objects: [],
+    });
+    const plain = attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], xmp: invoiceXmp(), objectStream: true });
+    expect((await report(plain)).files.complete).toBe(true);
+    const r = await report(
+      doc({
+        catalog: ' /Names << /EmbeddedFiles 10 0 R >>',
+        objects: [{ num: 21, dict: '/Type /EmbeddedFile /Subtype /text#2Fxml', stream: 'abc' }],
+        objectStreams: [{ num: 60, members: [{ num: 10, body: '<< /Names [(a.xml) 20 0 R] >>' }, { num: 20, body: '<< /Type /Filespec /F (a.xml) /UF (a.xml) /EF << /F 21 0 R >> >>' }, { num: 22, body: '[1 foo 2]' }] }],
+      }),
+    );
+    expect(bytes.length).toBeGreaterThan(0);
+    expect(r.files.files.map((f) => f.name)).toEqual(['a.xml']);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('the same object stream without the unknown word: complete', async () => {
+    const r = await report(
+      doc({
+        catalog: ' /Names << /EmbeddedFiles 10 0 R >>',
+        objects: [{ num: 21, dict: '/Type /EmbeddedFile /Subtype /text#2Fxml', stream: 'abc' }],
+        objectStreams: [{ num: 60, members: [{ num: 10, body: '<< /Names [(a.xml) 20 0 R] >>' }, { num: 20, body: '<< /Type /Filespec /F (a.xml) /UF (a.xml) /EF << /F 21 0 R >> >>' }, { num: 22, body: '[1 2]' }] }],
+      }),
+    );
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('a trailer with an unknown word as a value', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const trailer = /trailer\n<< (\/Size \d+) (\/Root 1 0 R) +>>/.exec(t)!;
+    const r = await report(latin1(t.replace(trailer[0], `trailer\n<< ${trailer[1]} ${trailer[2]} /X foo >>`)));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a cross-reference stream whose /ID holds a character that is not a hex digit', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR, { xref: 'stream' })).toString('latin1');
+    const r = await report(latin1(t.replace('/Type /XRef', '/ID [<0G> <00>] /Type /XRef')));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an object found only inside the data of another stream (a reader that rebuilds the file finds it)', async () => {
+    const r = await report(invoiceDoc(FACTUR, { objects: [{ num: 40, dict: '/Type /X', stream: '\n41 0 obj\n<< /A 1 >>\nendobj\n' }] }));
+    expect(r.inspection.structure.hiddenObjects).toBeGreaterThan(0);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a cross-reference stream entry of a type other than 0, 1 or 2 (readers drop it, or refuse the file)', async () => {
+    const bytes = invoiceDoc(FACTUR, { xref: 'stream' });
+    const r = await report(retypeXrefRow(bytes, 5, 3));
+    expect(r.files.files).toEqual([file('factur-x.xml')]);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('the same cross-reference stream with the row rewritten as free: complete', async () => {
+    const r = await report(retypeXrefRow(invoiceDoc(FACTUR, { xref: 'stream' }), 5, 0));
+    expect(r.files.complete).toBe(true);
+  });
+});
+
+/** The file with the type of the cross-reference stream row for `num` set to `type` (rows of W [1 4 2], from 0). */
+function retypeXrefRow(bytes: Uint8Array, num: number, type: number): Uint8Array {
+  const t = Buffer.from(bytes).toString('latin1');
+  const m = /(\d+ 0 obj\n<< \/Type \/XRef [^]*?\/Length )(\d+)( >>\nstream\n)/.exec(t)!;
+  const start = m.index + m[0].length;
+  const rows = Buffer.from(inflateSync(Buffer.from(bytes.subarray(start, start + Number(m[2])))));
+  rows[num * 7] = type;
+  const data = deflateSync(rows);
+  return new Uint8Array(Buffer.concat([Buffer.from(t.slice(0, m.index) + m[1] + data.length + m[3], 'latin1'), data, Buffer.from(t.slice(start + Number(m[2])), 'latin1')]));
+}
+
+describe('names written so that readers read them differently', () => {
+  it.each([
+    ['an unknown escape', '(\\q.xml)', 'q.xml'],
+    ['an octal escape above \\377', '(\\501.xml)', 'A.xml'],
+  ])('a file name with %s', async (_name, written, read) => {
+    const r = await report(attachmentDoc({ attachments: [{ name: read, f: written, uf: written, key: written }] }));
+    expect(r.files.files.map((f) => f.name)).toEqual([read]);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a UTF-16 name with a second byte order mark inside', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: '﻿a', f: '<FEFFFEFF0061>', uf: '<FEFFFEFF0061>', key: '<FEFFFEFF0061>' }] }));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it.each([
+    ['empty', '()'],
+    ['a byte order mark only', '<FEFF>'],
+  ])('a name that is %s counts as no name', async (_name, written) => {
+    const r = await report(attachmentDoc({ attachments: [{ name: '', f: written, uf: written, key: written }] }));
+    expect(r.files.files.map((f) => f.name)).toEqual([null]);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a document information title with an unknown escape is read as before', async () => {
+    const pdf = await open(doc({ trailer: '/Info 4 0 R', objects: [{ num: 4, body: '<< /Title (a\\qb\\501) >>' }] }));
+    expect(pdf.readMetadata().info.Title).toBe('aqbA');
+  });
+});
+
+describe('the trailer /Size', () => {
+  const sizeOf = (t: string): RegExpExecArray => /\/Size (\d+)/.exec(t.slice(t.lastIndexOf('trailer')))!;
+
+  it.each([
+    ['missing', (n: string) => ' '.repeat(6 + n.length)],
+    ['a real number', (n: string) => `/Size ${n.slice(1)}.0`],
+    ['written with a sign', (n: string) => `/Size +${n.slice(1)}`],
+    ['a reference', (n: string) => `/Size ${'4 0 R'.padStart(n.length)}`.slice(0, 6 + n.length)],
+  ])('%s in the newest trailer', async (_name, to) => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const size = sizeOf(t);
+    const r = await report(latin1(t.replace(size[0], to(size[1]).padEnd(size[0].length))));
+    expect(r.files.files).toEqual([file('factur-x.xml')]);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a real number in an older trailer the chain uses', async () => {
+    const page = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>';
+    const base = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const size = sizeOf(base);
+    const older = latin1(base.replace(size[0], `/Size ${size[1].slice(1)}.0`.padEnd(size[0].length)));
+    const r = await report(appendUpdate(older, { objects: [{ num: 3, body: page }] }));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('the highest object number read equal to /Size (qpdf ignores that object)', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const size = sizeOf(t);
+    const r = await report(latin1(t.replace(size[0], `/Size ${String(streamNum(0)).padStart(size[1].length, '0')}`)));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an object stream whose number is not below the newest /Size, its members below it', async () => {
+    const page = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>';
+    const base = attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], xmp: invoiceXmp(), objectStream: true });
+    const t = Buffer.from(appendUpdate(base, { objects: [{ num: 3, body: page }] })).toString('latin1');
+    const last = t.lastIndexOf('trailer');
+    expect(t.slice(last)).toContain('/Size 62');
+    expect((await report(latin1(t))).files.complete).toBe(true);
+    const r = await report(latin1(t.slice(0, last) + t.slice(last).replace('/Size 62', '/Size 60')));
+    expect(r.files.complete).toBe(false);
+  });
+});
+
+describe('the end of line before endstream', () => {
+  const plainDoc = (): Uint8Array => attachmentDoc({ attachments: [{ name: 'a.csv', content: 'abcd', plain: true, mediaType: 'text/csv' }] });
+
+  it.each([
+    ['LF', 'abcd\nendstream'],
+    ['CR LF', 'abc\r\nendstream'],
+    ['CR', 'abcd\rendstream'],
+  ])('one end of line (%s) after the /Length bytes: complete', async (_name, to) => {
+    const length = /^[a-z]+/.exec(to)![0].length;
+    const r = await report(swap(swap(plainDoc(), '/Length 4', `/Length ${length}`), 'abcd\nendstream', to));
+    expect(r.files.files[0].size).toBe(length);
+    expect(r.files.complete).toBe(true);
+  });
+
+  it.each([
+    ['two LF', 'ab\n\nendstream'],
+    ['a space then LF', 'ab \nendstream'],
+    ['LF then a space', 'ab\n endstream'],
+    ['CR LF LF', 'a\r\n\nendstream'],
+  ])('%s between the /Length bytes and endstream (MuPDF reads the data longer)', async (_name, to) => {
+    const length = /^[a-z]+/.exec(to)![0].length;
+    const r = await report(swap(swap(plainDoc(), '/Length 4', `/Length ${length}`), 'abcd\nendstream', to));
+    expect(r.files.files[0].size).toBe(length);
+    expect(r.files.complete).toBe(false);
+  });
+});
+
+describe('/EF and the names of a file specification', () => {
+  it('/EF with /UF in a file specification without /UF (MuPDF does not take the stream)', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', uf: null }], xmp: invoiceXmp() }));
+    expect(r.files.files.map((f) => f.name)).toEqual(['factur-x.xml']);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('/EF with /F only in a file specification without /UF: complete', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', uf: null, ef: '<< /F $S 0 R >>' }], xmp: invoiceXmp() }));
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('/Filter null on an embedded stream', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'a.csv', content: 'abc', plain: true, mediaType: 'text/csv', streamExtra: '/Filter null' }] }));
+    expect(r.files.files[0].size).toBe(3);
     expect(r.files.complete).toBe(false);
   });
 });
