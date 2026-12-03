@@ -5,7 +5,7 @@
 // reports, and when it says the report is complete.
 
 import { open, type EInvoiceClaim, type EmbeddedFile, type EmbeddedFiles, type Inspection, type OpenOptions } from '../src/index.ts';
-import { appendUpdate, doc, latin1 } from './support/build.ts';
+import { appendUpdate, doc, flate, latin1 } from './support/build.ts';
 import {
   attachmentDoc,
   type Attachment,
@@ -1043,6 +1043,52 @@ describe('readings other readers make: structure that strict readers refuse', ()
   it('a catalog whose /Pages is not a page tree node', async () => {
     const r = await report(edit(invoiceDoc(FACTUR), '/Pages 2 0 R', '/Pages 3 0 R'));
     expect(r.inspection.pages).toBe(1);
+    expect(r.files.complete).toBe(false);
+  });
+});
+
+describe('readings other readers make: decode parameters', () => {
+  // pdf.js and qpdf apply decode parameters differently (partial rows, parameters that do not have the shape of
+  // /Filter, indirect or non-integer values, /DP): an embedded file needs none, so any makes it not complete.
+  const xml = Buffer.from(INVOICE_XML);
+  const pngRows = (cols: number): Uint8Array => {
+    const out: number[] = [];
+    for (let i = 0; i < xml.length; i += cols) out.push(0, ...xml.subarray(i, i + cols));
+    return flate(new Uint8Array(out));
+  };
+  const one = (streamExtra: string, raw: Uint8Array, objects: { num: number; body: string }[] = []): Uint8Array =>
+    attachmentDoc({ attachments: [{ name: 'factur-x.xml', raw, streamExtra }], xmp: invoiceXmp(), objects });
+  const plainFlate = flate(xml);
+
+  it.each([
+    ['no parameters', '/Filter /FlateDecode', plainFlate],
+    ['/DecodeParms null', '/Filter /FlateDecode /DecodeParms null', plainFlate],
+    ['an array filter with null parameters', '/Filter [/FlateDecode] /DecodeParms [null]', plainFlate],
+  ])('%s: complete', async (_name, extra, raw) => {
+    const r = await report(one(extra, raw));
+    expect(r.files.files[0].size).toBe(XML_SIZE);
+    expect(r.files.complete).toBe(true);
+  });
+
+  it.each([
+    ['a PNG predictor over whole rows', `/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns ${xml.length} >>`, pngRows(xml.length)],
+    ['a PNG predictor over a partial last row', '/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 7 >>', pngRows(7)],
+    ['a TIFF predictor', '/Filter /FlateDecode /DecodeParms << /Predictor 2 /Columns 1 >>', plainFlate],
+    ['a predictor of 1 (none)', '/Filter /FlateDecode /DecodeParms << /Predictor 1 >>', plainFlate],
+    ['an empty parameter dictionary', '/Filter /FlateDecode /DecodeParms << >>', plainFlate],
+    ['a parameter dictionary for an array filter', `/Filter [/FlateDecode] /DecodeParms << /Predictor 12 /Columns ${xml.length} >>`, pngRows(xml.length)],
+    ['a parameter array for a name filter', `/Filter /FlateDecode /DecodeParms [<< /Predictor 12 /Columns ${xml.length} >>]`, pngRows(xml.length)],
+    ['parameters by reference', '/Filter /FlateDecode /DecodeParms 40 0 R', pngRows(xml.length), [{ num: 40, body: `<< /Predictor 12 /Columns ${xml.length} >>` }]],
+    ['a predictor by reference', `/Filter /FlateDecode /DecodeParms << /Predictor 40 0 R /Columns ${xml.length} >>`, pngRows(xml.length), [{ num: 40, body: '12' }]],
+    ['a predictor that is not an integer', `/Filter /FlateDecode /DecodeParms << /Predictor 12.0 /Columns ${xml.length} >>`, pngRows(xml.length)],
+    ['a negative predictor', '/Filter /FlateDecode /DecodeParms << /Predictor -12 /Columns 4 >>', plainFlate],
+    ['/DP instead of /DecodeParms', `/Filter /FlateDecode /DP << /Predictor 12 /Columns ${xml.length} >>`, pngRows(xml.length)],
+    ['a filter by reference', '/Filter 40 0 R', plainFlate, [{ num: 40, body: '/FlateDecode' }]],
+    ['a filter array by reference', '/Filter 40 0 R', plainFlate, [{ num: 40, body: '[/FlateDecode]' }]],
+    ['a filter name by reference in an array', '/Filter [40 0 R]', plainFlate, [{ num: 40, body: '/FlateDecode' }]],
+  ] as [string, string, Uint8Array, { num: number; body: string }[]?][])('%s: not complete', async (_name, extra, raw, objects) => {
+    const r = await report(one(extra, raw, objects ?? []));
+    expect(r.files.files).toHaveLength(1);
     expect(r.files.complete).toBe(false);
   });
 });
