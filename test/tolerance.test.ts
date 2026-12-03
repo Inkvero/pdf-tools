@@ -30,11 +30,11 @@ async function deletions(): Promise<{ name: string; bytes: Uint8Array }[]> {
     ['a font', (d) => d.context.enumerateIndirectObjects().find(([, o]) => (o as { get?: (k: PDFName) => unknown }).get?.(PDFName.of('Type')) === PDFName.of('Font'))?.[0]],
     ['the page', (d) => d.getPage(0).ref],
     ['the AcroForm', (d) => d.catalog.get(PDFName.of('AcroForm')) as PDFRef],
-    ['a widget appearance', (d) => d.context.enumerateIndirectObjects().find(([, o]) => (o as { get?: (k: PDFName) => unknown }).get?.(PDFName.of('Subtype')) === PDFName.of('Form'))?.[0]],
+    ['a widget appearance', (d) => d.context.enumerateIndirectObjects().find(([, o]) => (o as { dict?: { get(k: PDFName): unknown } }).dict?.get(PDFName.of('Subtype')) === PDFName.of('Form'))?.[0]],
   ];
   for (const [name, pick] of targets) {
     for (const useObjectStreams of [false, true]) {
-      const d = await richDoc();
+      const d = await PDFDocument.load(await (await richDoc()).save({ useObjectStreams: false }));
       const ref = pick(d);
       if (!ref) throw new Error(`nothing to delete: ${name}`);
       d.context.delete(ref);

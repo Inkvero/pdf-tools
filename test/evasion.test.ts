@@ -12,11 +12,11 @@ import { expectActive } from './support/kinds.ts';
 import { expectCode } from './support/tools.ts';
 import { mismatchFile, streamFile } from './support/streams.ts';
 
-/** Expects the launch action to be counted, or the file refused as DAMAGED. */
+/** Expects the launch action to be counted, the reference to it to count as unresolved, or the file refused as DAMAGED. */
 async function countedOrRefused(bytes: Uint8Array): Promise<Inspection | undefined> {
   try {
     const r = await inspect(bytes);
-    expect(r.active.launch).toBeGreaterThanOrEqual(1);
+    expect(r.active.launch + r.active.unresolved).toBeGreaterThanOrEqual(1);
     return r;
   } catch (error) {
     expect(error).toBeInstanceOf(PdfToolsError);
@@ -63,15 +63,25 @@ describe('objects pdf-lib cannot parse but other readers may', () => {
 });
 
 describe('cross-reference entries that do not lead to their object', () => {
-  it('an entry pointing at no object header is DAMAGED', async () => {
+  it('an entry pointing at no object header: read from what the scan finds, repaired', async () => {
     const data = 'just some data here';
-    const bytes = rawPdf(`${core}5 0 obj\n<< /Length ${data.length} >>\nstream\n${data}\nendstream\nendobj\n`, { ...coreEntries, 5: '5 0 obj', 4: 'some data' });
-    await expectCode(inspect(bytes), 'DAMAGED');
+    const bytes = rawPdf(`${core}4 0 obj\n${launch}\nendobj\n5 0 obj\n<< /Length ${data.length} >>\nstream\n${data}\nendstream\nendobj\n`, { ...coreEntries, 5: '5 0 obj', 4: 'some data' });
+    const r = await inspect(bytes);
+    expectActive(r, { launch: 1 });
+    expect(r.structure.repaired).toBe(true);
   });
 
-  it('an entry pointing at another object is DAMAGED', async () => {
+  it('an entry pointing at no object, the object missing: the reference counts as unresolved', async () => {
+    const data = 'just some data here';
+    const bytes = rawPdf(`${core}5 0 obj\n<< /Length ${data.length} >>\nstream\n${data}\nendstream\nendobj\n`, { ...coreEntries, 5: '5 0 obj', 4: 'some data' });
+    expectActive(await inspect(bytes), { unresolved: 1 });
+  });
+
+  it('an entry pointing at another object: that object is read under both numbers', async () => {
     const bytes = rawPdf(`${core}4 0 obj\n${launch}\nendobj\n`, { ...coreEntries, 4: '3 0 obj' });
-    await expectCode(inspect(bytes), 'DAMAGED');
+    const r = await inspect(bytes);
+    expectActive(r, { launch: 1 });
+    expect(r.structure.repaired).toBe(true);
   });
 
   it('free entries and entries with leading whitespace are fine', async () => {
@@ -146,28 +156,43 @@ describe('object streams and cross-reference streams written loosely', () => {
   });
 });
 
-describe('nothing reachable is skipped silently', () => {
-  it('a reference from the catalog to an object that does not exist is DAMAGED', async () => {
-    await expectCode(inspect(rawPdf(core.replace('/Pages 2 0 R', '/Pages 2 0 R /OpenAction 5 0 R'), coreEntries)), 'DAMAGED');
+describe('more loosely written object streams', () => {
+  it('an object stream typed /XRef without /W', async () => {
+    expectActive(await inspect(streamFile({ objStmType: '/Type /XRef' })), { javascript: 1, openAction: 1 });
   });
 
-  it('a reference from an annotation to an object that does not exist is DAMAGED', async () => {
-    await expectCode(inspect(rawPdf(core, coreEntries)), 'DAMAGED'); // /A 4 0 R, and no object 4
+  it('a /Length by reference that is shorter than the data, with no endstream there: read to endstream', async () => {
+    expectActive(await inspect(streamFile({ compress: false, indirectLength: true, lengthValue: 10 })), { javascript: 1, openAction: 1 });
+  });
+});
+
+describe('nothing reachable is skipped silently', () => {
+  it('an open action that refers to an object that does not exist counts as unresolved', async () => {
+    expectActive(await inspect(rawPdf(core.replace('/Pages 2 0 R', '/Pages 2 0 R /OpenAction 5 0 R'), coreEntries)), { unresolved: 2 });
+  });
+
+  it('an annotation action that refers to an object that does not exist counts as unresolved', async () => {
+    expectActive(await inspect(rawPdf(core, coreEntries)), { unresolved: 1 }); // /A 4 0 R, and no object 4
   });
 
   it('a compressed-object entry whose object stream does not hold that index is DAMAGED', async () => {
     await expectCode(inspect(streamFile({ index: 3 })), 'DAMAGED');
   });
 
-  it('a startxref that points at nothing readable is DAMAGED', async () => {
+  it('a startxref that points at nothing readable: read from what the scan finds, nothing lost', async () => {
     const t = text(rawPdf(`${core}4 0 obj\n${launch}\nendobj\n`, { ...coreEntries, 4: '4 0 obj' }));
-    await expectCode(inspect(latin1(t.replace(/startxref\s+\d+/, 'startxref\n12'))), 'DAMAGED');
+    const r = await inspect(latin1(t.replace(/startxref\s+\d+/, 'startxref\n12')));
+    expectActive(r, { launch: 1 });
+    expect(r.structure.repaired).toBe(true);
   });
 
-  it('a /Prev or /XRefStm that points at nothing readable is DAMAGED', async () => {
+  it('a /Prev or /XRefStm that points at nothing readable: read, repaired, nothing lost', async () => {
     const plain = (extra: string) => rawPdf(`${core}4 0 obj\n${launch}\nendobj\n`, { ...coreEntries, 4: '4 0 obj' }, `/Root 1 0 R ${extra}`);
-    await expectCode(inspect(plain('/Prev 12')), 'DAMAGED');
-    await expectCode(inspect(plain('/XRefStm 12')), 'DAMAGED');
+    for (const extra of ['/Prev 12', '/XRefStm 12']) {
+      const r = await inspect(plain(extra));
+      expectActive(r, { launch: 1 });
+      expect(r.structure.repaired).toBe(true);
+    }
   });
 });
 

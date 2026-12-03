@@ -105,9 +105,9 @@ describe('nesting', () => {
   it('stops a reference chain longer than maxDepth, and a reference loop', async () => {
     const chain = Array.from({ length: 100 }, (_, i) => ({ num: 10 + i, body: `${11 + i} 0 R` }));
     chain.push({ num: 110, body: '/JavaScript' });
-    // A chain longer than the limit counts as unresolved: the action is still counted, conservatively.
+    // A chain longer than the limit cannot be followed: the action counts as unresolved.
     const long = await inspect(doc({ objects: [{ num: 9, body: '<< /S 10 0 R >>' }, ...chain] }));
-    expect(long.active.javascript).toBe(1);
+    expect(long.active.unresolved).toBe(1);
     const loop = await within(2_000, () => inspect(doc({ objects: [{ num: 9, body: '<< /S 10 0 R >>' }, { num: 10, body: '11 0 R' }, { num: 11, body: '10 0 R' }] })));
     expect(loop.pages).toBe(1);
   });
@@ -206,10 +206,11 @@ describe('cross-reference trouble', () => {
     expect(result.pages).toBe(1);
   });
 
-  it('refuses a file with a startxref that points past its end (nothing reachable is skipped)', async () => {
+  it('reads a file with a startxref that points past its end, from what the scan finds', async () => {
     const t = text(doc());
-    const bytes = latin1(t.replace(/startxref\s+\d+/, 'startxref\n999999'));
-    await expectCode(inspect(bytes), 'DAMAGED');
+    const result = await inspect(latin1(t.replace(/startxref\s+\d+/, 'startxref\n999999')));
+    expect(result.pages).toBe(1);
+    expect(result.structure.repaired).toBe(true);
   });
 
   it('reads a file without any cross-reference section', async () => {
@@ -242,8 +243,11 @@ describe('broken files', () => {
     for (let cut = 0; cut < full.length; cut += 7) {
       try {
         const result = await inspect(full.subarray(0, cut));
-        // A cut after the action's object still counts it.
-        if (cut > text(full).indexOf('endobj', text(full).indexOf('9 0 obj'))) expect(result.active.javascript).toBe(1);
+        // A cut after the action's object still counts it; a cut after the catalog, before or inside the
+        // action, leaves an open action that cannot be followed: never a clean report.
+        const t = text(full);
+        if (cut > t.indexOf('endobj', t.indexOf('9 0 obj'))) expect(result.active.javascript).toBe(1);
+        else if (cut > t.indexOf('endobj', t.indexOf('1 0 obj'))) expect(result.active.javascript + result.active.unresolved).toBeGreaterThan(0);
       } catch (error) {
         expect(error).toBeInstanceOf(PdfToolsError);
         expect(['DAMAGED', 'NOT_PDF']).toContain((error as PdfToolsError).code);
@@ -251,9 +255,13 @@ describe('broken files', () => {
     }
   });
 
-  it('reports DAMAGED when an object is cut off in the middle', async () => {
-    const t = text(doc({ objects: [{ num: 9, body: '<< /S /JavaScript /JS {{x}} >>' }] }));
-    await expectCode(inspect(latin1(t.slice(0, t.indexOf('/JS')))), 'DAMAGED');
+  it('reads a file whose last object is cut off; a reference to that object counts as unresolved', async () => {
+    const unreferenced = text(doc({ objects: [{ num: 9, body: '<< /S /JavaScript /JS {{x}} >>' }] }));
+    const r1 = await inspect(latin1(unreferenced.slice(0, unreferenced.indexOf('/JS'))));
+    expect(r1.structure.repaired).toBe(true);
+    const referenced = text(doc({ catalog: '/Outlines 9 0 R', objects: [{ num: 9, body: '<< /S /JavaScript /JS {{x}} >>' }] }));
+    const r2 = await inspect(latin1(referenced.slice(0, referenced.indexOf('/JS'))));
+    expect(r2.active.unresolved).toBe(1);
   });
 
   it('reads streams with a wrong /Length', async () => {
@@ -265,7 +273,8 @@ describe('broken files', () => {
         ],
       });
       const result = await inspect(bytes);
-      expectActive(result, { javascript: 1 });
+      // A /Length given by a reference to nothing is a structural value that cannot be followed.
+      expectActive(result, typeof length === 'number' ? { javascript: 1 } : { javascript: 1, unresolved: 1 });
       if (typeof length === 'number') expect(result.structure.repaired).toBe(true);
     }
   });

@@ -143,14 +143,14 @@ export const CASES: KindCase[] = [
   },
   {
     kind: 'openAction',
-    counts: { openAction: 1 },
-    object: (n) => `<< /Type /Catalog /Pages 2 0 R ${n('OpenAction')} << /S /GoTo /D [3 0 R /Fit] >> >>`,
+    counts: { openAction: 1, uri: 1 },
+    object: (n) => `<< /Type /Catalog /Pages 2 0 R ${n('OpenAction')} << /S /URI /URI {{https://secret.example.invalid/open}} >> >>`,
     refer: {},
   },
   {
     kind: 'additionalActions',
-    counts: { additionalActions: 1 },
-    object: (n) => `<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] ${n('AA')} << /U << /S /GoTo /D [3 0 R /Fit] >> >> >>`,
+    counts: { additionalActions: 1, uri: 1 },
+    object: (n) => `<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] ${n('AA')} << /U << /S /URI /URI {{https://secret.example.invalid/aa}} >> >> >>`,
     refer: { page: '/Annots [9 0 R]' },
   },
 ];

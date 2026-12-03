@@ -19,6 +19,8 @@ export interface StreamFileOptions {
   compress?: boolean;
   /** Give the object stream's /Length by reference (object 9). */
   indirectLength?: boolean;
+  /** The length object 9 says, when it is not the real one. */
+  lengthValue?: number;
   /** The member's body; default a JavaScript action. */
   member?: string;
   /** Whether the cross-reference stream has /Type /XRef (default true). */
@@ -63,7 +65,7 @@ export function streamFile(o: StreamFileOptions = {}): Uint8Array {
     object(6, '1');
     object(8, String(header.length));
   }
-  if (o.indirectLength) object(9, String(data.length));
+  if (o.indirectLength) object(9, String(o.lengthValue ?? data.length));
   offsets.set(4, size);
   const n = indirect ? '6 0 R' : '1';
   const first = indirect ? '8 0 R' : String(header.length);

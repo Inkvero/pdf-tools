@@ -2,14 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Active content, counted on parsed objects: dictionary keys and the names that are their values, never
-// raw bytes. Every definition is visited (every revision, replaced and hidden ones, and those inside object
-// streams), and every dictionary nested in it. References in the values that decide a kind (/S, /Subtype,
-// /Type, /OpenAction, /AA, /EF) are followed through every definition of the object referred to, so a
-// value hidden behind a chain of references, or in an earlier revision, still counts.
+// raw bytes.
 //
-// What a reference leads to is worked out once per object and kept (a summary: which names of interest it
-// can end in, whether it can end in a dictionary or in anything but null, whether it cannot be resolved),
-// so the work stays linear in the size of the file however often an object is referred to.
+// Readers can disagree about which definition an object number means: by cross-reference offset, by the
+// number in an object header, by position in an object stream, by file order, by revision. Detection
+// therefore considers every candidate: every definition is visited (every revision, replaced and hidden
+// ones, those inside object streams, and members filed under the number their cross-reference entry gives),
+// and a reference counts as active when any definition of the object it names makes it so. Structure
+// reports (page count, metadata) use the one definition in force.
+//
+// What a reference can lead to is worked out once per object and kept, so the work stays linear in the size
+// of the file however often an object is referred to.
 
 import type { ActiveCounts } from './types.ts';
 import { PdfDict, PdfName, PdfRef, type PdfValue } from './values.ts';
@@ -34,26 +37,48 @@ const BIT: Record<string, number> = {
   PRC: 1 << 14,
   Screen: 1 << 15,
   EmbeddedFile: 1 << 16,
+  GoTo3DView: 1 << 17,
+  Filespec: 1 << 18,
+  Annot: 1 << 19,
 };
 const MEDIA_ACTIONS = BIT.Sound | BIT.Movie | BIT.Rendition;
 const MEDIA_ANNOTATIONS = BIT.Sound | BIT.Movie | BIT.Screen;
 const THREE_D = BIT['3D'] | BIT.U3D | BIT.PRC;
+/**
+ * Action types that are active content. GoTo, Named, Thread, SetOCGState, Hide, Trans and ResetForm only move
+ * within the document or change what it shows, and an unknown type does nothing in a reader: none counts.
+ */
+const ACTIVE_ACTIONS =
+  BIT.JavaScript | BIT.Launch | BIT.URI | BIT.SubmitForm | BIT.ImportData | BIT.GoToR | BIT.GoToE | MEDIA_ACTIONS | BIT.RichMediaExecute | BIT.GoTo3DView;
 
-/** What a value can end in, following references. */
+/** Keys whose value decides whether something is active: a reference there that leads nowhere is counted. */
+const DECIDING = new Set(['S', 'A', 'AA', 'OpenAction', 'Next', 'JS', 'EF', 'XFA', 'AcroForm', 'RichMediaContent', '3DA', 'FS']);
+/** Keys of a stream dictionary that decide how its data is read. */
+const STRUCTURAL = new Set(['Length', 'Filter', 'DecodeParms', 'DP', 'N', 'First', 'W', 'Index', 'Size', 'Prev', 'XRefStm', 'Extends']);
+
+/** What a value can end in, following references through every definition. */
 interface Summary {
   mask: number;
   dict: boolean;
   nonNull: boolean;
+  /** A loop, or a chain longer than maxDepth. */
   unresolved: boolean;
+  /** A reference to an object defined nowhere. */
+  dangling: boolean;
+  /** A reference to an object one of whose definitions could not be parsed. */
+  undecodable: boolean;
 }
 
-const none = (): Summary => ({ mask: 0, dict: false, nonNull: false, unresolved: false });
+const none = (): Summary => ({ mask: 0, dict: false, nonNull: false, unresolved: false, dangling: false, undecodable: false });
 const merge = (a: Summary, b: Summary): void => {
   a.mask |= b.mask;
   a.dict ||= b.dict;
   a.nonNull ||= b.nonNull;
   a.unresolved ||= b.unresolved;
+  a.dangling ||= b.dangling;
+  a.undecodable ||= b.undecodable;
 };
+const hole = (s: Summary): boolean => s.unresolved || s.dangling || s.undecodable;
 
 export const emptyCounts = (): ActiveCounts => ({
   javascript: 0,
@@ -81,102 +106,135 @@ export function* countActive(reader: Reader): Generator<void, ActiveCounts, void
   const { work } = reader;
   const maxDepth = work.limits.maxDepth;
   const counts = emptyCounts();
-  const files = new Set<string>();
-  let anonymous = 0;
-
-  // ---- summaries of references, one per object ----
-  const summaries = new Map<number, Summary>();
-  const open = new Set<number>();
   let expanded = 0;
   const tick = (): void => {
     expanded += 1;
     if ((expanded & 1023) === 0) work.checkpoint();
   };
 
+  // ---- summaries of references, one per object ----
+  const summaries = new Map<number, Summary>();
+  const open = new Set<number>();
   const ofRef = (num: number, depth: number): Summary => {
     const known = summaries.get(num);
     if (known) return known;
-    // A loop, or a chain longer than maxDepth, cannot be resolved.
     if (open.has(num) || depth > maxDepth) return { ...none(), unresolved: true };
     open.add(num);
     const s = none();
     const defs = reader.definitionsOf(num);
+    if (defs.length === 0) s.dangling = true;
     for (const d of defs) {
       tick();
-      merge(s, ofValue(d.value, depth + 1));
+      if (d.undecodable) s.undecodable = true;
+      else merge(s, ofValue(d.value, depth + 1));
     }
     open.delete(num);
     summaries.set(num, s);
     return s;
   };
-
   const ofValue = (v: PdfValue | undefined, depth: number): Summary => {
     if (v instanceof PdfRef) return ofRef(v.num, depth);
     if (v === null || v === undefined) return none();
-    if (v instanceof PdfName) return { mask: BIT[v.name] ?? 0, dict: false, nonNull: true, unresolved: false };
-    return { mask: 0, dict: v instanceof PdfDict, nonNull: true, unresolved: false };
+    if (v instanceof PdfName) return { ...none(), mask: BIT[v.name] ?? 0, nonNull: true };
+    return { ...none(), dict: v instanceof PdfDict, nonNull: true };
   };
-
   const ofKey = (d: PdfDict, key: string): Summary => {
     const s = none();
     for (const [k, v] of d.entries) if (k === key) merge(s, ofValue(v, 0));
     return s;
   };
 
-  // ---- embedded files: the targets of /EF entries, each once ----
-  const efIds = new Map<number, string[]>();
-  const efOpen = new Set<number>();
-  const added = new Set<number>();
-
-  const idsOfDict = (ef: PdfDict, prefix: string, out: string[]): void => {
-    ef.entries.forEach(([, f], i) => {
-      if (f === null) return;
-      out.push(f instanceof PdfRef ? `n${f.num}` : `${prefix}:${i}`);
-    });
+  // ---- memoised questions about what a reference leads to (any candidate definition) ----
+  /** Memoises `ask` per object over every definition of it; a loop or too deep a chain answers `whenOpen`. */
+  const memo = (ask: (v: PdfValue, depth: number) => boolean, whenOpen: boolean) => {
+    const known = new Map<number, boolean>();
+    const asking = new Set<number>();
+    const viaRef = (num: number, depth: number): boolean => {
+      const k = known.get(num);
+      if (k !== undefined) return k;
+      if (asking.has(num) || depth > maxDepth) return whenOpen;
+      asking.add(num);
+      let answer = false;
+      for (const d of reader.definitionsOf(num)) {
+        tick();
+        if (!d.undecodable && value(d.value, depth + 1)) {
+          answer = true;
+          break;
+        }
+      }
+      asking.delete(num);
+      known.set(num, answer);
+      return answer;
+    };
+    const value = (v: PdfValue, depth: number): boolean => (v instanceof PdfRef ? viaRef(v.num, depth) : ask(v, depth));
+    return value;
   };
 
-  const idsOfRef = (num: number, depth: number): string[] => {
-    const known = efIds.get(num);
-    if (known) return known;
-    if (efOpen.has(num) || depth > maxDepth) return [`u${num}`];
-    efOpen.add(num);
-    const out: string[] = [];
-    reader.definitionsOf(num).forEach((d, i) => {
-      tick();
-      const v = d.value;
-      if (v instanceof PdfDict) idsOfDict(v, `a${num}:${i}`, out);
-      else if (v instanceof PdfRef) out.push(...idsOfRef(v.num, depth + 1));
-      else if (v !== null) out.push(`x${num}:${i}`);
-    });
-    efOpen.delete(num);
-    efIds.set(num, out);
-    return out;
-  };
+  /** Whether an action (with its /Next chain) is active: an active type, a script, or a type that cannot be followed. */
+  const activeAction: (v: PdfValue, depth: number) => boolean = memo((v, depth) => {
+    if (Array.isArray(v)) return v.some((x) => activeAction(x, depth + 1));
+    if (!(v instanceof PdfDict)) return false;
+    const s = ofKey(v, 'S');
+    if (s.mask & ACTIVE_ACTIONS || hole(s) || v.has('JS')) return true;
+    return v.all('Next').some((n) => activeAction(n, depth + 1));
+  }, false);
 
-  const addEmbeddedFiles = (d: PdfDict): void => {
-    for (const [k, v] of d.entries) {
-      if (k !== 'EF') continue;
-      if (v instanceof PdfDict) {
-        const ids: string[] = [];
-        idsOfDict(v, `d${(anonymous += 1)}`, ids);
-        for (const id of ids) files.add(id);
-      } else if (v instanceof PdfRef) {
-        if (added.has(v.num)) continue;
-        added.add(v.num);
-        for (const id of idsOfRef(v.num, 0)) files.add(id);
-      } else if (v !== null) {
-        files.add(`d${(anonymous += 1)}`);
+  /** Whether an additional-actions dictionary holds an active action. */
+  const activeAA = memo((v) => v instanceof PdfDict && v.entries.some(([, x]) => activeAction(x, 0)), false);
+
+  /** Whether an additional-actions dictionary holds an entry that cannot be followed. */
+  const holeInAA = memo((v) => v instanceof PdfDict && v.entries.some(([, x]) => hole(ofValue(x, 0))), true);
+
+  /** Whether a name tree (/JavaScript, /EmbeddedFiles) has a node or value that cannot be followed. */
+  const holeInTree: (v: PdfValue, depth: number) => boolean = memo((v, depth) => {
+    if (!(v instanceof PdfDict)) return false;
+    for (const key of ['Kids', 'Names']) {
+      for (const list of v.all(key)) {
+        const items = list instanceof PdfRef ? [list] : Array.isArray(list) ? list : [];
+        for (const x of items) {
+          if (hole(ofValue(x, 0))) return true;
+          if (key === 'Kids' && holeInTree(x, depth + 1)) return true;
+        }
       }
     }
+    return false;
+  }, true);
+
+  // ---- embedded files: the targets of /EF entries, each once, each object followed once ----
+  const files = new Set<string>();
+  let anonymous = 0;
+  const followed = new Set<number>();
+  const addFiles = (v: PdfValue, depth: number, key: string): void => {
+    if (v instanceof PdfRef) {
+      if (followed.has(v.num)) return;
+      followed.add(v.num);
+      if (depth > maxDepth) {
+        files.add(`u${v.num}`);
+        return;
+      }
+      reader.definitionsOf(v.num).forEach((d, i) => {
+        tick();
+        if (!d.undecodable) addFiles(d.value, depth + 1, `${v.num}:${i}`);
+      });
+    } else if (v instanceof PdfDict) {
+      v.entries.forEach(([, f], i) => {
+        tick();
+        if (f === null) return;
+        files.add(f instanceof PdfRef ? `n${f.num}` : `a${key}:${i}`);
+      });
+    } else if (v !== null) {
+      files.add(`x${key}`);
+    }
   };
+
+  const undecodableSeen = new Set<number>();
 
   const visitDict = (d: PdfDict, owner: Definition): void => {
     const s = ofKey(d, 'S');
     const sub = ofKey(d, 'Subtype');
+    const type = ofKey(d, 'Type');
     const S = s.mask;
-    // An action whose type cannot be resolved (a reference loop, or a chain longer than maxDepth) is
-    // counted as JavaScript, the most dangerous kind: it can only be a crafted file.
-    if (S & BIT.JavaScript || d.has('JS') || s.unresolved) counts.javascript += 1;
+    if (S & BIT.JavaScript || d.has('JS')) counts.javascript += 1;
     if (S & BIT.Launch) counts.launch += 1;
     if (S & BIT.URI) counts.uri += 1;
     if (S & BIT.SubmitForm) counts.submitForm += 1;
@@ -185,19 +243,29 @@ export function* countActive(reader: Reader): Generator<void, ActiveCounts, void
     if (S & BIT.GoToE) counts.goToEmbedded += 1;
     if (S & MEDIA_ACTIONS || sub.mask & MEDIA_ANNOTATIONS) counts.media += 1;
     if (sub.mask & BIT.RichMedia || S & BIT.RichMediaExecute) counts.richMedia += 1;
-    if (sub.mask & THREE_D || d.has('OnInstantiate')) counts.threeD += 1;
+    if (sub.mask & THREE_D || S & BIT.GoTo3DView || d.has('OnInstantiate')) counts.threeD += 1;
     if (d.has('XFA')) counts.xfa += 1;
-    if (d.has('OpenAction')) {
-      // A destination (an array) only opens a page; an action dictionary is counted.
-      const o = ofKey(d, 'OpenAction');
-      if (o.unresolved || o.dict) counts.openAction += 1;
+    if (d.has('OpenAction') && d.all('OpenAction').some((v) => activeAction(v, 0))) counts.openAction += 1;
+    if (d.has('AA') && d.all('AA').some((v) => activeAA(v, 0))) counts.additionalActions += 1;
+    if (d.stream && type.mask & BIT.EmbeddedFile) files.add(`n${owner.num}`);
+    for (const v of d.all('EF')) addFiles(v, 0, `e${(anonymous += 1)}`);
+
+    // A reference in a deciding position that cannot be followed: counted once for the dictionary.
+    const annotation = type.mask & BIT.Annot || d.has('Rect');
+    const filespec = type.mask & BIT.Filespec || d.has('EF') || d.has('UF');
+    let unresolved = false;
+    for (const [k, v] of d.entries) {
+      if (v === null || typeof v !== 'object') continue;
+      const deciding =
+        DECIDING.has(k) ||
+        (k === 'Subtype' && annotation) ||
+        (k === 'F' && filespec) ||
+        (d.stream !== undefined && STRUCTURAL.has(k));
+      if (deciding && hole(ofValue(v, 0))) unresolved = true;
+      if (k === 'AA' && holeInAA(v, 0)) unresolved = true;
+      if ((k === 'JavaScript' || k === 'EmbeddedFiles') && (hole(ofValue(v, 0)) || holeInTree(v, 0))) unresolved = true;
     }
-    if (d.has('AA')) {
-      const a = ofKey(d, 'AA');
-      if (a.unresolved || a.nonNull) counts.additionalActions += 1;
-    }
-    if (d.stream && ofKey(d, 'Type').mask & BIT.EmbeddedFile) files.add(`n${owner.num}`);
-    addEmbeddedFiles(d);
+    if (unresolved) counts.unresolved += 1;
   };
 
   let nodes = 0;
@@ -213,6 +281,11 @@ export function* countActive(reader: Reader): Generator<void, ActiveCounts, void
       } else if (v instanceof PdfDict) {
         visitDict(v, def);
         for (const [, x] of v.entries) if (x !== null && typeof x === 'object') stack.push(x);
+      } else if (v instanceof PdfRef && reader.undecodable.has(v.num) && !undecodableSeen.has(v.num)) {
+        // An object that exists but cannot be parsed, referred to from anywhere: a reader that parses it
+        // leniently may find an action in it.
+        undecodableSeen.add(v.num);
+        counts.unresolved += 1;
       }
     }
   }

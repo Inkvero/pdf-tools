@@ -66,6 +66,15 @@ function countFromQpdf(json: { qpdf: [unknown, Record<string, Json>] }): ActiveC
     return v;
   };
   const counts = zero();
+  const ACTIVE = ['/JavaScript', '/Launch', '/URI', '/SubmitForm', '/ImportData', '/GoToR', '/GoToE', '/Sound', '/Movie', '/Rendition', '/RichMediaExecute', '/GoTo3DView'];
+  /** An action counts when its type is active, it has a script, or its /Next chain holds one that is. */
+  const activeAction = (v: Json, depth: number): boolean => {
+    const a = resolve(v);
+    if (depth > 32 || !a || typeof a !== 'object') return false;
+    if (Array.isArray(a)) return a.some((x) => activeAction(x, depth + 1));
+    const t = resolve(a['/S'] ?? null);
+    return (typeof t === 'string' && ACTIVE.includes(t)) || '/JS' in a || ('/Next' in a && activeAction(a['/Next'], depth + 1));
+  };
   const files = new Set<string>();
   let anonymous = 0;
   const visit = (v: Json, self: string): void => {
@@ -84,13 +93,13 @@ function countFromQpdf(json: { qpdf: [unknown, Record<string, Json>] }): ActiveC
     if (s === '/GoToE') counts.goToEmbedded += 1;
     if (s === '/Sound' || s === '/Movie' || s === '/Rendition' || sub === '/Sound' || sub === '/Movie' || sub === '/Screen') counts.media += 1;
     if (sub === '/RichMedia' || s === '/RichMediaExecute') counts.richMedia += 1;
-    if (sub === '/3D' || sub === '/U3D' || sub === '/PRC' || '/OnInstantiate' in d) counts.threeD += 1;
+    if (sub === '/3D' || sub === '/U3D' || sub === '/PRC' || s === '/GoTo3DView' || '/OnInstantiate' in d) counts.threeD += 1;
     if ('/XFA' in d) counts.xfa += 1;
-    if ('/OpenAction' in d) {
-      const o = resolve(d['/OpenAction']);
-      if (o !== null && !Array.isArray(o)) counts.openAction += 1;
+    if ('/OpenAction' in d && activeAction(d['/OpenAction'], 0)) counts.openAction += 1;
+    if ('/AA' in d) {
+      const aa = resolve(d['/AA']);
+      if (aa && typeof aa === 'object' && !Array.isArray(aa) && Object.values(aa).some((x) => activeAction(x, 0))) counts.additionalActions += 1;
     }
-    if ('/AA' in d && resolve(d['/AA']) !== null) counts.additionalActions += 1;
     if (type === '/EmbeddedFile') files.add(self);
     if ('/EF' in d) {
       const ef = resolve(d['/EF']);

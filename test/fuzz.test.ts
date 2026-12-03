@@ -8,7 +8,7 @@ import { inspect, PdfToolsError, type ActiveKind } from '../src/index.ts';
 import { appendUpdate, doc, latin1 } from './support/build.ts';
 import { CASES, caseParts } from './support/kinds.ts';
 import { GLITCHES, HEADER_FORMS } from './support/forms.ts';
-import { streamFile, type StreamFileOptions } from './support/streams.ts';
+import { mismatchFile, streamFile, type StreamFileOptions } from './support/streams.ts';
 
 /** mulberry32: a small seeded generator, so a failure can be replayed from its seed. */
 function rng(seed: number): () => number {
@@ -43,11 +43,11 @@ const INJECTIONS: { kind: ActiveKind; body: string }[] = [
   { kind: 'submitForm', body: '<< /S /SubmitForm /F (f) >>' },
   { kind: 'goToRemote', body: '<< /S /GoToR /F (r) /D [0 /Fit] >>' },
   { kind: 'xfa', body: '<< /XFA [] >>' },
-  { kind: 'additionalActions', body: '<< /AA << >> >>' },
+  { kind: 'additionalActions', body: '<< /AA << /O << /S /URI /URI (u) >> >> >>' },
   { kind: 'javascript', body: '<< /S /J#61vaScript >>' },
 ];
 
-function mutate(base: Uint8Array, r: () => number): { bytes: Uint8Array; injected?: ActiveKind; dangling?: boolean } {
+function mutate(base: Uint8Array, r: () => number): { bytes: Uint8Array; injected?: ActiveKind; dangling?: boolean; glitch?: boolean; damage?: boolean } {
   const bytes = base.slice();
   const at = Math.floor(r() * bytes.length);
   const pick = r();
@@ -95,6 +95,21 @@ function mutate(base: Uint8Array, r: () => number): { bytes: Uint8Array; injecte
     if (i < 0) return { bytes };
     return { bytes: latin1(t.slice(0, i) + '/OpenAction 999999 0 R ' + t.slice(i)), dangling: true };
   }
+  if (pick < 0.84) {
+    // damage as uploads have it: a wrong startxref, bytes inserted after the first object, a cut tail, a mail
+    // header before the file, garbage after it
+    const t = Buffer.from(bytes).toString('latin1');
+    const kind = Math.floor(r() * 5);
+    let out = t;
+    if (kind === 0) out = t.replace(/startxref\s+(\d+)/, (_, n: string) => `startxref\n${Math.max(0, Number(n) + Math.floor(r() * 41) - 20)}`);
+    else if (kind === 1) {
+      const i = t.indexOf('endobj') + 7;
+      out = t.slice(0, i) + '%'.repeat(1 + Math.floor(r() * 30)) + '\n' + t.slice(i);
+    } else if (kind === 2) out = t.slice(0, Math.max(10, t.length - 1 - Math.floor(r() * 200)));
+    else if (kind === 3) out = 'From: a\nSubject: b\n\n' + t;
+    else out = t + '\x00garbage\n';
+    return { bytes: latin1(out), damage: true };
+  }
   if (pick < 0.88) {
     // write a launch action into the file with an unusual header (not one with a comment between its
     // tokens, which only a cross-reference entry can lead to), or with syntax pdf-lib refuses
@@ -102,9 +117,10 @@ function mutate(base: Uint8Array, r: () => number): { bytes: Uint8Array; injecte
     const form = forms[Math.floor(r() * forms.length)];
     const num = 700 + Math.floor(r() * 100);
     const header = form.header.replace(/4/, String(num));
-    const body = r() < 0.5 ? '<< /S /Launch /F (a) >>' : GLITCHES[Math.floor(r() * GLITCHES.length)].body;
+    const glitch = r() >= 0.5;
+    const body = glitch ? GLITCHES[Math.floor(r() * GLITCHES.length)].body : '<< /S /Launch /F (a) >>';
     const object = latin1(`\n${header} ${body}\nendobj\n`);
-    return { bytes: new Uint8Array([...bytes.subarray(0, at), ...object, ...bytes.subarray(at)]), injected: 'launch' };
+    return { bytes: new Uint8Array([...bytes.subarray(0, at), ...object, ...bytes.subarray(at)]), injected: 'launch', glitch };
   }
   // write an action object into the file at a random place
   const inj = INJECTIONS[Math.floor(r() * INJECTIONS.length)];
@@ -113,7 +129,13 @@ function mutate(base: Uint8Array, r: () => number): { bytes: Uint8Array; injecte
   return { bytes: new Uint8Array([...bytes.subarray(0, at), ...object, ...bytes.subarray(at)]), injected: inj.kind };
 }
 
+const baseline = new Map<Uint8Array, Record<string, number>>();
+
 describe('mutation fuzz', () => {
+  beforeAll(async () => {
+    for (const b of bases) baseline.set(b, (await inspect(b)).active);
+  });
+
   it(`never hangs, throws only PdfToolsError, and never misses a written-in action (seed ${SEED})`, async () => {
     const r = rng(SEED);
     const started = performance.now();
@@ -127,10 +149,19 @@ describe('mutation fuzz', () => {
       const t0 = performance.now();
       try {
         const result = await inspect(m.bytes, { limits: { timeoutMs: 2_000 } });
-        if (m.dangling) throw new Error(`case ${run}: a reference to a missing object was reported clean`);
+        if (m.dangling) expect(result.active.unresolved, `case ${run}: a reference to a missing object was reported clean`).toBeGreaterThanOrEqual(1);
         if (m.injected) {
           injected += 1;
-          expect(result.active[m.injected], `case ${run}: ${m.injected} written in but not counted`).toBeGreaterThanOrEqual(1);
+          // An object with syntax pdf-lib refuses is kept as undecodable: nothing refers to it, so it may
+          // be read as nothing, but the file is then marked repaired.
+          const seen = result.active[m.injected] + (m.glitch ? result.active.unresolved + (result.structure.repaired ? 1 : 0) : 0);
+          expect(seen, `case ${run}: ${m.injected} written in but not counted`).toBeGreaterThanOrEqual(1);
+        }
+        if (m.damage) {
+          // Damage must not hide what the undamaged file has: its counts stay, or something counts as unresolved.
+          const before = baseline.get(base)!;
+          const kept = Object.entries(before).every(([k, n]) => result.active[k as ActiveKind] >= n);
+          expect(kept || result.active.unresolved > 0, `case ${run}: damage lost active content`).toBe(true);
         }
       } catch (error) {
         if (!(error instanceof PdfToolsError)) throw new Error(`case ${run} (seed ${SEED}) threw ${String(error)}`);
@@ -176,5 +207,30 @@ describe('loosely written object and cross-reference streams, seeded', () => {
       }
     }
     expect(run).toBeGreaterThanOrEqual(300);
+  });
+});
+
+describe('object stream members whose header number differs from their entry, with a decoy, seeded', () => {
+  it(`the member is counted under the entry number, or the file refused (seed ${SEED})`, async () => {
+    const r = rng(SEED + 2);
+    const cases: { member: string; user: string; kind: ActiveKind }[] = [
+      { member: '/Launch', user: '/Annots [<< /Type /Annot /Subtype /Link /Rect [0 0 5 5] /A << /S 7 0 R /F (a) >> >>]', kind: 'launch' },
+      { member: '/Screen', user: '/Annots [<< /Type /Annot /Subtype 7 0 R /Rect [0 0 5 5] >>]', kind: 'media' },
+      { member: '<< /S /JavaScript /JS (x) >>', user: '/AA << /O 7 0 R >>', kind: 'javascript' },
+      { member: '<< /S /URI /URI (u) >>', user: '/Annots [<< /Type /Annot /Subtype /Link /Rect [0 0 5 5] /A 7 0 R >>]', kind: 'uri' },
+    ];
+    for (let run = 0; run < 300; run += 1) {
+      const c = cases[Math.floor(r() * cases.length)];
+      let bytes = mismatchFile(c.member, c.user);
+      const mutated = r() < 0.3;
+      if (mutated) bytes = mutate(bytes, r).bytes;
+      try {
+        const result = await inspect(bytes, { limits: { timeoutMs: 2_000 } });
+        if (!mutated) expect(result.active[c.kind], `${run}`).toBeGreaterThanOrEqual(1);
+      } catch (error) {
+        if (!(error instanceof PdfToolsError)) throw new Error(`case ${run} threw ${String(error)}`);
+        expect(error.code).not.toBe('INTERNAL');
+      }
+    }
   });
 });

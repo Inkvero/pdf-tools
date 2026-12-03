@@ -34,6 +34,8 @@ export interface Definition {
   /** The object stream it was read from. */
   container?: Definition;
   index?: number;
+  /** A definition whose header was read but whose value could not be parsed (its value is null). */
+  undecodable?: boolean;
 }
 
 type Entry = { type: 0 } | { type: 1; offset: number } | { type: 2; stream: number; index: number };
@@ -117,6 +119,7 @@ export class Reader {
   /** Offsets that lead to a cross-reference section: the last startxref, every /Prev and /XRefStm. */
   private readonly targets: number[] = [];
   private readonly targetSeen = new Set<number>();
+  private readonly trailersRead = new Set<number>();
   private readonly headers: number[] = [];
   private readonly keywords: number[] = [];
   private entries = new Map<number, Entry>();
@@ -125,6 +128,8 @@ export class Reader {
   private chainLength = 0;
   private chainBroken = false;
   private readonly inForceCache = new Map<number, Definition | null>();
+  /** Object numbers that have a definition which could not be parsed. */
+  readonly undecodable = new Set<number>();
   repaired = false;
   objectStreams = false;
   xrefStreams = false;
@@ -155,6 +160,14 @@ export class Reader {
     if (s && s.declaredLength !== undefined && s.declaredLength !== s.data.length) this.repaired = true;
   }
 
+  private addUndecodable(header: Header, offset: number, hidden: boolean): void {
+    const d: Definition = { num: header.num, gen: header.gen, value: null, offset, order: offset, hidden, undecodable: true };
+    this.defsAt.set(offset, d);
+    this.addDefinition(d);
+    this.undecodable.add(header.num);
+    this.repaired = true;
+  }
+
   /** Finds every object header and structure keyword in the file (the scan gives way as it goes). */
   *scan(): Generator<void, void, void> {
     yield* headerOffsets(this.bytes, this.headers);
@@ -181,7 +194,12 @@ export class Reader {
           parsed = this.lexer.objectAt(pos)!;
         } catch (error) {
           if (error instanceof PdfToolsError) throw error;
-          throw damaged('an object cannot be read', pos);
+          // The object is there but cannot be parsed (a truncated file, a broken value): it is kept as an
+          // undecodable definition, and a reference to it counts as unresolved. Reading goes on after it.
+          this.addUndecodable(header, pos, false);
+          pos = Math.min(firstAtLeast(this.headers, pos + 1) ?? Infinity, firstAtLeast(this.keywords, pos + 1) ?? Infinity);
+          if (pos === Infinity) break;
+          continue;
         }
         this.addParsed(parsed, pos, false);
         if (!parsed.endobj) this.repaired = true;
@@ -254,12 +272,13 @@ export class Reader {
   }
 
   /** A trailer dictionary at `at` (the `trailer` keyword); returns the offset after it. */
-  private readTrailer(at: number): number {
+  private readTrailer(at: number, standalone = false): number {
+    this.trailersRead.add(at);
     try {
       const { value, end } = this.lexer.valueAt(skipSpace(this.bytes, at + 7));
       if (value instanceof PdfDict) {
         const table = this.sections.at(-1);
-        if (table && table.kind === 'table' && !table.trailer && table.offset < at) table.trailer = value;
+        if (!standalone && table && table.kind === 'table' && !table.trailer && table.offset < at) table.trailer = value;
         else this.standaloneTrailers.push({ offset: at, dict: value });
         this.addTargets(value);
         return end;
@@ -286,6 +305,7 @@ export class Reader {
         if (e.type !== 1) continue;
         yield;
         let header: Header | undefined;
+        let other: Header | undefined;
         for (const offset of this.headerOffset > 0 ? [e.offset, e.offset + this.headerOffset] : [e.offset]) {
           if (offset < 0 || offset >= this.bytes.length) continue;
           const h = this.lexer.headerAt(offset);
@@ -293,11 +313,23 @@ export class Reader {
             header = h;
             break;
           }
+          if (h) other ??= h;
         }
-        if (!header) throw damaged('a cross-reference entry leads to no definition of its object', section.offset);
-        if (!header.valid) throw damaged('an object header has no valid object number', header.start);
+        if (header && !header.valid) throw damaged('an object header has no valid object number', header.start);
+        if (!header) {
+          // The entry does not lead to its object: the file is read from what the scan and the sequence of
+          // objects found. When it leads to another object, a reader that does not check the number takes
+          // that one: it is filed under this number too.
+          this.repaired = true;
+          if (other && other.valid) {
+            if (!this.defsAt.has(other.start)) found += this.readHidden(other.start, true);
+            const target = this.defsAt.get(other.start);
+            if (target) this.addDefinition({ ...target, num, hidden: true });
+          }
+          continue;
+        }
         if (this.defsAt.has(header.start)) continue;
-        found += this.readHidden(header.start);
+        found += this.readHidden(header.start, true);
       }
     }
     return found;
@@ -322,8 +354,16 @@ export class Reader {
     return found;
   }
 
+  /** Reads the trailer dictionary at every `trailer` keyword in the file not read yet (also inside other data). */
+  readAllTrailers(): void {
+    for (const at of this.keywords) {
+      if (this.trailersRead.has(at) || !keywordAt(this.bytes, at, 'trailer')) continue;
+      this.readTrailer(at, true);
+    }
+  }
+
   /** Reads a definition at `offset` that the sequence of objects did not reach. */
-  private readHidden(offset: number): number {
+  private readHidden(offset: number, pointed = false): number {
     if (this.tried.has(offset)) return 0;
     this.tried.add(offset);
     this.work.object();
@@ -332,7 +372,12 @@ export class Reader {
       parsed = this.lexer.objectAt(offset);
     } catch (error) {
       if (error instanceof PdfToolsError) throw error;
-      throw damaged('an object cannot be read', offset);
+      // At an offset a cross-reference entry gives, an object that cannot be parsed is kept as undecodable
+      // (references to it count as unresolved). Found only by the header scan, it is DAMAGED.
+      const h = this.lexer.headerAt(offset);
+      if (!pointed || !h) throw damaged('an object cannot be read', offset);
+      this.addUndecodable(h, offset, true);
+      return 1;
     }
     if (!parsed) return 0;
     this.addParsed(parsed, offset, true);
@@ -418,14 +463,15 @@ export class Reader {
       const h = this.lexer.headerAt(offset);
       if (!h) continue;
       if (!h.valid) throw damaged('an object header has no valid object number', h.start);
-      if (!this.defsAt.has(h.start)) this.readHidden(h.start);
+      if (!this.defsAt.has(h.start)) this.readHidden(h.start, true);
       const d = this.defsAt.get(h.start);
       if (d && d.value instanceof PdfDict && d.value.stream) {
         this.readXrefStreamOnce(d, d.value);
         return;
       }
     }
-    throw damaged('a cross-reference offset leads to nothing readable');
+    // Nothing readable there: the file is read from what the scan and the sequence of objects found.
+    this.repaired = true;
   }
 
   /**
@@ -441,9 +487,12 @@ export class Reader {
     if (length instanceof PdfRef && s.source === this.bytes && !d.container) {
       const n = this.resolve(length);
       if (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n !== s.data.length && s.start + n <= this.bytes.length) {
+        // A reader that resolves the length reads that far when `endstream` follows there, and otherwise
+        // looks for `endstream` as found here. The reading such a reader makes is required.
+        const fits = keywordAt(this.bytes, skipSpace(this.bytes, s.start + n), 'endstream');
         return [
-          { data: this.bytes.subarray(s.start, s.start + n), required: true },
-          { data: s.data, required: false },
+          { data: this.bytes.subarray(s.start, s.start + n), required: fits },
+          { data: s.data, required: !fits },
         ];
       }
     }
@@ -467,6 +516,11 @@ export class Reader {
     };
     this.work.section();
     const w = this.resolve(dict.get('W'));
+    if (w === null || w === undefined) {
+      // Without /W it holds no entries (it may be an object stream typed /XRef, read as one elsewhere).
+      this.repaired = true;
+      return;
+    }
     if (!Array.isArray(w) || w.length < 3) throw damaged('a cross-reference stream has no field widths', d.offset);
     const widths = w.slice(0, 3).map(int);
     if (widths.some((x) => x === undefined || x > 8)) throw damaged('a cross-reference stream has wrong field widths', d.offset);
@@ -674,9 +728,26 @@ export class Reader {
         yield* this.optional(variants[v].required, () => this.readObjectStream(d, dict, variants[v].data, v > 0));
       }
     }
-    // Every compressed-object entry must lead to its object.
-    const held = new Set<string>();
-    for (const d of this.defs) if (d.container) held.add(`${d.container.num} ${d.index}`);
+    // Every compressed-object entry must lead to its object. A member whose header gives another number is
+    // filed under the entry's number too: some readers take the member at the index whatever its number.
+    const held = new Map<string, Definition[]>();
+    for (const d of this.defs) {
+      if (!d.container) continue;
+      const key = `${d.container.num} ${d.index}`;
+      const list = held.get(key);
+      if (list) list.push(d);
+      else held.set(key, [d]);
+    }
+    for (const section of this.sections) {
+      for (const [num, e] of section.entries) {
+        if (e.type !== 2) continue;
+        for (const member of held.get(`${e.stream} ${e.index}`) ?? []) {
+          if (member.num !== num && !this.definitionsOf(num).some((x) => x.container === member.container && x.index === member.index)) {
+            this.addDefinition({ ...member, num });
+          }
+        }
+      }
+    }
     for (const section of this.sections) {
       for (const [, e] of section.entries) {
         if (e.type === 2 && !held.has(`${e.stream} ${e.index}`)) throw damaged('a compressed-object entry leads to no object', section.offset);
@@ -769,33 +840,6 @@ export class Reader {
       value = definition ? definition.value : null;
     }
     return { value, definition };
-  }
-
-  /**
-   * Follows every reference reachable from `roots` through the definitions in force. A reference to an
-   * object that has no definition anywhere in the file is `DAMAGED`: a reader may find that object where
-   * this library did not, so the file is not reported as clean. (A reference to an object whose entry is
-   * free is a null, as the standard says, when the object is defined somewhere.)
-   */
-  *checkReachable(roots: (PdfValue | undefined)[]): Generator<void, void, void> {
-    const seen = new Set<number>();
-    const stack: PdfValue[] = roots.filter((r): r is PdfValue => r !== undefined);
-    let steps = 0;
-    while (stack.length > 0) {
-      if ((steps += 1) % 512 === 0) yield;
-      const v = stack.pop()!;
-      if (v instanceof PdfRef) {
-        if (seen.has(v.num)) continue;
-        seen.add(v.num);
-        if (this.definitionsOf(v.num).length === 0) throw damaged('a reference leads to no object');
-        const d = this.inForce(v.num);
-        if (d) stack.push(d.value);
-      } else if (Array.isArray(v)) {
-        for (const x of v) if (x !== null && typeof x === 'object') stack.push(x);
-      } else if (v instanceof PdfDict) {
-        for (const [, x] of v.entries) if (x !== null && typeof x === 'object') stack.push(x);
-      }
-    }
   }
 
   /** Definitions that a later definition of the same object replaces (hidden ones are not counted). */

@@ -39,7 +39,7 @@ describe('no text from the file in results', () => {
   it('a document with every kind of active content', async () => {
     const pdf = await open(everything());
     const result = pdf.inspect();
-    expect(Object.values(result.active).every((n) => n >= 1)).toBe(true);
+    expect(Object.entries(result.active).every(([k, n]) => k === 'unresolved' || n >= 1)).toBe(true);
     noMarkers(result);
   });
 
@@ -63,7 +63,9 @@ describe('no text from the file in errors', () => {
     it(name, async () => {
       let caught: unknown;
       try {
-        await inspect(make(), options);
+        // Some damage is read now (marked repaired): then the result must not leak either.
+        noMarkers(await inspect(make(), options));
+        return;
       } catch (error) {
         caught = error;
       }

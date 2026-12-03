@@ -161,7 +161,16 @@ function readInfo(reader: Reader): { fields: InfoField[]; custom: number; values
 function readXmp(reader: Reader, catalog: PdfDict): string | null {
   const { value, definition } = reader.resolveWithDefinition(catalog.get('Metadata'));
   if (!(value instanceof PdfDict) || !value.stream) return null;
-  const bytes = reader.streamData(definition, value);
+  let bytes: Uint8Array;
+  try {
+    bytes = reader.streamData(definition, value);
+  } catch (error) {
+    // The metadata cannot decide whether anything is active: a stream that cannot be decoded (a cut file)
+    // is reported as no XMP, and the file as repaired.
+    if (!(error instanceof PdfToolsError) || error.code !== 'DAMAGED') throw error;
+    reader.repaired = true;
+    return null;
+  }
   if (bytes[0] === 0xfe && bytes[1] === 0xff) return textOf(bytes);
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes.subarray(2));
   return new TextDecoder('utf-8').decode(bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? bytes.subarray(3) : bytes);
@@ -196,6 +205,7 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
   // object, and every section offset to a section. Each round looks only at what the round before added, so
   // the work stays linear; sections are bounded by maxSections and definitions by maxObjects.
   yield* reader.readScannedHeaders();
+  reader.readAllTrailers();
   for (;;) {
     const found = yield* reader.checkXrefOffsets();
     const sections = yield* reader.readXrefStreams();
@@ -208,8 +218,6 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
   yield* reader.readObjectStreams();
 
   const catalog = findCatalog(reader);
-  // Nothing reachable is skipped silently: every reference reachable from the trailer must lead to an object.
-  yield* reader.checkReachable([reader.trailer.Root, reader.trailer.Info]);
   const pageSizes = yield* readPages(reader, catalog);
   const info = readInfo(reader);
   const xmp = readXmp(reader, catalog);
