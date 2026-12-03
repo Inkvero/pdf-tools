@@ -178,6 +178,15 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   }
   if (encrypts.size > 1 || encrypts.has('direct')) incomplete('trailer-encrypt');
   if (reader.security && ids.size > 1) incomplete('trailer-id');
+  // Embedded files may have a crypt filter of their own (/EFF); readers that ignore it use /StmF.
+  if (reader.security) {
+    const enc = reader.resolve(reader.trailer.Encrypt);
+    if (enc instanceof PdfDict && enc.has('EFF')) {
+      const eff = reader.resolve(enc.get('EFF'));
+      const stmf = reader.resolve(enc.get('StmF'));
+      if (!(eff instanceof PdfName) || !(stmf instanceof PdfName) || eff.name !== stmf.name) incomplete('eff');
+    }
+  }
 
   // ---- the /EmbeddedFiles name tree: each listing, with its key ----
   // Readers list the tree in order (pdf.js keeps one entry per key), or search it by /Limits; so the keys
@@ -389,10 +398,14 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       const extent = typeof length === 'number' && Number.isSafeInteger(length) && length >= 0 && length <= data.length && eolAfter(data, length);
       if (!extent) incomplete('extent');
       // Filters and their parameters are read through references: those objects are used too.
+      const filterNames: string[] = [];
       for (const key of ['Filter', 'DecodeParms', 'DP']) {
         const fv = follow(once(s, key), def);
-        if (Array.isArray(fv.value)) for (const x of fv.value) follow(x, fv.holder);
+        const list = Array.isArray(fv.value) ? fv.value.map((x) => follow(x, fv.holder).value) : [fv.value];
+        if (key === 'Filter') for (const x of list) if (x instanceof PdfName) filterNames.push(x.name);
       }
+      // A /Crypt filter decides how the data is decrypted; readers apply it differently, or not at all.
+      if (filterNames.includes('Crypt')) incomplete('crypt-filter');
       let size: number | null = null;
       let xml: EmbeddedFile['xml'] = null;
       if (decoding) {
