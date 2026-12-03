@@ -4,7 +4,7 @@
 // Small files that are expensive for a careless reader, for the budget tests and for measuring.
 
 import { deflateSync } from 'node:zlib';
-import { attachmentDoc, FACTUR_X } from './attachments.ts';
+import { attachmentDoc, FACTUR_X, streamNum } from './attachments.ts';
 import { doc, flate, latin1 } from './build.ts';
 
 const head =
@@ -282,5 +282,23 @@ export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
   },
   ...XML_SHAPES.map(([name, xml]) => ({ name: `an embedded XML file: ${name}`, make: () => xmlFile(xml()) })),
   ...XMP_SHAPES.map(([name, xmp]) => ({ name: `an XMP packet: ${name}`, make: () => xmpFile(xmp()) })),
+  {
+    // One uncompressed XML file of 1 MB, given by 20 000 file specifications: to be checked once, not 20 000 times.
+    name: 'an embedded XML file of 1 MB given by 20 000 file specifications',
+    make: () =>
+      attachmentDoc({
+        attachments: [{ name: 'a.xml', plain: true, content: `<a>${'x'.repeat(1_000_000 - 7)}</a>` }],
+        objects: Array.from({ length: 19_999 }, (_, i) => ({ num: 1000 + i, body: `<< /Type /Filespec /F (a.xml) /UF (a.xml) /EF << /F ${streamNum(0)} 0 R >> >>` })),
+      }),
+  },
+  {
+    // Five compressed XML files of 19 MB each from a file of a few hundred kB: about 95 MB of XML to check, the
+    // most maxInflateBytes lets the check read.
+    name: 'five embedded XML files decompressing to 19 MB each',
+    make: () => {
+      const xml = new Uint8Array(Buffer.from(`<r>${'<a b="c"/>'.repeat(1_899_999)}</r>`));
+      return attachmentDoc({ attachments: Array.from({ length: 5 }, (_, i) => ({ name: `f${i}.xml`, content: xml })) });
+    },
+  },
 ];
 
