@@ -1632,3 +1632,26 @@ describe('one form, further: what pypdf, MuPDF and qpdf were seen to read otherw
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('offsets and keys pypdf reads otherwise', () => {
+  it('startxref giving the end of line before `xref`', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const at = t.lastIndexOf('startxref');
+    const n = Number(/startxref\n(\d+)/.exec(t.slice(at))![1]);
+    expect(t.slice(n, n + 4)).toBe('xref');
+    const r = await report(latin1(`${t.slice(0, at)}startxref\n${n - 1}\n%%EOF\n`));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('`xref` that does not start a line', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const r = await report(latin1(t.replace('endobj\nxref\n', 'endobj xref\n')));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a name-tree key given by reference', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', key: '45 0 R' }], objects: [{ num: 45, body: '(factur-x.xml)' }] }));
+    expect(r.files.files.map((f) => f.name)).toEqual(['factur-x.xml']);
+    expect(r.files.complete).toBe(false);
+  });
+});
