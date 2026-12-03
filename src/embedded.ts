@@ -200,6 +200,13 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     }
   };
 
+  /** Whether a structural stream has one /Length, a number (or a reference to one) that is the length of its data. */
+  const lengthFits = (d: PdfDict): boolean => {
+    const all = d.all('Length');
+    const v = all.length === 1 ? reader.resolve(all[0]) : undefined;
+    return typeof v === 'number' && d.stream !== undefined && eolAfter(d.stream.data, v) && v <= d.stream.data.length;
+  };
+
   // ---- the catalog: the one the trailer names, named the same by every trailer ----
   const root = follow(reader.trailer.Root, undefined);
   if (root.value !== catalog || !root.holder) incomplete('root-differs');
@@ -234,7 +241,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   // Cross-reference streams: data said to be in another file, or not as long as the entries declare, are
   // refused or read otherwise by strict readers.
   if (reader.xrefStreamSizes) incomplete('xref-stream');
-  for (const t of reader.trailerDicts()) if (t.stream && EXTERNAL_DATA.some((k) => t.has(k))) incomplete('xref-stream');
+  for (const t of reader.trailerDicts()) if (t.stream && (EXTERNAL_DATA.some((k) => t.has(k)) || !lengthFits(t))) incomplete('xref-stream');
 
   // ---- the /EmbeddedFiles name tree: each listing, with its key ----
   // Readers list the tree in order (pdf.js keeps one entry per key), or search it by /Limits; so the keys
@@ -520,7 +527,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     if (primary[0].undecodable) incomplete('undecodable');
     // The object stream that holds it: its data said to be in another file is not read by pdf.js.
     const container = primary[0].container?.value;
-    if (container instanceof PdfDict && EXTERNAL_DATA.some((k) => container.has(k))) incomplete('object-stream');
+    if (container instanceof PdfDict && (EXTERNAL_DATA.some((k) => container.has(k)) || !lengthFits(container))) incomplete('object-stream');
     for (const alt of defs) if (alt.alternateOf && !same(alt.value, primary[0].value)) incomplete('alternates');
   }
 
