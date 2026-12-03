@@ -619,3 +619,41 @@ describe('readings other readers make: trailers of an encrypted file', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('readings other readers make: generation numbers', () => {
+  const pad = (n: number, w: number): string => String(n).padStart(w, '0');
+  /** The invoice with the cross-reference entry of `num` rewritten by `edit` (offsets do not move: the table comes last). */
+  const withEntry = (num: number, edit: (offset: string) => string): Uint8Array => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const entry = `${pad(t.indexOf(`\n${num} 0 obj`) + 1, 10)} 00000 n`;
+    expect(t).toContain(entry);
+    return latin1(t.replace(entry, edit(entry.slice(0, 10))));
+  };
+
+  it('a stream defined with generation 1, referred to with 0', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', streamGen: 1 }], xmp: invoiceXmp() }));
+    expect(r.files.files.map((f) => f.name)).toEqual(['factur-x.xml']);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a file specification whose header gives generation 2', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const r = await report(latin1(t.replace(`\n${specNum(0)} 0 obj`, `\n${specNum(0)} 2 obj`)));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a cross-reference entry that gives another generation', async () => {
+    const r = await report(withEntry(specNum(0), (off) => `${off} 00003 n`));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a cross-reference entry whose generation is not written in five digits', async () => {
+    const r = await report(withEntry(specNum(0), (off) => `${off} 0000 n`));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('the same entry written in full: complete', async () => {
+    const r = await report(withEntry(specNum(0), (off) => `${off} 00000 n`));
+    expect(r.files.complete).toBe(true);
+  });
+});
