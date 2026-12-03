@@ -956,6 +956,20 @@ describe('readings other readers make: decode parameters', () => {
 });
 
 describe('readings that differ by the end of line before endstream', () => {
+  // Data ending in nothing, LF, CR or CR LF, then the end of line the builder writes before endstream, with a
+  // direct and an indirect /Length: pdf.js and qpdf extract the data itself in each case.
+  it.each(
+    ['', '\n', '\r', '\r\n'].flatMap((ending) => [
+      [JSON.stringify(ending), 'direct', ending] as const,
+      [JSON.stringify(ending), 'by reference', ending] as const,
+    ]),
+  )('unfiltered data ending in %s, /Length %s: complete', async (_name, how, ending) => {
+    const content = `a,b${ending}`;
+    const r = await report(attachmentDoc({ attachments: [{ name: 'a.csv', content, plain: true, mediaType: 'text/csv', ...(how === 'direct' ? {} : { lengthRef: 41 }) }] }));
+    expect(r.files.files[0].size).toBe(content.length);
+    expect(r.files.complete).toBe(true);
+  });
+
   it('unfiltered data that ends in CR LF, with a /Length by reference: complete', async () => {
     const content = `${INVOICE_XML.trimEnd()}\r\n`;
     const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', content, plain: true, lengthRef: 41 }], xmp: invoiceXmp() }));
