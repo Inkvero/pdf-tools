@@ -657,3 +657,73 @@ describe('readings other readers make: generation numbers', () => {
     expect(r.files.complete).toBe(true);
   });
 });
+
+describe('readings other readers make: name-tree keys', () => {
+  /** Two attachments listed by a name tree written out in full (catalog entry `tree`). */
+  const tree = (names: [string, string], tree: string, objects: { num: number; body: string }[] = []): Uint8Array =>
+    attachmentDoc({
+      attachments: [
+        { name: names[0], inNameTree: false },
+        { name: names[1], inNameTree: false, content: 'MZ', mediaType: 'application/octet-stream' },
+      ],
+      noNames: true,
+      catalog: `/Names << /EmbeddedFiles ${tree} >>`,
+      objects,
+    });
+  const S0 = `${specNum(0)} 0 R`;
+  const S1 = `${specNum(1)} 0 R`;
+
+  it('two keys in order, in two leaves with their limits: complete', async () => {
+    const r = await report(
+      tree(['a.xml', 'b.bin'], '30 0 R', [
+        { num: 30, body: '<< /Kids [31 0 R 32 0 R] >>' },
+        { num: 31, body: `<< /Limits [{{a.xml}} {{a.xml}}] /Names [{{a.xml}} ${S0}] >>` },
+        { num: 32, body: `<< /Limits [{{b.bin}} {{b.bin}}] /Names [{{b.bin}} ${S1}] >>` },
+      ]),
+    );
+    expect(r.files.files.map((f) => [f.name, f.inNameTree])).toEqual([['a.xml', true], ['b.bin', true]]);
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('one key for two file specifications: readers keep one of them', async () => {
+    const r = await report(tree(['a.xml', 'a.xml'], `<< /Names [{{a.xml}} ${S0} {{a.xml}} ${S1}] >>`));
+    expect(r.files.files).toHaveLength(2);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('two keys that decode to the same text', async () => {
+    const r = await report(tree(['a.xml', 'a.xml'], `<< /Names [{{a.xml}} ${S0} ${utf16Hex('a.xml')} ${S1}] >>`));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('keys out of order: a reader that searches the tree misses one', async () => {
+    const r = await report(tree(['b.xml', 'a.bin'], `<< /Names [{{b.xml}} ${S0} {{a.bin}} ${S1}] >>`));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a key outside the limits of its node', async () => {
+    const r = await report(
+      tree(['a.xml', 'b.bin'], '30 0 R', [
+        { num: 30, body: '<< /Kids [31 0 R] >>' },
+        { num: 31, body: `<< /Limits [{{a.xml}} {{a.xml}}] /Names [{{a.xml}} ${S0} {{b.bin}} ${S1}] >>` },
+      ]),
+    );
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a node below the root without limits', async () => {
+    const r = await report(tree(['a.xml', 'b.bin'], '30 0 R', [
+      { num: 30, body: '<< /Kids [31 0 R] >>' },
+      { num: 31, body: `<< /Names [{{a.xml}} ${S0} {{b.bin}} ${S1}] >>` },
+    ]));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('limits that are not two strings', async () => {
+    const r = await report(tree(['a.xml', 'b.bin'], '30 0 R', [
+      { num: 30, body: '<< /Kids [31 0 R] >>' },
+      { num: 31, body: `<< /Limits [{{a.xml}}] /Names [{{a.xml}} ${S0} {{b.bin}} ${S1}] >>` },
+    ]));
+    expect(r.files.complete).toBe(false);
+  });
+});
