@@ -587,3 +587,35 @@ describe('readEmbeddedFiles', () => {
     expect(JSON.stringify(pdf.inspect())).not.toContain('factur-x');
   });
 });
+
+describe('readings other readers make: trailers of an encrypted file', () => {
+  const page = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>';
+  const encrypted = (): Uint8Array => invoiceDoc(FACTUR, { encrypt: { user: '', owner: 'o' } });
+  const trailerOf = (bytes: Uint8Array): { encrypt: string; id: string } => {
+    const t = Buffer.from(bytes).toString('latin1');
+    return { encrypt: /\/Encrypt (\d+ \d+ R)/.exec(t)![1], id: /\/ID (\[<[0-9a-f]+> <[0-9a-f]+>\])/.exec(t)![1] };
+  };
+
+  it('an update that repeats /Encrypt and /ID: complete', async () => {
+    const base = encrypted();
+    const { encrypt, id } = trailerOf(base);
+    const r = await report(appendUpdate(base, { objects: [{ num: 3, body: page }], trailer: `/Encrypt ${encrypt} /ID ${id}` }));
+    expect(r.files.files.map((f) => f.name)).toEqual(['factur-x.xml']);
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('an update whose trailer drops /Encrypt: other readers read the file as not encrypted', async () => {
+    const base = encrypted();
+    const { id } = trailerOf(base);
+    const r = await report(appendUpdate(base, { objects: [{ num: 3, body: page }], trailer: `/ID ${id}` }));
+    expect(r.inspection.encrypted).not.toBeNull();
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an update whose trailer names another first /ID: another file key', async () => {
+    const base = encrypted();
+    const { encrypt } = trailerOf(base);
+    const r = await report(appendUpdate(base, { objects: [{ num: 3, body: page }], trailer: `/Encrypt ${encrypt} /ID [<00112233445566778899aabbccddeeff> <00>]` }));
+    expect(r.files.complete).toBe(false);
+  });
+});

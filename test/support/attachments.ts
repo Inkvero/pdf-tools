@@ -45,6 +45,10 @@ export interface Attachment {
   onAnnotation?: boolean;
   /** The `/EF` value as PDF syntax, instead of `<< /F s 0 R /UF s 0 R >>` (`$S` is the stream's number). */
   ef?: string;
+  /** The generation number of the stream object (in its header and its cross-reference entry). */
+  streamGen?: number;
+  /** In an encrypted file: the stream data not encrypted (for a crypt filter). */
+  unencrypted?: boolean;
   /** Write the stream's `/Length` as a reference to this object number (which holds the length). */
   lengthRef?: number;
   /** Further entries of the file specification and of the stream dictionary. */
@@ -105,6 +109,8 @@ export function attachmentDoc(o: AttachmentDocOptions): Uint8Array {
       num: s,
       dict: `/Type /EmbeddedFile${media === null ? '' : ` /Subtype ${mediaName(media)}`} /Params << /Size ${bytes.length} >>${filter}${a.streamExtra ? ` ${a.streamExtra}` : ''}`,
       stream: data,
+      ...(a.streamGen === undefined ? {} : { gen: a.streamGen }),
+      ...(a.unencrypted ? { plainData: true } : {}),
       ...(a.lengthRef === undefined ? {} : { length: `${a.lengthRef} 0 R` }),
     });
     if (a.lengthRef !== undefined) objects.push({ num: a.lengthRef, body: String(data.length) });
