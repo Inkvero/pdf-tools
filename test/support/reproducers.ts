@@ -4,6 +4,7 @@
 // Small files that are expensive for a careless reader, for the budget tests and for measuring.
 
 import { deflateSync } from 'node:zlib';
+import { attachmentDoc } from './attachments.ts';
 import { latin1 } from './build.ts';
 
 const head =
@@ -11,6 +12,23 @@ const head =
   '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n' +
   '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>\nendobj\n';
 const tail = 'trailer\n<< /Root 1 0 R >>\n%%EOF\n';
+
+/** A document with one embedded file declared as XML (compressed), so that it is checked. */
+const xmlFile = (xml: string): Uint8Array => attachmentDoc({ attachments: [{ name: 'f.xml', content: new Uint8Array(Buffer.from(xml, 'utf8')) }] });
+
+/** XML documents of up to 19 MB that are expensive to check carelessly: a search per item, or one long step. */
+const XML_SHAPES: [string, () => string][] = [
+  ['1.7 million attributes in one tag', () => `<r ${Array.from({ length: 1_700_000 }, (_, i) => `a${i}=""`).join(' ')}/>`],
+  ['a name of 19 MB', () => `<${'a'.repeat(19_000_000)}/>`],
+  ['3.1 million nested elements', () => `${'<a>'.repeat(3_100_000)}${'</a>'.repeat(3_100_000)}`],
+  ['a comment of 19 MB', () => `<r><!--${'x'.repeat(19_000_000)}--></r>`],
+  ['an attribute value of 3.8 million &amp;', () => `<r a="${'&amp;'.repeat(3_800_000)}"/>`],
+  ['9.5 million &a, then ;', () => `<r>${'&a'.repeat(9_500_000)};</r>`],
+  ['3 million processing instructions', () => `<r>${'<?p ?>'.repeat(3_000_000)}</r>`],
+  ['1.4 million CDATA sections', () => `<r>${'<![CDATA[x]]>'.repeat(1_400_000)}</r>`],
+  ['9.5 million ]] in text', () => `<r>${']]'.repeat(9_500_000)}</r>`],
+  ['4.7 million characters outside the BMP', () => `<r>${'\u{10000}'.repeat(4_700_000)}</r>`],
+];
 
 /** The files: each small, each expensive for a careless reader. */
 export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
@@ -248,5 +266,6 @@ export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
     name: '800 000 tiny objects',
     make: () => latin1(head + Array.from({ length: 800_000 }, (_, i) => `${10 + i} 0 obj null endobj\n`).join('') + tail),
   },
+  ...XML_SHAPES.map(([name, xml]) => ({ name: `an embedded XML file: ${name}`, make: () => xmlFile(xml()) })),
 ];
 
