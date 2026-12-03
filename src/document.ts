@@ -238,6 +238,6 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
   // What follows reads nothing the inspection depends on, and runs after it is complete: what the description
   // costs (lookups that may mark the file repaired, decompression) cannot change it.
   const embeddedFiles = yield* describeEmbeddedFiles(reader, catalog, counted, active.unresolved);
-  const eInvoice = eInvoiceClaim(xmp, () => work.checkpoint());
+  const eInvoice = yield* eInvoiceClaim(xmp, () => work.checkpoint());
   return { inspection, metadata: { info: info.values, xmp, eInvoice }, embeddedFiles };
 }

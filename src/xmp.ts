@@ -1,22 +1,26 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// The e-invoice an XMP packet declares: the properties of the Factur-X and ZUGFeRD PDF/A extension schemas.
+// The e-invoice an XMP packet declares: the properties of the Factur-X and ZUGFeRD PDF/A extension schemas,
+// as an RDF reading gives them to the document.
 //
-// The packet is read with a small tokenizer, not a full XML parser: start tags and their attributes, end
-// tags, and the text between them. Whatever it cannot read for sure gives no declaration: a CDATA section,
-// a DOCTYPE (entities could define values), a comment that does not end, a property value that holds markup,
-// a tag that does not end. Comments are skipped, as an XML parser skips them, so a property written inside one
-// is not read.
+// The packet must be well-formed XML (the check of xml.ts, which reads no DTD). It is then read with a small
+// tokenizer: start tags and their attributes, end tags, and the text between them; a CDATA section in it
+// gives no declaration. Namespaces are resolved in scope (bindings on the element and its ancestors), and only
+// the properties of an rdf:Description about the document (rdf:about absent or empty, no rdf:ID or
+// rdf:nodeID) directly under rdf:RDF count, as its attributes or as its child elements with a plain value.
 
 import type { EInvoiceClaim } from './types.ts';
+import { checkXml } from './xml.ts';
 
-/** The namespaces of the invoice properties, in lower case: Factur-X 1.0 and ZUGFeRD 2.1 and later share one. */
-const SCHEMAS: [string, EInvoiceClaim['schema']][] = [
-  ['urn:factur-x:pdfa:crossindustrydocument:invoice:1p0#', 'factur-x'],
-  ['urn:zugferd:pdfa:crossindustrydocument:invoice:2p0#', 'zugferd-2.0'],
-  ['urn:ferd:pdfa:crossindustrydocument:invoice:1p0#', 'zugferd-1.0'],
-];
+/** The namespaces of the invoice properties, compared exactly: Factur-X 1.0 and ZUGFeRD 2.1 and later share one. */
+const SCHEMAS = new Map<string, EInvoiceClaim['schema']>([
+  ['urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#', 'factur-x'],
+  ['urn:zugferd:pdfa:CrossIndustryDocument:invoice:2p0#', 'zugferd-2.0'],
+  ['urn:ferd:pdfa:CrossIndustryDocument:invoice:1p0#', 'zugferd-1.0'],
+]);
+const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
+const XML_NAMESPACE = 'http://www.w3.org/XML/1998/namespace';
 const PROPERTIES = ['DocumentType', 'DocumentFileName', 'Version', 'ConformanceLevel'] as const;
 type Property = (typeof PROPERTIES)[number];
 
@@ -61,44 +65,73 @@ function startTag(x: string, at: number): Tag | null {
 }
 
 /**
- * The e-invoice declaration of an XMP packet, or null. Any prefix bound to one of the namespaces counts, with
- * the properties as elements or as attributes; values are trimmed and their entities are not decoded. The
- * namespace is compared without regard to case (early Factur-X samples spell it in lower case).
+ * A value as an XML parser reports it: references to the five predefined entities and to characters
+ * decoded; in an attribute, white space normalised (XML 1.0, 3.3.3). Null for a reference that is neither.
+ */
+export function xmlValue(raw: string, attribute: boolean): string | null {
+  let out = '';
+  for (let k = 0; k < raw.length; k += 1) {
+    const c = raw[k];
+    if (c === '&') {
+      const semi = raw.indexOf(';', k + 1);
+      const ch = semi < 0 ? null : referencedChar(raw.slice(k + 1, semi));
+      if (ch === null) return null;
+      out += ch;
+      k = semi;
+    } else if (c === '\r') {
+      // An end of line is one line feed, CR LF included.
+      if (raw[k + 1] === '\n') k += 1;
+      out += attribute ? ' ' : '\n';
+    } else if (attribute && (c === '\n' || c === '\t')) {
+      out += ' ';
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
+const PREDEFINED: Record<string, string> = { lt: '<', gt: '>', amp: '&', apos: "'", quot: '"' };
+function referencedChar(ref: string): string | null {
+  if (!ref.startsWith('#')) return PREDEFINED[ref] ?? null;
+  const hex = ref.startsWith('#x');
+  const digits = ref.slice(hex ? 2 : 1);
+  if (!(hex ? /^[0-9A-Fa-f]{1,8}$/ : /^[0-9]{1,8}$/).test(digits)) return null;
+  const n = Number.parseInt(digits, hex ? 16 : 10);
+  return n <= 0x10ffff ? String.fromCodePoint(n) : null;
+}
+
+/**
+ * The e-invoice declaration of an XMP packet, or null.
  *
  * No declaration (null) when it is not certain what the packet declares: properties in more than one of the
- * namespaces, one property with two different values, an invoice namespace bound as the default namespace or
- * a prefix bound both to an invoice namespace and to another, or anything the tokenizer cannot read for sure.
+ * namespaces, one property with two different values, a packet that is not well-formed or holds a CDATA
+ * section or an unbound prefix, a property element that is not a plain value (child elements, a comment,
+ * attributes other than xml:lang, a reference to anything but a predefined entity or a character), or more
+ * than one rdf:RDF. Values are exactly the text, references decoded and white space kept.
  */
-export function eInvoiceClaim(xmp: string | null, tick: () => void = () => {}): EInvoiceClaim | null {
+export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Generator<void, EInvoiceClaim | null, void> {
   if (xmp === null) return null;
+  const xml = yield* checkXml(new Uint8Array(Buffer.from(xmp, 'utf8')), checkpoint);
+  if (!xml.wellFormed) return null;
   const tags: Tag[] = [];
   const texts: string[] = [];
   let i = 0;
   while (i < xmp.length) {
     const lt = xmp.indexOf('<', i);
     if (lt < 0) break;
-    if (xmp.startsWith('<!--', lt)) {
-      const end = xmp.indexOf('-->', lt + 4);
-      if (end < 0) return null;
+    if (xmp.startsWith('<!--', lt) || xmp.startsWith('<?', lt)) {
+      const end = xmp.startsWith('<!--', lt) ? xmp.indexOf('-->', lt + 4) + 3 : xmp.indexOf('?>', lt + 2) + 2;
       // Kept as a mark, so that a property value split by a comment is not read as its first part.
-      tags.push({ name: '!', attributes: [], selfClosing: true, end: end + 3 });
+      tags.push({ name: '!', attributes: [], selfClosing: true, end });
       texts.push('');
-      i = end + 3;
+      i = end;
       continue;
     }
-    if (xmp.startsWith('<?', lt)) {
-      const end = xmp.indexOf('?>', lt + 2);
-      if (end < 0) return null;
-      tags.push({ name: '?', attributes: [], selfClosing: true, end: end + 2 });
-      texts.push('');
-      i = end + 2;
-      continue;
-    }
-    // A CDATA section, a DOCTYPE or another declaration: not read.
+    // A CDATA section (a DOCTYPE is not well-formed here): not read.
     if (xmp[lt + 1] === '!') return null;
     if (xmp[lt + 1] === '/') {
       const end = xmp.indexOf('>', lt);
-      if (end < 0) return null;
       tags.push({ name: `/${xmp.slice(lt + 2, end).trim()}`, attributes: [], selfClosing: false, end: end + 1 });
       texts.push('');
       i = end + 1;
@@ -110,61 +143,88 @@ export function eInvoiceClaim(xmp: string | null, tick: () => void = () => {}): 
       texts.push(xmp.slice(tag.end, next < 0 ? xmp.length : next));
       i = tag.end;
     }
-    if (tags.length % STEP === 0) tick();
-  }
-
-  // Namespace bindings, over the whole packet (scopes are not followed: a prefix bound to an invoice namespace
-  // anywhere and to another namespace anywhere else gives no declaration).
-  const bound = new Map<string, Set<string>>();
-  for (const t of tags) {
-    for (const [k, v] of t.attributes) {
-      if (k === 'xmlns') {
-        if (SCHEMAS.some(([uri]) => uri === v.toLowerCase())) return null;
-      } else if (k.startsWith('xmlns:')) {
-        const p = k.slice(6);
-        let set = bound.get(p);
-        if (!set) bound.set(p, (set = new Set()));
-        set.add(v.toLowerCase());
-      }
+    if (tags.length % STEP === 0) {
+      yield;
+      checkpoint();
     }
   }
-  const schemaOf = new Map<string, EInvoiceClaim['schema']>();
-  for (const [p, uris] of bound) {
-    const found = SCHEMAS.filter(([uri]) => uris.has(uri));
-    if (found.length === 0) continue;
-    if (uris.size > 1) return null;
-    schemaOf.set(p, found[0][1]);
-  }
-  if (schemaOf.size === 0) return null;
 
+  // The elements, with namespaces resolved in scope.
+  interface Open {
+    uri: string | null;
+    local: string;
+    scope: Map<string, string>;
+    /** An rdf:Description about the document, directly under rdf:RDF. */
+    about: boolean;
+  }
+  const stack: Open[] = [];
   const values = new Map<EInvoiceClaim['schema'], Map<Property, Set<string>>>();
-  const add = (schema: EInvoiceClaim['schema'], prop: Property, value: string): void => {
+  const add = (schema: EInvoiceClaim['schema'], prop: string, value: string | null): boolean => {
+    if (!(PROPERTIES as readonly string[]).includes(prop)) return true;
+    if (value === null) return false;
     let props = values.get(schema);
     if (!props) values.set(schema, (props = new Map()));
-    let set = props.get(prop);
-    if (!set) props.set(prop, (set = new Set()));
-    set.add(value.trim());
+    let set = props.get(prop as Property);
+    if (!set) props.set(prop as Property, (set = new Set()));
+    set.add(value);
+    return true;
   };
-  const split = (qname: string): { schema: EInvoiceClaim['schema']; prop: Property } | undefined => {
-    const colon = qname.indexOf(':');
-    if (colon < 0) return undefined;
-    const schema = schemaOf.get(qname.slice(0, colon));
-    const prop = qname.slice(colon + 1) as Property;
-    return schema && PROPERTIES.includes(prop) ? { schema, prop } : undefined;
-  };
+  let rdfRoots = 0;
   for (let t = 0; t < tags.length; t += 1) {
     const tag = tags[t];
-    for (const [k, v] of tag.attributes) {
-      const s = split(k);
-      if (s) add(s.schema, s.prop, v);
+    if (tag.name === '!') continue;
+    if (tag.name.startsWith('/')) {
+      stack.pop();
+      continue;
     }
-    const s = split(tag.name);
-    if (!s) continue;
-    // As an element, the value is the text up to the matching end tag, with no markup in between.
-    if (tag.selfClosing || tags[t + 1]?.name !== `/${tag.name}`) return null;
-    add(s.schema, s.prop, texts[t]);
+    const parent = stack.at(-1);
+    const scope = new Map(parent?.scope ?? [['xml', XML_NAMESPACE]]);
+    for (const [k, v] of tag.attributes) {
+      if (k === 'xmlns' || k.startsWith('xmlns:')) {
+        const uri = xmlValue(v, true);
+        if (uri === null) return null;
+        scope.set(k === 'xmlns' ? '' : k.slice(6), uri);
+      }
+    }
+    const resolve = (qname: string, attribute: boolean): { uri: string | null; local: string } | null => {
+      const colon = qname.indexOf(':');
+      if (colon < 0) return { uri: attribute ? null : scope.get('') || null, local: qname };
+      const uri = scope.get(qname.slice(0, colon));
+      return uri ? { uri, local: qname.slice(colon + 1) } : null;
+    };
+    const el = resolve(tag.name, false);
+    if (!el) return null;
+    const attrs: { uri: string | null; local: string; value: string }[] = [];
+    for (const [k, v] of tag.attributes) {
+      if (k === 'xmlns' || k.startsWith('xmlns:')) continue;
+      const a = resolve(k, true);
+      if (!a) return null;
+      attrs.push({ ...a, value: v });
+    }
+    const isRdf = (x: { uri: string | null; local: string }, local: string): boolean => x.uri === RDF && x.local === local;
+    if (isRdf(el, 'RDF')) rdfRoots += 1;
+    const about =
+      parent !== undefined &&
+      isRdf(parent, 'RDF') &&
+      isRdf(el, 'Description') &&
+      attrs.every((a) => !(a.uri === RDF && (a.local === 'ID' || a.local === 'nodeID' || (a.local === 'about' && a.value !== ''))));
+    if (about) {
+      for (const a of attrs) {
+        const schema = a.uri === null ? undefined : SCHEMAS.get(a.uri);
+        if (schema && !add(schema, a.local, xmlValue(a.value, true))) return null;
+      }
+    }
+    if (parent?.about) {
+      const schema = el.uri === null ? undefined : SCHEMAS.get(el.uri);
+      if (schema && (PROPERTIES as readonly string[]).includes(el.local)) {
+        // A plain value: the text up to the matching end tag, nothing in between, no attribute but xml:lang.
+        const plain = !tag.selfClosing && tags[t + 1]?.name === `/${tag.name}` && attrs.every((a) => a.uri === XML_NAMESPACE && a.local === 'lang');
+        if (!plain || !add(schema, el.local, xmlValue(texts[t], false))) return null;
+      }
+    }
+    if (!tag.selfClosing) stack.push({ ...el, scope, about });
   }
-  if (values.size !== 1) return null;
+  if (rdfRoots > 1 || values.size !== 1) return null;
   const [[schema, props]] = values;
   const one = (prop: Property): string | null | undefined => {
     const set = props.get(prop);
