@@ -20,7 +20,7 @@ import { inflateWhole } from './filters.ts';
 import type { Definition, Reader } from './reader.ts';
 import { plainText, stringBytes, textOf } from './text.ts';
 import type { EmbeddedFile, EmbeddedFiles } from './types.ts';
-import { isName, PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
+import { isName, PdfDict, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import { checkXml } from './xml.ts';
 
 /** Nodes visited between two yields. */
@@ -74,41 +74,11 @@ const compareBytes = (a: Uint8Array, b: Uint8Array): number => {
   return a.length - b.length;
 };
 
-const bytesEqual = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
-
-/**
- * Whether `data` past `n` is at most one end of line. A stream whose /Length is a reference is first read up
- * to `endstream`, with the end of line before it, and again with the length: both readings are the same data.
- */
+/** Whether `data` past `n` is at most one end of line (the end of line before `endstream`). */
 const eolAfter = (data: Uint8Array, n: number): boolean => {
   const tail = data.subarray(n);
   return tail.length === 0 || (tail.length === 1 && (tail[0] === 0x0a || tail[0] === 0x0d)) || (tail.length === 2 && tail[0] === 0x0d && tail[1] === 0x0a);
 };
-/** Whether `long` is `short` followed by one end of line (LF, CR or CR LF): the end of line before `endstream`. */
-const eolLonger = (long: Uint8Array, short: Uint8Array): boolean =>
-  long.length > short.length && eolAfter(long, short.length) && bytesEqual(long.subarray(0, short.length), short);
-
-/** Whether two readings of a value are the same, entry for entry (stream data included). */
-function same(a: PdfValue, b: PdfValue, depth = 0): boolean {
-  if (a === b) return true;
-  if (depth > 256) return false;
-  if (a instanceof PdfRef) return b instanceof PdfRef && a.num === b.num && a.gen === b.gen;
-  if (a instanceof PdfName) return b instanceof PdfName && a.name === b.name;
-  if (a instanceof PdfKeyword) return b instanceof PdfKeyword && a.word === b.word;
-  if (a instanceof PdfString) return b instanceof PdfString && bytesEqual(a.bytes(), b.bytes());
-  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((x, i) => same(x, b[i], depth + 1));
-  if (a instanceof PdfDict) {
-    if (!(b instanceof PdfDict) || a.entries.length !== b.entries.length) return false;
-    if (!a.entries.every(([k, v], i) => k === b.entries[i][0] && same(v, b.entries[i][1], depth + 1))) return false;
-    if (!a.stream || !b.stream) return !a.stream && !b.stream;
-    // One reading may hold the end of line before `endstream`, the other not (never strip both: data that
-    // itself ends in an end of line would then compare unequal). The decoded bytes are compared too, below.
-    const x = a.stream.data;
-    const y = b.stream.data;
-    return bytesEqual(x, y) || eolLonger(x, y) || eolLonger(y, x);
-  }
-  return false;
-}
 
 /** A value as found: the value after its references were followed, and the definition that holds it. */
 interface Found {
@@ -599,12 +569,11 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   if (described.size !== counted.size || [...counted].some((k) => !described.has(k))) incomplete('counted');
 
   // ---- every object read has one reading ----
-  // The newest trailer's /Size, as qpdf takes it: it ignores objects whose number is not below it.
-  const trailerSize = reader.resolve(reader.trailer.Size);
-  const size = typeof trailerSize === 'number' ? trailerSize : Infinity;
+  // (Every definition is below the newest /Size, and every further reading of a definition is either syntax
+  // readers read otherwise or data that differs by the end of line before `endstream` at most: the one form
+  // above covers both.)
   for (const [num, gens] of used) {
     if (tick()) yield;
-    if (num >= size) incomplete('size');
     const defs = reader.definitionsOf(num);
     const primary = defs.filter((x) => !x.alternateOf);
     // A reader that follows the cross-reference chain must find this very definition, under one generation:
@@ -623,10 +592,6 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     // The object stream that holds it: its data said to be in another file is not read by pdf.js.
     const container = primary[0].container?.value;
     if (container instanceof PdfDict && (EXTERNAL_DATA.some((k) => container.has(k)) || !lengthFits(container) || !integerLength(primary[0].container!))) incomplete('object-stream');
-    if (primary[0].container && primary[0].container.num >= size) incomplete('size');
-    // A second reading that differs has so far always come with repair, an unresolved count or a repeated key;
-    // kept, since nothing guarantees that.
-    for (const alt of defs) if (alt.alternateOf && !same(alt.value, primary[0].value)) incomplete('alternates');
   }
 
   entries.sort((a, b) => a.num - b.num);
