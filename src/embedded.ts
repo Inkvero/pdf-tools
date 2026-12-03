@@ -185,6 +185,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   /** The value of `key`, which must not be repeated (readers keep the first or the last). */
   const once = (d: PdfDict, key: string): PdfValue | undefined => {
     const all = d.all(key);
+    // Covered by 'syntax' (a key written twice in any dictionary of the file is irregular); kept as the reason.
     if (all.length > 1) incomplete('repeated-key');
     return all.at(-1);
   };

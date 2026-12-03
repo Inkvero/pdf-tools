@@ -1778,3 +1778,12 @@ describe('cross-reference entries point at their objects exactly', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('a stray word between objects', () => {
+  it('makes the file one that needed repair', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR, { objects: [{ num: 40, body: '<< /A 1 >>' }] })).toString('latin1');
+    const r = await report(latin1(t.replace('<< /A 1 >>\nendobj\n', '<</A 1>>\nendobj\nx\n')));
+    expect(r.inspection.structure.repaired).toBe(true);
+    expect(r.files.complete).toBe(false);
+  });
+});
