@@ -1010,6 +1010,16 @@ describe('readings other readers make: syntax qpdf reads otherwise', () => {
     expect(r.files.complete).toBe(false);
   });
 
+  it.each([
+    ['R glued to the generation', '<< /F $S 0R /UF $S 0R >>'],
+    ['a generation written as a real number', '<< /F $S 0.0 R /UF $S 0.0 R >>'],
+    ['an object number written as a real number', '<< /F $S.0 0 R /UF $S.0 0 R >>'],
+  ])('a reference with %s (qpdf does not read it as a reference)', async (_name, ef) => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', ef }], xmp: invoiceXmp() }));
+    expect(r.files.files.map((f) => f.name)).toEqual(['factur-x.xml']);
+    expect(r.files.complete).toBe(false);
+  });
+
   it('a trailer with an array where a key should be', async () => {
     const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
     const trailer = /trailer\n<< (\/Size \d+) (\/Root 1 0 R) +>>/.exec(t)!;
