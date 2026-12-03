@@ -250,7 +250,11 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   // Cross-reference streams: data said to be in another file, or not as long as the entries declare, are
   // refused or read otherwise by strict readers.
   if (reader.xrefStreamSizes) incomplete('xref-stream');
-  for (const t of reader.trailerDicts()) if (t.stream && (EXTERNAL_DATA.some((k) => t.has(k)) || !lengthFits(t))) incomplete('xref-stream');
+  if (reader.trailerSyntax) incomplete('trailer-syntax');
+  if (reader.xrefTableForm) incomplete('xref-table');
+  for (const t of reader.trailerDicts()) {
+    if (t.stream && (EXTERNAL_DATA.some((k) => t.has(k)) || !lengthFits(t) || t.all('Type').length !== 1 || !isName(t.get('Type'), 'XRef'))) incomplete('xref-stream');
+  }
 
   // ---- the /EmbeddedFiles name tree: each listing, with its key ----
   // Readers list the tree in order (pdf.js keeps one entry per key), or search it by /Limits; so the keys
@@ -565,6 +569,9 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     }
     // Covered by 'unresolved' (detection counts every undecodable definition); kept as the reason.
     if (primary[0].undecodable) incomplete('undecodable');
+    // Syntax pdf.js and qpdf read differently, even where both readings hold the same entries: qpdf may still
+    // insert keys of its own or refuse the object.
+    if (defs.some((x) => x.syntax)) incomplete('syntax');
     // The object stream that holds it: its data said to be in another file is not read by pdf.js.
     const container = primary[0].container?.value;
     if (container instanceof PdfDict && (EXTERNAL_DATA.some((k) => container.has(k)) || !lengthFits(container))) incomplete('object-stream');

@@ -37,6 +37,8 @@ export interface Definition {
   undecodable?: boolean;
   /** For qpdf's reading of an object whose syntax pdf.js reads otherwise: the definition as pdf.js reads it. */
   alternateOf?: Definition;
+  /** A further reading made because pdf.js and qpdf read the object's syntax differently (not another length). */
+  syntax?: boolean;
 }
 
 /** A cross-reference entry; for an object in use, `odd` when its fields are not written in 10 and 5 digits. */
@@ -149,6 +151,10 @@ export class Reader {
   repaired = false;
   /** Whether a cross-reference stream's data is not exactly as long as its entries declare. */
   xrefStreamSizes = false;
+  /** Whether a trailer's syntax is read differently by pdf.js and qpdf. */
+  trailerSyntax = false;
+  /** Whether a cross-reference table entry is not written as 10 digits, 5 digits and n or f, then an end of line. */
+  xrefTableForm = false;
   objectStreams = false;
   xrefStreams = false;
   trailer: Trailer = {};
@@ -190,7 +196,7 @@ export class Reader {
     if (keyed || !this.defsAt.has(offset)) this.defsAt.set(offset, d);
     this.addDefinition(d);
     // Where pdf.js and qpdf read the syntax differently, qpdf's reading is a further candidate definition.
-    if (parsed.alternate !== undefined) this.addDefinition({ ...d, value: parsed.alternate, hidden: true, undecodable: false, alternateOf: d });
+    if (parsed.alternate !== undefined) this.addDefinition({ ...d, value: parsed.alternate, hidden: true, undecodable: false, alternateOf: d, syntax: true });
     const s = parsed.value instanceof PdfDict ? parsed.value.stream : undefined;
     if (s && s.declaredLength !== undefined && s.declaredLength !== s.data.length) this.repaired = true;
   }
@@ -511,6 +517,9 @@ export class Reader {
         if ((count & 4095) === 0) this.work.xrefEntries(4096);
         const num = first.value + k;
         const odd = offset.end - j !== 10 || gen.end - g !== 5;
+        // One space between the fields, and an end of line after the type (qpdf rebuilds a table otherwise).
+        const sep = bytes.subarray(t + 1, skipSpace(bytes, t + 1));
+        if (odd || g !== offset.end + 1 || t !== gen.end + 1 || sep.length < 1 || sep.length > 2 || !(sep.includes(0x0a) || sep.includes(0x0d))) this.xrefTableForm = true;
         if (!entries.has(num)) entries.set(num, type === 0x6e ? { type: 1, offset: offset.value, gen: gen.value, ...(odd ? { odd } : {}) } : { type: 0 });
         j = skipSpace(bytes, t + 1);
       }
@@ -533,7 +542,9 @@ export class Reader {
   private readTrailer(at: number, standalone = false): number {
     this.trailersRead.add(at);
     try {
-      const { value, end } = this.lexer.valueAt(skipSpace(this.bytes, at + 7));
+      const { value, end, alternate, odd } = this.lexer.valueAt(skipSpace(this.bytes, at + 7));
+      // Syntax pdf.js and qpdf read differently, or that pdf.js gives up on: noted for the description.
+      if (alternate !== undefined || odd) this.trailerSyntax = true;
       if (value instanceof PdfDict) {
         const table = this.sections.at(-1);
         if (!standalone && table && table.kind === 'table' && !table.trailer && table.offset < at) table.trailer = value;
@@ -700,7 +711,7 @@ export class Reader {
         }
         if (!parsed) continue;
         this.addDefinition({ ...d, value: parsed.value, hidden: true, undecodable: false, alternateOf: d });
-        if (parsed.alternate !== undefined) this.addDefinition({ ...d, value: parsed.alternate, hidden: true, undecodable: false, alternateOf: d });
+        if (parsed.alternate !== undefined) this.addDefinition({ ...d, value: parsed.alternate, hidden: true, undecodable: false, alternateOf: d, syntax: true });
         if (parsed.nestedStream && !d.undecodable) {
           d.undecodable = true;
           this.undecodable.add(d.num);
@@ -1256,7 +1267,7 @@ export class Reader {
       const member: Definition = { num, gen: 0, value, offset: d.offset, order: d.order + (i + 1) / (pairs.length + 2), hidden: d.hidden || alternate, container: d, index: i, ...(odd ? { undecodable: true } : {}), ...(earlier ? { alternateOf: earlier } : {}) };
       this.addDefinition(member);
       if (!alternate) this.firstReading.set(`${d.num} ${d.offset} ${i}`, member);
-      if (alternateValue !== undefined) this.addDefinition({ ...member, value: alternateValue, hidden: true, undecodable: false, alternateOf: member });
+      if (alternateValue !== undefined) this.addDefinition({ ...member, value: alternateValue, hidden: true, undecodable: false, alternateOf: member, syntax: true });
       if (odd) {
         this.undecodable.add(num);
         this.repaired = true;
