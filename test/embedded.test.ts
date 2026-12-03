@@ -1572,3 +1572,63 @@ describe('one form for every structure readers parse', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('one form, further: what pypdf, MuPDF and qpdf were seen to read otherwise', () => {
+  const withObject = (body: string): Uint8Array => invoiceDoc(FACTUR, { objects: [{ num: 40, body }] });
+
+  it.each([
+    ['a NUL byte as white space', '<< /A 1\u0000/B 2 >>'],
+    ['a form feed as white space', '<< /A 1\f/B 2 >>'],
+    ['a key written twice', '<< /A 1 /A 2 >>'],
+  ])('%s, in an object nothing refers to', async (_name, body) => {
+    expect((await report(withObject('<< /A 1 /B 2 >>'))).files.complete).toBe(true);
+    const r = await report(withObject(body));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a catalog whose /Type is not /Catalog (pypdf looks for another catalog)', async () => {
+    const r = await report(swap(invoiceDoc(FACTUR), '/Type /Catalog', '/Type /CatalOg'));
+    expect(r.files.files.map((f) => f.name)).toEqual(['factur-x.xml']);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a cross-reference entry of 19 bytes (MuPDF reads entries of 20)', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const last = /(\d{10} \d{5} n) \n(trailer)/.exec(t)!;
+    const r = await report(latin1(t.replace(last[0], `${last[1]}\n ${last[2]}`)));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('cross-reference entry fields separated by ends of line', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const entry = /\n(\d{10}) (\d{5}) n \n/.exec(t)!;
+    const r = await report(latin1(t.replace(entry[0], `\n${entry[1]}\n${entry[2]}\nn \n`)));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a cross-reference stream numbered at its /Size (MuPDF rebuilds the file)', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR, { xref: 'stream' })).toString('latin1');
+    const m = /\/Type \/XRef \/Size (\d+)/.exec(t)!;
+    const r = await report(latin1(t.replace(m[0], `/Type /XRef /Size ${String(Number(m[1]) - 1).padStart(m[1].length, '0')}`)));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an object nothing refers to, numbered above /Size', async () => {
+    const t = Buffer.from(withObject('<< /A 1 >>')).toString('latin1');
+    const r = await report(latin1(t.replace('\n40 0 obj', '\n90 0 obj')));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a stream nothing refers to, whose /Length is a real number', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR, { objects: [{ num: 40, dict: '/Type /X', stream: 'abcd' }] })).toString('latin1');
+    const r = await report(swap(latin1(t), '/Type /X /Length 4', '/Type /X/Length 4.'));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a stream nothing refers to, whose /Length by reference does not reach endstream', async () => {
+    const bytes = invoiceDoc(FACTUR, { objects: [{ num: 40, dict: '/Type /X', stream: 'abcdef', length: '41 0 R' }, { num: 41, body: '6' }] });
+    expect((await report(bytes)).files.complete).toBe(true);
+    const r = await report(swap(bytes, '41 0 obj\n6\n', '41 0 obj\n3\n'));
+    expect(r.files.complete).toBe(false);
+  });
+});
