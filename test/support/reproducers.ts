@@ -4,8 +4,8 @@
 // Small files that are expensive for a careless reader, for the budget tests and for measuring.
 
 import { deflateSync } from 'node:zlib';
-import { attachmentDoc } from './attachments.ts';
-import { latin1 } from './build.ts';
+import { attachmentDoc, FACTUR_X } from './attachments.ts';
+import { doc, flate, latin1 } from './build.ts';
 
 const head =
   '%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n' +
@@ -28,6 +28,20 @@ const XML_SHAPES: [string, () => string][] = [
   ['1.4 million CDATA sections', () => `<r>${'<![CDATA[x]]>'.repeat(1_400_000)}</r>`],
   ['9.5 million ]] in text', () => `<r>${']]'.repeat(9_500_000)}</r>`],
   ['4.7 million characters outside the BMP', () => `<r>${'\u{10000}'.repeat(4_700_000)}</r>`],
+];
+
+/** A document with an XMP packet (compressed) and no attachment: every open reads the packet. */
+const xmpFile = (xmp: string): Uint8Array =>
+  doc({ catalog: '/Metadata 9 0 R', objects: [{ num: 9, dict: '/Type /Metadata /Subtype /XML /Filter /FlateDecode', stream: flate(xmp) }] });
+const packet = (rootAttributes: string, body: string): string =>
+  `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:fx="${FACTUR_X}"${rootAttributes}>` +
+  `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">${body}</rdf:RDF></x:xmpmeta><?xpacket end="w"?>`;
+
+/** XMP packets that name an invoice namespace and are expensive to read carelessly: a copy of the bindings per element. */
+const XMP_SHAPES: [string, () => string][] = [
+  ['10 000 namespace declarations on the root, 150 000 elements', () => packet(Array.from({ length: 10_000 }, (_, i) => ` xmlns:p${i}="u:${i}"`).join(''), '<a/>'.repeat(150_000))],
+  ['200 000 nested elements, each declaring a namespace', () => packet('', `${'<p:a xmlns:p="u:p">'.repeat(200_000)}${'</p:a>'.repeat(200_000)}`)],
+  ['300 000 descriptions with an invoice property', () => packet('', `<rdf:Description rdf:about="" fx:DocumentType="INVOICE"/>`.repeat(300_000))],
 ];
 
 /** The files: each small, each expensive for a careless reader. */
@@ -267,5 +281,6 @@ export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
     make: () => latin1(head + Array.from({ length: 800_000 }, (_, i) => `${10 + i} 0 obj null endobj\n`).join('') + tail),
   },
   ...XML_SHAPES.map(([name, xml]) => ({ name: `an embedded XML file: ${name}`, make: () => xmlFile(xml()) })),
+  ...XMP_SHAPES.map(([name, xmp]) => ({ name: `an XMP packet: ${name}`, make: () => xmpFile(xmp()) })),
 ];
 
