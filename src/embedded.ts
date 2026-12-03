@@ -112,13 +112,15 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     return nodes % STEP === 0;
   };
 
-  /** Object numbers read: each must have one reading only. */
-  const used = new Set<number>();
+  /** Object numbers read, with the generation each was referred to by: each must have one reading only. */
+  const used = new Map<number, Set<number>>();
   const follow = (v: PdfValue | undefined, holder: Definition | undefined): Found => {
     let value: PdfValue = v ?? null;
     let h = holder;
     for (let hops = 0; value instanceof PdfRef; hops += 1) {
-      used.add(value.num);
+      let gens = used.get(value.num);
+      if (!gens) used.set(value.num, (gens = new Set()));
+      gens.add(value.gen);
       const d = hops < maxDepth ? reader.inForce(value.num) : undefined;
       // Defined nowhere, marked free, a loop or too long a chain: null here, maybe something elsewhere.
       if (!d) {
@@ -265,7 +267,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   for (const spec of specs) {
     yield;
     const d = spec.dict;
-    used.add(spec.holder.num);
+    if (!used.has(spec.holder.num)) used.set(spec.holder.num, new Set([spec.holder.gen]));
     if (SPEC_OTHER.some((k) => d.has(k))) incomplete('spec-other-keys');
     const type = once(d, 'Type');
     if (type !== undefined) {
@@ -384,15 +386,20 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   if (described.size !== counted.size || [...counted].some((k) => !described.has(k))) incomplete('counted');
 
   // ---- every object read has one reading ----
-  for (const num of used) {
+  for (const [num, gens] of used) {
     if (tick()) yield;
     const defs = reader.definitionsOf(num);
     const primary = defs.filter((x) => !x.alternateOf);
-    // A reader that follows the cross-reference chain must find this very definition.
-    if (primary.length !== 1 || primary[0].undecodable || !reader.listedInForce(num)) {
-      incomplete('one-reading');
+    // A reader that follows the cross-reference chain must find this very definition, under one generation:
+    // the one every reference, the object's header and its entry give.
+    if (!reader.listedInForce(num)) incomplete('not-listed');
+    const gen = [...gens][0];
+    if (gens.size !== 1 || reader.inForce(num)?.gen !== gen || reader.entryGeneration(num) !== gen) incomplete('generation');
+    if (primary.length !== 1) {
+      incomplete('one-definition');
       continue;
     }
+    if (primary[0].undecodable) incomplete('undecodable');
     for (const alt of defs) if (alt.alternateOf && !same(alt.value, primary[0].value)) incomplete('alternates');
   }
 

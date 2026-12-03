@@ -39,7 +39,8 @@ export interface Definition {
   alternateOf?: Definition;
 }
 
-type Entry = { type: 0 } | { type: 1; offset: number } | { type: 2; stream: number; index: number };
+/** A cross-reference entry; for an object in use, `odd` when its fields are not written in 10 and 5 digits. */
+type Entry = { type: 0 } | { type: 1; offset: number; gen: number; odd?: boolean } | { type: 2; stream: number; index: number };
 
 interface Section {
   kind: 'table' | 'stream';
@@ -507,7 +508,8 @@ export class Reader {
         count += 1;
         if ((count & 4095) === 0) this.work.xrefEntries(4096);
         const num = first.value + k;
-        if (!entries.has(num)) entries.set(num, type === 0x6e ? { type: 1, offset: offset.value } : { type: 0 });
+        const odd = offset.end - j !== 10 || gen.end - g !== 5;
+        if (!entries.has(num)) entries.set(num, type === 0x6e ? { type: 1, offset: offset.value, gen: gen.value, ...(odd ? { odd } : {}) } : { type: 0 });
         j = skipSpace(bytes, t + 1);
       }
       if (k < n.value) {
@@ -988,7 +990,7 @@ export class Reader {
         if ((row & 65535) === 65535) this.work.checkpoint();
         if (entries.has(num)) continue;
         if (type === 0) entries.set(num, { type: 0 });
-        else if (type === 1) entries.set(num, { type: 1, offset: second });
+        else if (type === 1) entries.set(num, { type: 1, offset: second, gen: third });
         else if (type === 2) entries.set(num, { type: 2, stream: second, index: third });
       }
     }
@@ -1298,6 +1300,17 @@ export class Reader {
     if (!e || !d || e.type === 0) return false;
     if (e.type === 1) return d.num === num && (this.defsAt.get(e.offset) === d || (this.headerOffset > 0 && this.defsAt.get(e.offset + this.headerOffset) === d));
     return d.container !== undefined && d.container.num === e.stream && d.index === e.index;
+  }
+
+  /**
+   * The generation the in-use cross-reference entry of `num` gives: 0 for an object in an object stream;
+   * undefined for no entry, a free one, or one whose fields are not written in 10 and 5 digits.
+   */
+  entryGeneration(num: number): number | undefined {
+    const e = this.entries.get(num);
+    if (!e || e.type === 0) return undefined;
+    if (e.type === 2) return 0;
+    return e.odd ? undefined : e.gen;
   }
 
   /** `v` with references followed to the definitions in force; null for a missing object, a loop or a chain longer than maxDepth. */
