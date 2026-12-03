@@ -1769,12 +1769,12 @@ describe('comments and white space qpdf and pypdf read otherwise', () => {
 });
 
 describe('cross-reference entries point at their objects exactly', () => {
-  it('an entry giving the end of line before its object (pypdf drops the object)', async () => {
-    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
-    const at = t.indexOf('\n20 0 obj') + 1;
-    const entry = `${String(at).padStart(10, '0')} 00000 n `;
-    expect(t).toContain(entry);
-    const r = await report(latin1(t.replace(entry, `${String(at - 1).padStart(10, '0')} 00000 n `)));
+  it('an entry giving a comment line before an object nothing refers to (pypdf drops the object)', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR, { objects: [{ num: 40, body: '<< /A 1 >>' }] })).toString('latin1');
+    // Two bytes of comment before the header, two spaces fewer in the object: no other offset moves.
+    const from = '\n40 0 obj\n<< /A 1 >>';
+    expect(t).toContain(from);
+    const r = await report(latin1(t.replace(from, '\n%\n40 0 obj\n<</A 1>>')));
     expect(r.files.complete).toBe(false);
   });
 });
