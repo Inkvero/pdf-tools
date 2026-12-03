@@ -228,7 +228,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   const rootNum = reader.trailer.Root instanceof PdfRef ? reader.trailer.Root.num : undefined;
   for (const t of reader.trailerDicts()) {
     const roots = t.all('Root');
-    if (roots.length > 1 || roots.some((r) => !(r instanceof PdfRef) || r.num !== rootNum)) incomplete('trailer-roots');
+    // Every trailer names the catalog itself: qpdf reads /Root from the newest trailer only, others merge them.
+    if (roots.length !== 1 || roots.some((r) => !(r instanceof PdfRef) || r.num !== rootNum)) incomplete('trailer-roots');
   }
   const catalogHolder = root.holder;
   // A catalog whose /Pages is not a page tree node: pdf.js and qpdf refuse the file.
