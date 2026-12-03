@@ -55,7 +55,7 @@ jobs:
         if: steps.release.outputs.release == 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qpdf poppler-utils
+          sudo apt-get install -y --no-install-recommends qpdf poppler-utils ghostscript
 
       - name: Verify (typecheck, lint, test, build)
         if: steps.release.outputs.release == 'true'

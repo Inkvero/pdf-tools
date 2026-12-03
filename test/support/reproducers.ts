@@ -216,6 +216,11 @@ export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
     make: () => latin1(`${head}4 0 obj\n<< /Length 0 >>\nstream\n${'%obj\r'.repeat(3_800_000)}\nendstream endobj\n${tail}`),
   },
   {
+    // A number, 9.5 million comment lines, then obj: the walk up over comment lines must not be repeated.
+    name: "a number, 9.5 million '%' lines, then obj",
+    make: () => latin1(`${head}4 0 obj\n<< /Length 0 >>\nstream\n1\n${'%\n'.repeat(9_500_000)}obj\nendstream endobj\n${tail}`),
+  },
+  {
     name: '800 000 tiny objects',
     make: () => latin1(head + Array.from({ length: 800_000 }, (_, i) => `${10 + i} 0 obj null endobj\n`).join('') + tail),
   },

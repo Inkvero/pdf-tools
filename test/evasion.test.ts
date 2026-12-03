@@ -11,6 +11,7 @@ import { core, coreEntries, GLITCHES, HEADER_FORMS, INVALID_FORMS, inSequence, i
 import { expectActive } from './support/kinds.ts';
 import { expectCode } from './support/tools.ts';
 import { mismatchFile, streamFile } from './support/streams.ts';
+import { hiddenFile } from './support/hidden.ts';
 
 /** Expects the launch action to be counted, the reference to it to count as unresolved, or the file refused as DAMAGED. */
 async function countedOrRefused(bytes: Uint8Array): Promise<Inspection | undefined> {
@@ -301,6 +302,35 @@ describe('a page object with comments between its header tokens, hidden in parse
     const body = '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 %c\n0 %d9\nobj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>\nendobj\n';
     const r = await inspect(rawPdf(body, { 1: '1 0 obj', 2: '2 0 obj', 3: '3 %c' }));
     expect(r.pages).toBe(1);
+    expect(r.active.unresolved).toBe(0);
+  });
+});
+
+describe('a commented header after a % inside a string or other data on its line (Ghostscript rebuilds to it)', () => {
+  const cases: [string, string, string][] = [
+    ['(%) before', '(%) ', '7 %c\n0 obj'],
+    ['a string over two lines', '(abc\n%) ', '7 %c\n0 obj'],
+    ['the number alone on its line', '(%) ', '7\n%c\n0\nobj'],
+    ['a tab and NUL', '(%)\t', '7\x00%c\n0 obj'],
+    ['a plus sign', '(%) ', '+7 %c\n0 obj'],
+    ['in an array', '[(%)] ', '7 %c\n0 obj'],
+    ['an escaped %', '(\\%) ', '7 %c\n0 obj'],
+    ['a name with %', '/a#25 ', '7 %c\n0 obj'],
+    ['many comment lines', '(%) ', `7 ${'%c 1 %d\n'.repeat(30)}0 obj`],
+  ];
+  for (const [name, prefix, header] of cases) {
+    for (const where of ['eof', 'stream', 'junk'] as const) {
+      it(`${name}, ${where}`, async () => {
+        for (const xref of ['none', 'wrong'] as const) {
+          const r = await inspect(hiddenFile({ header, prefix, where, xref }));
+          expect(r.active.javascript + r.active.unresolved, `${xref}`).toBeGreaterThanOrEqual(1);
+        }
+      });
+    }
+  }
+
+  it('an obj after a % on its own line is inside a comment for every reader: not counted', async () => {
+    const r = await inspect(hiddenFile({ header: '%c 7 0 obj', where: 'eof', xref: 'wrong', decoy: true }));
     expect(r.active.unresolved).toBe(0);
   });
 });

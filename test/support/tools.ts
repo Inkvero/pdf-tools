@@ -12,7 +12,7 @@ import { PdfToolsError, type PdfToolsErrorCode } from '../../src/index.ts';
 
 const found = new Map<string, boolean>();
 
-export function hasTool(name: 'qpdf' | 'pdfinfo'): boolean {
+export function hasTool(name: 'qpdf' | 'pdfinfo' | 'gs'): boolean {
   let ok = found.get(name);
   if (ok === undefined) {
     ok = spawnSync(name, ['--version'], { stdio: 'ignore' }).status === 0 || spawnSync(name, ['-v'], { stdio: 'ignore' }).status === 0;

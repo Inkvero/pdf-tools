@@ -31,15 +31,16 @@ jobs:
       - name: Install
         run: npm ci
 
-      # qpdf and Poppler's pdfinfo are the readers the differential tests compare
+      # qpdf, Poppler and Ghostscript are the readers the differential tests compare
       # against; qpdf also writes the linearised, object-stream and encrypted test
       # files. In CI a missing tool fails the tests instead of skipping them.
       - name: Test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qpdf poppler-utils
+          sudo apt-get install -y --no-install-recommends qpdf poppler-utils ghostscript
           qpdf --version
           pdfinfo -v
+          gs --version
 
       - name: Typecheck
         run: npm run typecheck

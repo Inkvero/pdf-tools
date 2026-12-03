@@ -10,6 +10,7 @@ import { CASES, caseParts } from './support/kinds.ts';
 import { GLITCHES, HEADER_FORMS } from './support/forms.ts';
 import { ODDITIES } from './support/oddities.ts';
 import { mismatchFile, streamFile, type StreamFileOptions } from './support/streams.ts';
+import { hiddenFile } from './support/hidden.ts';
 
 /** mulberry32: a small seeded generator, so a failure can be replayed from its seed. */
 function rng(seed: number): () => number {
@@ -333,5 +334,81 @@ describe('headers with comments between their tokens written into parsed data, s
         if (!(error instanceof PdfToolsError) || error.code !== 'DAMAGED') throw error;
       }
     }
+  });
+});
+
+describe('hidden headers with random separators, comments and prefixes, seeded (superset)', () => {
+  it(`never a clean zero (seed ${SEED})`, async () => {
+    const r = rng(SEED + 5);
+    const pick = <T>(xs: T[]): T => xs[Math.floor(r() * xs.length)];
+    const ws = ['\x00', '\t', '\n', '\x0b', '\x0c', '\r', ' '];
+    const junkChars = ['0', '7', '-', '+', '.', '%', '(', ')', 'obj', 'a', '<', '>', '/', '\\', ' '];
+    const comment = () => `%${Array.from({ length: Math.floor(r() * 8) }, () => pick(junkChars)).join('')}${pick(['\n', '\r'])}`;
+    const sep = () => Array.from({ length: 1 + Math.floor(r() * 3) }, () => pick(ws)).join('');
+    const gap = () => {
+      let s = sep();
+      const lines = r() < 0.5 ? 0 : Math.floor(r() * 60);
+      for (let i = 0; i < lines; i += 1) s += comment() + (r() < 0.5 ? sep() : '');
+      return s;
+    };
+    const prefixes = ['', '(%) ', '(a%b) ', '/n#25 ', '[(%)] ', '\x9c\x01\xff%', '(abc\n%) ', '<25> ', '%%EOF\n'];
+    const started = performance.now();
+    let run = 0;
+    for (; run < 600 && performance.now() - started < BUDGET_MS; run += 1) {
+      const header = r() < 0.5 ? `7${gap()}0${gap()}obj` : `7 0${gap()}obj`;
+      const o = { header, prefix: pick(prefixes), where: pick(['junk', 'stream', 'string', 'hex', 'eof'] as const), decoy: r() < 0.5, xref: pick(['none', 'wrong'] as const) };
+      try {
+        const result = await inspect(hiddenFile(o), { limits: { timeoutMs: 2_000 } });
+        expect(result.active.javascript + result.active.unresolved, `${run}: ${JSON.stringify(o)}`).toBeGreaterThan(0);
+      } catch (error) {
+        if (!(error instanceof PdfToolsError) || error.code === 'INTERNAL') throw error;
+      }
+    }
+    expect(run).toBeGreaterThan(200);
+  });
+});
+
+describe('glued headers (N+Gobj) with prefixes and single-byte mutations, against pdf.js, seeded', () => {
+  it(`where pdf.js reaches the hidden page, it is flagged (seed ${SEED})`, async () => {
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const r = rng(SEED + 6);
+    const pick = <T>(xs: T[]): T => xs[Math.floor(r() * xs.length)];
+    let reached = 0;
+    for (let run = 0; run < 200; run += 1) {
+      const header = pick(['7+0obj', '7+0 obj', '+7+0obj', '7.0+0obj', '7 0obj', '7-0obj']);
+      let bytes = hiddenFile({ header, prefix: pick(['(100%) ', '(%) ', '', '[1 2] ']), where: pick(['stream', 'eof', 'junk'] as const), decoy: r() < 0.5, xref: 'none' });
+      if (r() < 0.5) {
+        bytes = bytes.slice();
+        bytes[Math.floor(r() * bytes.length)] = Math.floor(r() * 256);
+      }
+      let theirs = false;
+      const task = pdfjs.getDocument({ data: bytes.slice(), verbosity: 0, stopAtErrors: false });
+      try {
+        const d = await task.promise;
+        theirs = (await d.hasJSActions()) || d.numPages > 1;
+        if (!theirs && d.numPages >= 1) {
+          for (let p = 1; p <= d.numPages; p += 1) {
+            if ((await (await d.getPage(p)).getAnnotations()).some((a: { actions?: unknown }) => a.actions)) theirs = true;
+          }
+        }
+      } catch {
+        // pdf.js could not open it
+      } finally {
+        await task.destroy();
+      }
+      let ours = 0;
+      try {
+        const result = await inspect(bytes, { limits: { timeoutMs: 2_000 } });
+        ours = result.active.javascript + result.active.unresolved + (result.pages > 1 ? 1 : 0);
+      } catch (error) {
+        if (!(error instanceof PdfToolsError) || error.code === 'INTERNAL') throw error;
+        ours = 1;
+      }
+      if (theirs) {
+        reached += 1;
+        expect(ours, `${run}: ${header}`).toBeGreaterThan(0);
+      }
+    }
+    expect(reached).toBeGreaterThan(0);
   });
 });
