@@ -220,6 +220,8 @@ file, or reads an object stream whole), or one that makes a reader refuse the fi
   lists is below its own trailer's `/Size` and the newest one, and the newest `/Size` is one more than the highest
   number listed (qpdf ignores an object at or above it; MuPDF rebuilds the file, also for a `/Size` out of its
   range);
+- every in-use cross-reference entry gives the exact offset of its object's header (pypdf drops an object whose
+  entry points at white space or a comment before it);
 - `startxref` and every `/Prev` and `/XRefStm` give the exact offset of their section (`xref`, or the header of the
   cross-reference stream), at the start of a line (pypdf checks the byte before it);
 - the newest trailer names the catalog (`/Root`, once, by reference: qpdf reads it from that trailer only), and every
