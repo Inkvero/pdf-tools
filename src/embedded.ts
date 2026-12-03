@@ -60,12 +60,9 @@ const eolAfter = (data: Uint8Array, n: number): boolean => {
   const tail = data.subarray(n);
   return tail.length === 0 || (tail.length === 1 && (tail[0] === 0x0a || tail[0] === 0x0d)) || (tail.length === 2 && tail[0] === 0x0d && tail[1] === 0x0a);
 };
-/** `data` without one end of line at its end. */
-const withoutEol = (data: Uint8Array): Uint8Array => {
-  const n = data.length;
-  if (n >= 2 && data[n - 2] === 0x0d && data[n - 1] === 0x0a) return data.subarray(0, n - 2);
-  return n >= 1 && (data[n - 1] === 0x0a || data[n - 1] === 0x0d) ? data.subarray(0, n - 1) : data;
-};
+/** Whether `long` is `short` followed by one end of line (LF, CR or CR LF): the end of line before `endstream`. */
+const eolLonger = (long: Uint8Array, short: Uint8Array): boolean =>
+  long.length > short.length && eolAfter(long, short.length) && bytesEqual(long.subarray(0, short.length), short);
 
 /** Whether two readings of a value are the same, entry for entry (stream data included). */
 function same(a: PdfValue, b: PdfValue, depth = 0): boolean {
@@ -84,7 +81,7 @@ function same(a: PdfValue, b: PdfValue, depth = 0): boolean {
     // itself ends in an end of line would then compare unequal). The decoded bytes are compared too, below.
     const x = a.stream.data;
     const y = b.stream.data;
-    return bytesEqual(x, y) || bytesEqual(withoutEol(x), y) || bytesEqual(x, withoutEol(y));
+    return bytesEqual(x, y) || eolLonger(x, y) || eolLonger(y, x);
   }
   return false;
 }
