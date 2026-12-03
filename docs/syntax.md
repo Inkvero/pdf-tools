@@ -77,22 +77,44 @@ This library reads headers as follows:
   Ghostscript find;
 - a header whose numbers are not a valid object number and generation is `DAMAGED`.
 
-Every `obj` keyword that is not the header of a definition read this way is classified once, by one rule:
+Every `obj` keyword that is not the header of a definition read this way is classified once. The rule does not
+choose how the bytes before it are tokenised: it asks whether there is **any** reading of them as
+`<number> [separators] obj` (or `<number> [separators] <number> [separators] obj`, of which only the generation
+needs to be visible), where the separators are the whitespace bytes of any reader (NUL, HT, LF, VT, FF, CR, SP)
+and comments, and a comment may begin at **any** `%`, also one that another reading puts inside a string, a
+name or an array, and runs to the next CR or LF. That reading exists exactly when:
 
-- it counts as `unresolved` when it lies in bytes the sequence of objects skipped as junk (this includes
-  trailing junk holding a stand-alone `obj` before a structure keyword);
-- it counts as `unresolved` when a comment may sit between it and a number before it, the case qpdf's rebuild
-  reads and the scan does not parse: the `obj` is not itself inside a comment, the walk back from it over
-  whitespace and number characters stops inside a comment (a `%` earlier on that line) on an earlier line, and
-  before that comment (and any comments right before it) the last token ends in a number character;
-- otherwise it is ignored: looking back over whitespace and number characters, the token before it is neither a
-  number nor such a comment, so it can end a header for no reader (for example the word `obj` in text, `(100%
-  obj)` in a string, where the `obj` is on the comment's own line, or `%c` lines between two `obj`).
+- **on the `obj`'s own line**, the last byte before it that is not whitespace is a number character
+  (`0-9 + - .`); or
+- **only whitespace precedes it on its own line**, and going up: past lines that may be only separators (blank,
+  all whitespace, or whose first byte that is not whitespace is a `%`), some line on the way, or the first line
+  that may not be only separators, may end in a number, that is it holds a number character followed by only
+  whitespace up to its end or up to some `%`.
 
-One forward pass marks, for every byte, whether a `%` earlier on its line may make it a comment, and records
-where each such stretch begins; each `obj` then costs no more than its own backward run, so the whole check is
-linear in the size of the file. A legitimate commented header at the top level (`7 0 %c` / `obj`) is read
-forwards by the sequence of objects or at its cross-reference offset, and so stays clean.
+Such an `obj` counts as `unresolved`, as does any `obj` in bytes the sequence of objects skipped as junk. Any
+other `obj` is ignored: on its own line the byte before it is something no number ends with. On its own line only
+this direct look-back applies, because an `obj` after a `%` on its own line is inside that comment for every
+reader whichever `%` starts it; Ghostscript, qpdf, Poppler and pdf.js confirm this (`test/evasion.test.ts`, "an obj
+after a % on its own line"). Examples counted: `(%) 7 %c` / `0 obj`, `[(%)] 7 %c` / `0 obj`, `(abc` / `%) 7 %c` /
+`0 obj`, `7` / `%c` / `0` / `obj`, `7` followed by any number of `%` lines and `obj`. Examples ignored: the word
+`obj` in text, `(100% obj)`, `(Total obj)`.
+
+One forward pass keeps, for the current line, the kind of the last byte that is not whitespace, whether a number
+may end the line so far, whether the line may be only separators, and whether some line above may end in a number
+through lines that may be only separators; each `obj` is decided in O(1) when the pass reaches it, so the check is
+linear in the size of the file with no backward walk (9.5 million `%` lines between a number and `obj` take 0.16 s).
+A legitimate commented header at the top level (`7 0 %c` / `obj`) is read forwards by the sequence of objects or at
+its cross-reference offset, and so stays clean.
+
+**The accepted cost.** A document whose visible text contains an object header spelled out (`1 0 obj`), stored
+uncompressed (as `qpdf --qdf` or `--stream-data=uncompress` writes it), is reported as `unresolved`: the scan
+reads the header in the content stream as a definition that cannot be decoded. Over the 238 files of the sweep
+in SECURITY.md ("Known limits"), with the texts `obj`, `1 0 obj`, `50% obj`, `%` then `12 0 obj`, and `(Total 1 0 obj) Tj` planted
+in the visible text of every generated document, the 18 files reported as `unresolved` are all of this shape, and
+the classifier above added no count to any file. In compressed or binary data a false count needs the three bytes
+`obj` with a fitting byte after and a number before: measured at 5 % of planted `obj` words in random bytes, which
+gives about 3·10⁻⁴ counts per MB (one per 3 GB); 1 GB of random stream data and the 5.3 MB of compressed streams
+in the corpus gave none.
 
 One more rule catches what any header rule might still miss: an in-use cross-reference entry whose offset does
 not lead to a definition of its object, when that object is defined nowhere else in the file, counts as
