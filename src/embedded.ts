@@ -8,11 +8,12 @@
 // Detection (active.ts) considers every candidate definition of every object, because readers disagree about
 // which one an object number means. A description can follow only one reading: this one follows the document
 // in force, and says whether it is `complete`, that is whether every other reader is bound to see the same.
-// It is not when the files described are not exactly the files counted, when anything counted is unresolved,
-// or when any object read on the way has more than one reading (another definition in another revision, a
-// hidden one, a second reading of its syntax that differs), a key read is repeated, a name could be read two
-// ways, a stream is claimed by two file specifications, or a stream cannot be decoded. Every such rule is
-// conservative: when in doubt the report is not complete.
+// It is not when the file is outside the plain-file profile, when anything in the file, read or not, is written
+// outside the one form every reader reads alike (syntax, white space, headers, streams, cross-reference
+// sections, trailers, the ending), when the files described are not exactly the files counted, when anything
+// counted is unresolved, or when any object read on the way has more than one reading, a key read is repeated,
+// a name could be read two ways, a stream is claimed by two file specifications, or a stream cannot be decoded.
+// Every such rule is conservative: when in doubt the report is not complete.
 
 import { PdfToolsError } from './errors.ts';
 import { inflateWhole } from './filters.ts';
