@@ -250,3 +250,54 @@ describe('the review files: a header with no space before obj', () => {
     expect((await inspect(rawPdf(body, { 1: '1 0 obj', 2: '2 0 obj', 3: '3 0 obj', 6: '6 0 obj' }))).active.launch).toBe(1);
   });
 });
+
+describe('a page object with comments between its header tokens, hidden in parsed data (qpdf rebuilds to it)', () => {
+  const page = (header: string) =>
+    `${header} <</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/AA<</O<</S/JavaScript/JS(app.alert\\(1\\))>>>> >> endobj`;
+  const file = (o: { header: string; where: 'stream' | 'string'; decoy: boolean; xref: 'none' | 'wrong' }) => {
+    const hidden = page(o.header);
+    const holder =
+      o.where === 'stream'
+        ? `6 0 obj\n<< /Length ${hidden.length + 2} >>\nstream\n\n${hidden}\n\nendstream\nendobj\n`
+        : `6 0 obj\n(${hidden.replace(/[()\\\\]/g, (c) => `\\\\${c}`)})\nendobj\n`;
+    const body =
+      '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 >>\nendobj\n' +
+      '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>\nendobj\n' +
+      (o.decoy ? '7 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>\nendobj\n' : '') +
+      holder;
+    const entries: Record<number, string> = { 1: '1 0 obj', 2: '2 0 obj', 3: '3 0 obj', 6: '6 0 obj' };
+    if (o.xref === 'wrong') entries[7] = '3 0 obj';
+    const bytes = rawPdf(body, entries);
+    // A wrong startxref as well, so that readers rebuild.
+    const t = Buffer.from(bytes).toString('latin1');
+    return new Uint8Array(Buffer.from(t.replace(/startxref\s+\d+/, 'startxref\n5'), 'latin1'));
+  };
+  const comments: [string, string][] = [
+    ['%9', '7 0 %9\nobj'],
+    ['%-', '7 0 %-\nobj'],
+    ['%.', '7 0 %.\nobj'],
+    ['%+', '7 0 %+\nobj'],
+    ['nine comment lines', `7 0 ${'%c\n'.repeat(9)}obj`],
+    ['fifty comment lines', `7 0 ${'%c\n'.repeat(50)}obj`],
+    ['comments between all tokens', `7 %a1\n0 %b2\nobj`],
+  ];
+  for (const [name, header] of comments) {
+    for (const where of ['stream', 'string'] as const) {
+      for (const decoy of [false, true]) {
+        for (const xref of ['none', 'wrong'] as const) {
+          it(`${name}, in ${where === 'stream' ? 'stream data' : 'a string'}${decoy ? ', with a decoy' : ''}, ${xref === 'none' ? 'no entry' : 'a wrong entry'}`, async () => {
+            const r = await inspect(file({ header, where, decoy, xref }));
+            expect(r.active.javascript + r.active.unresolved).toBeGreaterThanOrEqual(1);
+          });
+        }
+      }
+    }
+  }
+
+  it('a top-level object with comments between its header tokens is read as usual and counts nothing extra', async () => {
+    const body = '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 %c\n0 %d9\nobj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>\nendobj\n';
+    const r = await inspect(rawPdf(body, { 1: '1 0 obj', 2: '2 0 obj', 3: '3 %c' }));
+    expect(r.pages).toBe(1);
+    expect(r.active.unresolved).toBe(0);
+  });
+});

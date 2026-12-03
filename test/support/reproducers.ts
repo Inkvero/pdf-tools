@@ -202,6 +202,20 @@ export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
     make: () => latin1(`${head}9 0 obj 5 endobj\n4 0 obj << /Length 9 0 R >> stream\n${'endstrea '.repeat(2_100_000)}\nendstream endobj\n${tail}`),
   },
   {
+    // One comment line, then 4.75 million ' obj' on the next line.
+    name: "a comment line, then 4.75 million ' obj'",
+    make: () => latin1(`${head}4 0 obj\n<< /Length 0 >>\nstream\nx\n%${' obj'.repeat(4_750_000)}\nendstream endobj\n${tail}`),
+  },
+  {
+    // Short comment lines, each followed by obj on the next line.
+    name: "1.9 million short comment lines, each followed by 'obj'",
+    make: () => latin1(`${head}4 0 obj\n<< /Length 0 >>\nstream\n${'%c\nobj '.repeat(1_900_000)}\nendstream endobj\n${tail}`),
+  },
+  {
+    name: "3.8 million '%obj' lines ended by CR",
+    make: () => latin1(`${head}4 0 obj\n<< /Length 0 >>\nstream\n${'%obj\r'.repeat(3_800_000)}\nendstream endobj\n${tail}`),
+  },
+  {
     name: '800 000 tiny objects',
     make: () => latin1(head + Array.from({ length: 800_000 }, (_, i) => `${10 + i} 0 obj null endobj\n`).join('') + tail),
   },
