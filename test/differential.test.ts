@@ -350,8 +350,9 @@ describe('hidden pages behind odd header lines, against Ghostscript, qpdf, Poppl
     const latin1Text = (b: Uint8Array): string => Buffer.from(b).toString('latin1');
     const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
     let reached = 0;
+    const unreached: string[] = [];
     const prefixes = ['', '(%) ', '(abc\n%) ', '[(%)] ', '(\\%) '];
-    const headers = ['7 %c\n0 obj', '7\n%c\n0\nobj', '+7 %c\n0 obj', '7 0 obj', `7 ${'%c\n'.repeat(12)}0 obj`, '%c 7 0 obj'];
+    const headers = ['7 %c\n0 obj', '7\n%c\n0\nobj', '+7 %c\n0 obj', '7 0 obj', `7 ${'%c\n'.repeat(12)}0 obj`, '%c 7 0 obj', '%c 7 0 %d obj', '7 0 %d obj'];
     for (const prefix of prefixes) {
       for (const header of headers) {
         for (const where of ['eof', 'stream'] as const) {
@@ -394,11 +395,14 @@ describe('hidden pages behind odd header lines, against Ghostscript, qpdf, Poppl
           const r = await inspect(bytes);
           if (readers.length > 0) {
             reached += 1;
+            if (header.endsWith('%d obj')) unreached.push(`${JSON.stringify(prefix + header)} ${where}: ${readers.join(',') || 'none'}`);
             expect(r.active.javascript + r.active.unresolved, `${JSON.stringify(prefix + header)} ${where}: ${readers.join(',')}`).toBeGreaterThan(0);
           }
         }
       }
     }
     expect(reached).toBeGreaterThan(5);
+    // An obj after a % on its own line, with no whitespace-only gap to the numbers: no reader takes it.
+    expect(unreached).toEqual([]);
   });
 });

@@ -93,9 +93,12 @@ name or an array, and runs to the next CR or LF. That reading exists exactly whe
 
 Such an `obj` counts as `unresolved`, as does any `obj` in bytes the sequence of objects skipped as junk. Any
 other `obj` is ignored: on its own line the byte before it is something no number ends with. On its own line only
-this direct look-back applies, because an `obj` after a `%` on its own line is inside that comment for every
-reader whichever `%` starts it; Ghostscript, qpdf, Poppler and pdf.js confirm this (`test/evasion.test.ts`, "an obj
-after a % on its own line"). Examples counted: `(%) 7 %c` / `0 obj`, `[(%)] 7 %c` / `0 obj`, `(abc` / `%) 7 %c` /
+this direct look-back applies, because an `obj` after a `%` on its own line is inside that comment for a reader
+that tokenises, whichever `%` starts it. Rebuilds that match headers by pattern (pdf.js, Poppler) do find
+`%c 7 0 obj`, with only whitespace between the tokens; the scan reads that header as a definition too, so it is
+inspected, not ignored. With anything else between the numbers and `obj` (`%c 7 0 %d obj`, `7 0 %d obj`) no
+reader takes it: Ghostscript, qpdf, Poppler and pdf.js all leave that page unreached (`test/differential.test.ts`,
+"hidden pages behind odd header lines"). Examples counted: `(%) 7 %c` / `0 obj`, `[(%)] 7 %c` / `0 obj`, `(abc` / `%) 7 %c` /
 `0 obj`, `7` / `%c` / `0` / `obj`, `7` followed by any number of `%` lines and `obj`. Examples ignored: the word
 `obj` in text, `(100% obj)`, `(Total obj)`.
 

@@ -329,9 +329,17 @@ describe('a commented header after a % inside a string or other data on its line
     }
   }
 
-  it('an obj after a % on its own line is inside a comment for every reader: not counted', async () => {
-    const r = await inspect(hiddenFile({ header: '%c 7 0 obj', where: 'eof', xref: 'wrong', decoy: true }));
-    expect(r.active.unresolved).toBe(0);
+  it('an obj after a % on its own line, not separated from the numbers by whitespace alone: no reader takes it, not counted', async () => {
+    for (const header of ['%c 7 0 %d obj', '7 0 %d obj', '(%) 7 0 %d obj'])
+      for (const where of ['eof', 'stream'] as const) {
+        const r = await inspect(hiddenFile({ header, where, xref: 'none', decoy: true }));
+        expect(r.active.javascript + r.active.unresolved, `${header} ${where}`).toBe(0);
+      }
+  });
+
+  it('a whitespace-separated header inside a comment is read as a definition, as pdf.js and Poppler rebuilds find it', async () => {
+    const r = await inspect(hiddenFile({ header: '%c 7 0 obj', where: 'eof', xref: 'none' }));
+    expect(r.active.javascript).toBe(1);
   });
 });
 
