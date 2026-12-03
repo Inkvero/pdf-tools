@@ -369,6 +369,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   const newestSizeValue = reader.trailer.Size;
   const newestSize = typeof newestSizeValue === 'number' ? newestSizeValue : -1;
   if (!reader.entriesWithin(Math.max(0, newestSize))) incomplete('size');
+  // An entry that points near its object (at white space or a comment before it): pypdf drops the object.
+  if (!reader.entriesExact()) incomplete('xref-offset');
 
   // ---- every definition in the file, read or not; every dictionary with /EF in the definitions in force ----
   const specs: Spec[] = [];

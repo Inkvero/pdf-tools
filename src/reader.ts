@@ -1113,6 +1113,21 @@ export class Reader {
     return size === highest + 1;
   }
 
+  /**
+   * Whether every in-use entry of every cross-reference section gives the exact offset of a header of its object
+   * (pypdf drops an object whose entry points at white space or a comment before it).
+   */
+  entriesExact(): boolean {
+    for (const section of this.sections) {
+      for (const [num, e] of section.entries) {
+        if (e.type !== 1) continue;
+        const d = this.defsAt.get(e.offset);
+        if (!d || d.num !== num) return false;
+      }
+    }
+    return true;
+  }
+
   /** The offset the last `startxref` gives: where the chain of cross-reference sections starts. */
   chainStart(): number | undefined {
     return this.startxrefs.at(-1);
