@@ -1048,6 +1048,20 @@ describe('readings other readers make: syntax qpdf reads otherwise', () => {
     expect(r.files.complete).toBe(false);
   });
 
+  it('a cross-reference entry ending in three bytes (two spaces and LF)', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const at = t.indexOf(' n \n', t.lastIndexOf('\nxref\n'));
+    const r = await report(latin1(`${t.slice(0, at)} n  \n${t.slice(at + 4)}`));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a cross-reference entry with two spaces between its fields', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const at = t.indexOf(' 00000 n', t.lastIndexOf('\nxref\n'));
+    const r = await report(latin1(`${t.slice(0, at)}  00000 n${t.slice(at + 8)}`));
+    expect(r.files.complete).toBe(false);
+  });
+
   it('two cross-reference entries on one line (qpdf rebuilds the table)', async () => {
     const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
     const at = t.indexOf(' n \n', t.lastIndexOf('\nxref\n'));
