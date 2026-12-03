@@ -160,6 +160,31 @@ export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
     },
   },
   {
+    // Comments ended by CR only, inside one array: a careless reader looks for LF to the end of the file for each.
+    name: 'an array of 400 000 comments ended by CR only',
+    make: () => latin1(`${head.replace(/\n/g, '\r')}4 0 obj [ ${'%\r'.repeat(400_000)}] endobj\r${tail.replace(/\n/g, '\r')}`),
+  },
+  {
+    // The same between objects, where the file is read object by object.
+    name: '400 000 comments ended by CR only between objects',
+    make: () => latin1(`${head.replace(/\n/g, '\r')}${'%\r'.repeat(400_000)}${tail.replace(/\n/g, '\r')}`),
+  },
+  {
+    // Object headers with CR-only comments between their tokens, which the header scan looks at one by one.
+    name: '300 000 headers with CR-only comments between their tokens',
+    make: () => latin1(`${head.replace(/\n/g, '\r')}5 0 obj << /Length 0 >> stream\r${'1 %\r0 obj '.repeat(300_000)}\rendstream endobj\r${tail.replace(/\n/g, '\r')}`),
+  },
+  {
+    // A cross-reference table whose entries are separated by CR-only comments.
+    name: 'a cross-reference table of 200 000 entries with CR-only comments between them',
+    make: () => latin1(`${head.replace(/\n/g, '\r')}xref\r0 200000\r${'0000000000 00000 f %\r'.repeat(200_000)}trailer\r<< /Root 1 0 R >>\r%%EOF\r`),
+  },
+  {
+    // Dictionaries followed by 'stream' and no end of line anywhere after: each start of data is looked for to the end.
+    name: '500 000 nested dictionaries followed by stream without an end of line',
+    make: () => latin1(`${head}4 0 obj [ ${'<<>>stream '.repeat(500_000)}] endobj ${tail.replace(/\n/g, ' ')}`),
+  },
+  {
     name: '800 000 tiny objects',
     make: () => latin1(head + Array.from({ length: 800_000 }, (_, i) => `${10 + i} 0 obj null endobj\n`).join('') + tail),
   },
