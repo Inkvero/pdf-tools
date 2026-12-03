@@ -53,7 +53,7 @@ describe('no text from the file in results', () => {
     noMarkers(pdf.inspect());
     const files = pdf.readEmbeddedFiles();
     expect(files.files.map((f) => f.name)).toEqual(['SECRET-invoice.xml', 'SECRET-logo.png']);
-    expect(files.eInvoice?.documentFileName).toBe('SECRET-invoice.xml');
+    expect(pdf.readMetadata().eInvoice?.documentFileName).toBe('SECRET-invoice.xml');
   });
 });
 

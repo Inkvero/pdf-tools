@@ -1,0 +1,370 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The embedded files of the document in force: for each embedded file stream a file specification's /EF
+// gives, its name, media type, relationship, decoded size, and whether the name tree and the catalog's /AF
+// list it.
+//
+// Detection (active.ts) considers every candidate definition of every object, because readers disagree about
+// which one an object number means. A description can follow only one reading: this one follows the document
+// in force, and says whether it is `complete`, that is whether every other reader is bound to see the same.
+// It is not when the files described are not exactly the files counted, when anything counted is unresolved,
+// or when any object read on the way has more than one reading (another definition in another revision, a
+// hidden one, a second reading of its syntax that differs), a key read is repeated, a name could be read two
+// ways, a stream is claimed by two file specifications, or a stream cannot be decoded. Every such rule is
+// conservative: when in doubt the report is not complete.
+
+import { PdfToolsError } from './errors.ts';
+import type { Definition, Reader } from './reader.ts';
+import { stringBytes, textOf } from './text.ts';
+import type { EmbeddedFile, EmbeddedFiles } from './types.ts';
+import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
+
+/** Nodes visited between two yields. */
+const STEP = 256;
+
+/** Keys of a file specification that name the file for one platform, or relate it to other files or systems. */
+const SPEC_OTHER = ['DOS', 'Mac', 'Unix', 'RF', 'FS'];
+/** Keys of a stream dictionary that put its data in another file. */
+const EXTERNAL_DATA = ['F', 'FFilter', 'FDecodeParms'];
+
+const bytesEqual = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/**
+ * Whether `data` past `n` is at most one end of line. A stream whose /Length is a reference is first read up
+ * to `endstream`, with the end of line before it, and again with the length: both readings are the same data.
+ */
+const eolAfter = (data: Uint8Array, n: number): boolean => {
+  const tail = data.subarray(n);
+  return tail.length === 0 || (tail.length === 1 && (tail[0] === 0x0a || tail[0] === 0x0d)) || (tail.length === 2 && tail[0] === 0x0d && tail[1] === 0x0a);
+};
+/** `data` without one end of line at its end. */
+const withoutEol = (data: Uint8Array): Uint8Array => {
+  const n = data.length;
+  if (n >= 2 && data[n - 2] === 0x0d && data[n - 1] === 0x0a) return data.subarray(0, n - 2);
+  return n >= 1 && (data[n - 1] === 0x0a || data[n - 1] === 0x0d) ? data.subarray(0, n - 1) : data;
+};
+
+/** Whether two readings of a value are the same, entry for entry (stream data included). */
+function same(a: PdfValue, b: PdfValue, depth = 0): boolean {
+  if (a === b) return true;
+  if (depth > 256) return false;
+  if (a instanceof PdfRef) return b instanceof PdfRef && a.num === b.num && a.gen === b.gen;
+  if (a instanceof PdfName) return b instanceof PdfName && a.name === b.name;
+  if (a instanceof PdfKeyword) return b instanceof PdfKeyword && a.word === b.word;
+  if (a instanceof PdfString) return b instanceof PdfString && bytesEqual(a.bytes(), b.bytes());
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((x, i) => same(x, b[i], depth + 1));
+  if (a instanceof PdfDict) {
+    if (!(b instanceof PdfDict) || a.entries.length !== b.entries.length) return false;
+    if (!a.entries.every(([k, v], i) => k === b.entries[i][0] && same(v, b.entries[i][1], depth + 1))) return false;
+    if (!a.stream || !b.stream) return !a.stream && !b.stream;
+    return bytesEqual(a.stream.data, b.stream.data) || bytesEqual(withoutEol(a.stream.data), withoutEol(b.stream.data));
+  }
+  return false;
+}
+
+/** A value as found: the value after its references were followed, and the definition that holds it. */
+interface Found {
+  value: PdfValue;
+  holder: Definition | undefined;
+}
+
+interface Spec {
+  dict: PdfDict;
+  holder: Definition;
+}
+
+interface Entry {
+  spec: Spec;
+  file: EmbeddedFile;
+  num: number;
+}
+
+/**
+ * Describes the embedded files. Runs after the inspection is made: it reads `reader.repaired` as the
+ * inspection reports it. `counted` holds the keys of the files detection counted (see countActive),
+ * `unresolved` its unresolved count. Decoding counts against `maxStreamBytes` and `maxInflateBytes`; a file
+ * that cannot be decoded within them, or is damaged, has the size null, and no further file is decoded.
+ */
+export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted: ReadonlySet<string>, unresolved: number): Generator<void, EmbeddedFiles, void> {
+  const { work } = reader;
+  const maxDepth = work.limits.maxDepth;
+  // A file that had to be repaired is read from what a rebuilding reader finds, which another reader may not.
+  let complete = unresolved === 0 && !reader.repaired;
+  const incomplete = (): void => {
+    complete = false;
+  };
+  let nodes = 0;
+  const tick = (): boolean => {
+    nodes += 1;
+    if ((nodes & 1023) === 0) work.checkpoint();
+    return nodes % STEP === 0;
+  };
+
+  /** Object numbers read: each must have one reading only. */
+  const used = new Set<number>();
+  const follow = (v: PdfValue | undefined, holder: Definition | undefined): Found => {
+    let value: PdfValue = v ?? null;
+    let h = holder;
+    for (let hops = 0; value instanceof PdfRef; hops += 1) {
+      used.add(value.num);
+      const d = hops < maxDepth ? reader.inForce(value.num) : undefined;
+      // Defined nowhere, marked free, a loop or too long a chain: null here, maybe something elsewhere.
+      if (!d) {
+        incomplete();
+        return { value: null, holder: undefined };
+      }
+      h = d;
+      value = d.value;
+    }
+    return { value, holder: h };
+  };
+  /** The value of `key`, which must not be repeated (readers keep the first or the last). */
+  const once = (d: PdfDict, key: string): PdfValue | undefined => {
+    const all = d.all(key);
+    if (all.length > 1) incomplete();
+    return all.at(-1);
+  };
+  const text = (f: Found): string | null => (f.value instanceof PdfString ? textOf(stringBytes(reader, f.value, f.holder)) : null);
+
+  // ---- the catalog: the one the trailer names, named the same by every trailer ----
+  const root = follow(reader.trailer.Root, undefined);
+  if (root.value !== catalog || !root.holder) incomplete();
+  const rootNum = reader.trailer.Root instanceof PdfRef ? reader.trailer.Root.num : undefined;
+  for (const t of reader.trailerDicts()) {
+    const roots = t.all('Root');
+    if (roots.length > 1 || roots.some((r) => !(r instanceof PdfRef) || r.num !== rootNum)) incomplete();
+  }
+  const catalogHolder = root.holder;
+
+  // ---- the /EmbeddedFiles name tree: each listing, with its key ----
+  const listed = new Map<PdfDict, string[]>();
+  const names = follow(once(catalog, 'Names'), catalogHolder);
+  if (names.value instanceof PdfDict) {
+    const tree = follow(once(names.value, 'EmbeddedFiles'), names.holder);
+    if (tree.value !== null) {
+      const stack: { node: Found; depth: number }[] = [{ node: tree, depth: 0 }];
+      const seen = new Set<PdfDict>();
+      while (stack.length > 0) {
+        if (tick()) yield;
+        const { node, depth } = stack.pop()!;
+        // Not a node, a node met twice (a loop, or one shared by two parents), or too deep: readers differ.
+        if (!(node.value instanceof PdfDict) || seen.has(node.value) || depth > maxDepth) {
+          incomplete();
+          continue;
+        }
+        seen.add(node.value);
+        const kids = once(node.value, 'Kids');
+        const items = once(node.value, 'Names');
+        if (kids !== undefined && items !== undefined) incomplete();
+        if (kids !== undefined) {
+          const list = follow(kids, node.holder);
+          if (!Array.isArray(list.value)) incomplete();
+          else for (let i = list.value.length - 1; i >= 0; i -= 1) stack.push({ node: follow(list.value[i], list.holder), depth: depth + 1 });
+        }
+        if (items !== undefined) {
+          const list = follow(items, node.holder);
+          if (!Array.isArray(list.value) || list.value.length % 2 !== 0) {
+            incomplete();
+            continue;
+          }
+          for (let i = 0; i + 1 < list.value.length; i += 2) {
+            if (tick()) yield;
+            const key = text(follow(list.value[i], list.holder));
+            const spec = follow(list.value[i + 1], list.holder).value;
+            if (key === null || !(spec instanceof PdfDict)) {
+              incomplete();
+              continue;
+            }
+            const keys = listed.get(spec) ?? [];
+            keys.push(key);
+            listed.set(spec, keys);
+          }
+        }
+      }
+    }
+  } else if (names.value !== null) {
+    incomplete();
+  }
+
+  // ---- the catalog's /AF ----
+  const associated = new Map<PdfDict, number>();
+  const af = follow(once(catalog, 'AF'), catalogHolder);
+  if (Array.isArray(af.value)) {
+    for (const item of af.value) {
+      if (tick()) yield;
+      const spec = follow(item, af.holder).value;
+      if (spec instanceof PdfDict) associated.set(spec, (associated.get(spec) ?? 0) + 1);
+      else incomplete();
+    }
+  } else if (af.value !== null) {
+    incomplete();
+  }
+
+  // ---- every dictionary with /EF: in the definitions in force; one anywhere else breaks completeness ----
+  const specs: Spec[] = [];
+  const specSeen = new Set<PdfDict>();
+  // Without a file counted there is no stream to describe, and no walk is needed: a name tree or /AF that
+  // lists something is then not complete (below).
+  for (const def of counted.size > 0 ? reader.defs : []) {
+    yield;
+    // Further readings of a definition in force are compared with it below (every holder is a used object).
+    if (def.alternateOf) continue;
+    const inForce = reader.inForce(def.num) === def;
+    const stack: PdfValue[] = [def.value];
+    while (stack.length > 0) {
+      if (tick()) yield;
+      const v = stack.pop()!;
+      if (Array.isArray(v)) {
+        for (const x of v) if (x !== null && typeof x === 'object') stack.push(x);
+      } else if (v instanceof PdfDict) {
+        if (v.has('EF')) {
+          if (!inForce || specSeen.has(v)) incomplete();
+          else {
+            specSeen.add(v);
+            specs.push({ dict: v, holder: def });
+          }
+        }
+        for (const [, x] of v.entries) if (x !== null && typeof x === 'object') stack.push(x);
+      }
+    }
+  }
+
+  // ---- each file specification, and each stream its /EF gives ----
+  const entries: Entry[] = [];
+  const owners = new Map<number, number>();
+  let decoding = true;
+  for (const spec of specs) {
+    yield;
+    const d = spec.dict;
+    used.add(spec.holder.num);
+    if (SPEC_OTHER.some((k) => d.has(k))) incomplete();
+    const type = once(d, 'Type');
+    if (type !== undefined) {
+      const t = follow(type, spec.holder).value;
+      if (!(t instanceof PdfName) || t.name !== 'Filespec') incomplete();
+    }
+    const read = (key: string): string | null => {
+      const raw = once(d, key);
+      if (raw === undefined) return null;
+      const found = follow(raw, spec.holder);
+      const s = text(found);
+      if (s === null && found.value !== null) incomplete();
+      return s;
+    };
+    const uf = read('UF');
+    const f = read('F');
+    if (uf !== null && f !== null && uf !== f) incomplete();
+    const name = uf ?? f;
+    if (name === null) incomplete();
+    let relationship: string | null = null;
+    const rel = once(d, 'AFRelationship');
+    if (rel !== undefined) {
+      const r = follow(rel, spec.holder).value;
+      if (r instanceof PdfName) relationship = r.name;
+      else if (r !== null) incomplete();
+    }
+    const keys = listed.get(d);
+    if (keys && (keys.length > 1 || keys[0] !== name)) incomplete();
+    const timesAssociated = associated.get(d) ?? 0;
+    if (timesAssociated > 1) incomplete();
+
+    const ef = follow(once(d, 'EF'), spec.holder);
+    if (!(ef.value instanceof PdfDict)) {
+      incomplete();
+      continue;
+    }
+    const nums: number[] = [];
+    for (const [k] of ef.value.entries) if (k !== 'F' && k !== 'UF') incomplete();
+    for (const key of ['UF', 'F']) {
+      const v = once(ef.value, key);
+      if (v === undefined || v === null) continue;
+      if (!(v instanceof PdfRef)) {
+        incomplete();
+        continue;
+      }
+      const target = follow(v, ef.holder);
+      if (!(target.value instanceof PdfDict) || !target.value.stream || !target.holder) {
+        incomplete();
+        continue;
+      }
+      if (target.holder.num !== v.num) incomplete();
+      if (nums.includes(target.holder.num)) continue;
+      // /F and /UF leading to different streams: a reader shows one of them (pdf.js /UF), another the other.
+      if (nums.length > 0) incomplete();
+      nums.push(target.holder.num);
+      const s = target.value;
+      const def = target.holder;
+      owners.set(def.num, (owners.get(def.num) ?? 0) + 1);
+
+      if (EXTERNAL_DATA.some((k) => s.has(k))) incomplete();
+      if (s.has('DecodeParms') && s.has('DP')) incomplete();
+      const sType = once(s, 'Type');
+      if (sType !== undefined) {
+        const t = follow(sType, def).value;
+        if (!(t instanceof PdfName) || t.name !== 'EmbeddedFile') incomplete();
+      }
+      let mediaType: string | null = null;
+      const sub = once(s, 'Subtype');
+      if (sub !== undefined) {
+        const m = follow(sub, def).value;
+        if (m instanceof PdfName) mediaType = m.name;
+        else if (m !== null) incomplete();
+      }
+      // The extent of the data: readers that trust /Length and readers that look for `endstream` must agree.
+      const length = follow(once(s, 'Length'), def).value;
+      const data = s.stream!.data;
+      const extent = typeof length === 'number' && Number.isSafeInteger(length) && length >= 0 && length <= data.length && eolAfter(data, length);
+      if (!extent) incomplete();
+      // Filters and their parameters are read through references: those objects are used too.
+      for (const key of ['Filter', 'DecodeParms', 'DP']) {
+        const fv = follow(once(s, key), def);
+        if (Array.isArray(fv.value)) for (const x of fv.value) follow(x, fv.holder);
+      }
+      let size: number | null = null;
+      if (decoding) {
+        try {
+          // The data is decoded to be measured, and not kept.
+          size = reader.streamData(def, s, extent ? data.subarray(0, length as number) : data).length;
+        } catch (error) {
+          const budget = error instanceof PdfToolsError && error.code === 'LIMIT_EXCEEDED' && (error.details.limit === 'maxStreamBytes' || error.details.limit === 'maxInflateBytes');
+          if (!(error instanceof PdfToolsError) || (error.code !== 'DAMAGED' && !budget)) throw error;
+          // A decoder that fails has done work the budget does not count: after one, nothing more is decoded,
+          // so many such files cannot add up.
+          decoding = false;
+        }
+      }
+      if (size === null) incomplete();
+      entries.push({
+        spec,
+        num: def.num,
+        file: { name, mediaType, relationship, size, inNameTree: keys !== undefined, inAssociatedFiles: timesAssociated > 0 },
+      });
+    }
+  }
+
+  // ---- every listing leads to a file specification described above ----
+  for (const spec of listed.keys()) if (!specSeen.has(spec)) incomplete();
+  for (const spec of associated.keys()) if (!specSeen.has(spec)) incomplete();
+
+  // ---- each stream claimed by one file specification; the files described are the files counted ----
+  for (const n of owners.values()) if (n > 1) incomplete();
+  const described = new Set(entries.map((e) => `n${e.num}`));
+  if (described.size !== counted.size || [...counted].some((k) => !described.has(k))) incomplete();
+
+  // ---- every object read has one reading ----
+  for (const num of used) {
+    if (tick()) yield;
+    const defs = reader.definitionsOf(num);
+    const primary = defs.filter((x) => !x.alternateOf);
+    // A reader that follows the cross-reference chain must find this very definition.
+    if (primary.length !== 1 || primary[0].undecodable || !reader.listedInForce(num)) {
+      incomplete();
+      continue;
+    }
+    for (const alt of defs) if (alt.alternateOf && !same(alt.value, primary[0].value)) incomplete();
+  }
+
+  entries.sort((a, b) => a.num - b.num);
+  return { files: entries.map((e) => e.file), complete };
+}

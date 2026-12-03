@@ -133,11 +133,65 @@ export interface Inspection {
   active: ActiveCounts;
 }
 
+/**
+ * The e-invoice (Factur-X, ZUGFeRD, XRechnung) the XMP metadata declares in the properties of an invoice
+ * extension schema. Declared, not validated. Text from the file: treat it as untrusted input.
+ */
+export interface EInvoiceClaim {
+  /**
+   * The namespace the properties are in: `'factur-x'` (`urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#`,
+   * Factur-X 1.0 and ZUGFeRD 2.1 and later, XRechnung included), `'zugferd-2.0'`
+   * (`urn:zugferd:pdfa:CrossIndustryDocument:invoice:2p0#`) or `'zugferd-1.0'`
+   * (`urn:ferd:pdfa:CrossIndustryDocument:invoice:1p0#`).
+   */
+  schema: 'factur-x' | 'zugferd-2.0' | 'zugferd-1.0';
+  /** `DocumentType`, for example `'INVOICE'`, or `null` when not given. */
+  documentType: string | null;
+  /** `DocumentFileName`: the name of the embedded invoice XML, for example `'factur-x.xml'`. */
+  documentFileName: string | null;
+  /** `Version`, for example `'1.0'`. */
+  version: string | null;
+  /** `ConformanceLevel`: the profile, for example `'EN 16931'`, `'BASIC'` or `'XRECHNUNG'`. */
+  conformanceLevel: string | null;
+}
+
 /** Text taken from the file. Treat it as untrusted input. */
 export interface Metadata {
   info: Partial<Record<InfoField, string>>;
   /** The XMP packet as text, or `null` when there is none. */
   xmp: string | null;
+  /**
+   * The e-invoice the XMP packet declares, or `null`: when there is none, and when the packet does not say
+   * one thing for sure (properties in two of the namespaces, a property given twice with different values).
+   */
+  eInvoice: EInvoiceClaim | null;
+}
+
+/** One embedded file: text and numbers taken from the file. Treat the text as untrusted input. */
+export interface EmbeddedFile {
+  /** The file name the file specification gives: `/UF`, else `/F`. `null` when it gives none (or not as a string). */
+  name: string | null;
+  /** The media type the embedded file stream declares (its `/Subtype`, for example `'text/xml'`), or `null`. */
+  mediaType: string | null;
+  /** The file specification's `/AFRelationship` (for example `'Data'`, `'Source'`, `'Alternative'`), or `null`. */
+  relationship: string | null;
+  /** Bytes of the file after decoding. `null` when the data cannot be decoded within the limits, or is damaged. */
+  size: number | null;
+  /** Whether the document's `/EmbeddedFiles` name tree lists the file specification. */
+  inNameTree: boolean;
+  /** Whether the catalog's `/AF` array lists the file specification (a file associated with the whole document). */
+  inAssociatedFiles: boolean;
+}
+
+export interface EmbeddedFiles {
+  /** The embedded files of the document in force, ordered by the object number of their streams. */
+  files: EmbeddedFile[];
+  /**
+   * Whether `files` is the whole story: it accounts for every embedded file `inspect().active.embeddedFile`
+   * counts, nothing is `unresolved`, and every object and entry read on the way has one reading only. When
+   * `false`, another reader may see other files or other values: do not rely on `files`.
+   */
+  complete: boolean;
 }
 
 /** An opened PDF. */
@@ -147,4 +201,6 @@ export interface PdfDoc {
   inspect(): Inspection;
   /** The document's metadata: text from the file. */
   readMetadata(): Metadata;
+  /** The embedded files of the document: text from the file. */
+  readEmbeddedFiles(): EmbeddedFiles;
 }

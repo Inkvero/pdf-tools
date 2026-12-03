@@ -1288,6 +1288,18 @@ export class Reader {
     return pool.length > 0 ? pool.reduce((a, b) => (b.order >= a.order ? b : a)) : undefined;
   }
 
+  /**
+   * Whether the definition of object `num` in force is the one an in-use entry of the cross-reference chain
+   * leads to (not one chosen by file order, for an object the chain does not list or lists elsewhere).
+   */
+  listedInForce(num: number): boolean {
+    const e = this.entries.get(num);
+    const d = this.inForce(num);
+    if (!e || !d || e.type === 0) return false;
+    if (e.type === 1) return d.num === num && (this.defsAt.get(e.offset) === d || (this.headerOffset > 0 && this.defsAt.get(e.offset + this.headerOffset) === d));
+    return d.container !== undefined && d.container.num === e.stream && d.index === e.index;
+  }
+
   /** `v` with references followed to the definitions in force; null for a missing object, a loop or a chain longer than maxDepth. */
   resolve(v: PdfValue | undefined): PdfValue {
     return this.resolveWithDefinition(v).value;
