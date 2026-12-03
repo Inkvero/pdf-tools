@@ -385,9 +385,10 @@ export class Lexer {
   // ---- tokens (pdf.js Lexer.getObj) ----
 
   private token(): Token {
-    const odd = { flag: false };
+    const odd = { flag: false, space: false };
     const t = this.readToken(odd);
     if (odd.flag) t.odd = true;
+    if (odd.space) t.irregular = true;
     // A number glued to the next (`1.2.3` is 1.2 then .3 for pdf.js, one bad token for qpdf).
     if (t.k === NUM ? numberIrregular(this.bytes, t.start, t.end) || isNumberStart(this.bytes[t.end]) : t.k === NAME || t.k === CMD ? this.hasControl(t.start, t.end) : false) t.irregular = true;
     return t;
@@ -398,13 +399,16 @@ export class Lexer {
     return false;
   }
 
-  private readToken(odd: { flag: boolean }): Token {
+  private readToken(odd: { flag: boolean; space: boolean }): Token {
     const b = this.bytes;
     const CLASS = this.cls;
     let i = this.pos;
-    // whitespace and comments
+    // whitespace and comments (NUL and FF are white space by the format, but not for every reader)
     for (;;) {
-      while (i < b.length && CLASS[b[i]] === 1) i += 1;
+      while (i < b.length && CLASS[b[i]] === 1) {
+        if (b[i] === 0x00 || b[i] === 0x0c) odd.space = true;
+        i += 1;
+      }
       if (b[i] !== 0x25) break;
       const end = commentEnd(b, i);
       if (end - i >= SCAN_CHECK) this.work.checkpoint();
@@ -713,6 +717,7 @@ export class Lexer {
           if (k instanceof PdfName) entries.push([k.name, i + 1 < items.length ? items[i + 1] : null]);
         }
       }
+      const keys = new Set<string>();
       while (!this.qpdf && !isCmd(this.buf1, '>>') && this.buf1.k !== EOF) {
         if (this.buf1.k !== NAME) {
           // pdf.js: "key must be a name object"; the token is skipped.
@@ -723,6 +728,9 @@ export class Lexer {
           continue;
         }
         const key = this.buf1.v;
+        // A key written twice: readers keep the first or the last.
+        if (keys.has(key)) this.irregular = true;
+        keys.add(key);
         this.shift();
         if ((this.buf1 as Token).k === EOF) break;
         // A key without a value: pdf.js takes `>>` as its value and reads on; qpdf ends the dictionary.

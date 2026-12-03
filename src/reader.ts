@@ -569,7 +569,9 @@ export class Reader {
         const odd = offset.end - j !== 10 || gen.end - g !== 5;
         // One space between the fields, and an end of line after the type (qpdf rebuilds a table otherwise).
         const sep = bytes.subarray(t + 1, skipSpace(bytes, t + 1));
-        if (odd || g !== offset.end + 1 || t !== gen.end + 1 || sep.length < 1 || sep.length > 2 || !(sep.includes(0x0a) || sep.includes(0x0d))) this.xrefTableForm = true;
+        // Every entry 20 bytes: SP CR, SP LF or CR LF after the type (MuPDF reads entries of 20 bytes).
+        const eol = sep.length === 2 && ((sep[0] === 0x20 && (sep[1] === 0x0a || sep[1] === 0x0d)) || (sep[0] === 0x0d && sep[1] === 0x0a));
+        if (odd || g !== offset.end + 1 || t !== gen.end + 1 || bytes[offset.end] !== 0x20 || bytes[gen.end] !== 0x20 || !eol) this.xrefTableForm = true;
         if (!entries.has(num)) entries.set(num, type === 0x6e ? { type: 1, offset: offset.value, gen: gen.value, ...(odd ? { odd } : {}) } : { type: 0 });
         j = skipSpace(bytes, t + 1);
       }
@@ -762,7 +764,8 @@ export class Reader {
           continue;
         }
         if (!parsed) continue;
-        this.addDefinition({ ...d, value: parsed.value, hidden: true, undecodable: false, alternateOf: d });
+        // A reading with the /Length the reference gives that still has to look for endstream is irregular.
+        this.addDefinition({ ...d, value: parsed.value, hidden: true, undecodable: false, alternateOf: d, ...(parsed.irregular ? { irregular: true } : {}) });
         if (parsed.alternate !== undefined) this.addDefinition({ ...d, value: parsed.alternate, hidden: true, undecodable: false, alternateOf: d, syntax: true });
         if (parsed.nestedStream && !d.undecodable) {
           d.undecodable = true;
@@ -1081,6 +1084,19 @@ export class Reader {
       if (h && this.sectionAt.has(h.start)) return this.sectionAt.get(h.start);
     }
     return undefined;
+  }
+
+  /**
+   * Whether every number a cross-reference section lists is below its own trailer's /Size and below `size` (the
+   * newest /Size): MuPDF rebuilds a file whose sections list more objects than their /Size.
+   */
+  entriesWithin(size: number): boolean {
+    for (const section of this.sections) {
+      const own = section.trailer?.get('Size');
+      const limit = typeof own === 'number' ? Math.min(own, size) : size;
+      for (const num of section.entries.keys()) if (num >= limit) return false;
+    }
+    return true;
   }
 
   /** The offset the last `startxref` gives: where the chain of cross-reference sections starts. */

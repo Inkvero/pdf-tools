@@ -233,6 +233,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   // A catalog whose /Pages is not a page tree node: pdf.js and qpdf refuse the file.
   const pages = follow(once(catalog, 'Pages'), catalogHolder).value;
   if (!(pages instanceof PdfDict) || pages.stream || !isName(follow(once(pages, 'Type'), undefined).value, 'Pages')) incomplete('page-tree');
+  // A catalog without /Type /Catalog: pypdf looks for another object as the catalog.
+  if (!isName(follow(once(catalog, 'Type'), catalogHolder).value, 'Catalog')) incomplete('catalog-type');
 
   // Cross-reference streams: data said to be in another file, or not as long as the entries declare, are
   // refused or read otherwise by strict readers.
@@ -357,6 +359,10 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     incomplete('af-not-array');
   }
 
+  const newestSizeValue = reader.trailer.Size;
+  const newestSize = typeof newestSizeValue === 'number' ? newestSizeValue : -1;
+  if (!reader.entriesWithin(Math.max(0, newestSize))) incomplete('size');
+
   // ---- every definition in the file, read or not; every dictionary with /EF in the definitions in force ----
   const specs: Spec[] = [];
   const specSeen = new Set<PdfDict>();
@@ -372,6 +378,10 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     // An object found only by scanning (inside other data, or at an offset no section of the chain gives): a
     // reader that rebuilds the file reads it.
     if (def.hidden) incomplete('hidden');
+    // An object numbered at or above the newest /Size: qpdf ignores it, MuPDF rebuilds the file.
+    if (def.num >= newestSize) incomplete('size');
+    // A stream /Length not written as a whole number: qpdf looks for endstream instead.
+    if (!integerLength(def)) incomplete('extent');
     // A header written as every reader reads it: the numbers, then `obj`, with only spaces, tabs and ends of
     // line between them (pdf.js takes a vertical tab or a form feed as part of a token).
     if (!def.container && !plainHeader(reader.bytes, def.offset, def.num, def.gen)) incomplete('header');
