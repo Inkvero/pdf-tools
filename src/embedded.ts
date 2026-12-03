@@ -97,11 +97,14 @@ interface Entry {
 export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted: ReadonlySet<string>, unresolved: number): Generator<void, EmbeddedFiles, void> {
   const { work } = reader;
   const maxDepth = work.limits.maxDepth;
-  // A file that had to be repaired is read from what a rebuilding reader finds, which another reader may not.
-  let complete = unresolved === 0 && !reader.repaired;
-  const incomplete = (): void => {
+  let complete = true;
+  /** One rule of completeness is broken; each rule has a name, so that each can be tested on its own. */
+  const incomplete = (_rule: string): void => {
     complete = false;
   };
+  if (unresolved !== 0) incomplete('unresolved');
+  // A file that had to be repaired is read from what a rebuilding reader finds, which another reader may not.
+  if (reader.repaired) incomplete('repaired');
   let nodes = 0;
   const tick = (): boolean => {
     nodes += 1;
@@ -119,7 +122,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       const d = hops < maxDepth ? reader.inForce(value.num) : undefined;
       // Defined nowhere, marked free, a loop or too long a chain: null here, maybe something elsewhere.
       if (!d) {
-        incomplete();
+        incomplete('follow-missing');
         return { value: null, holder: undefined };
       }
       h = d;
@@ -130,20 +133,37 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   /** The value of `key`, which must not be repeated (readers keep the first or the last). */
   const once = (d: PdfDict, key: string): PdfValue | undefined => {
     const all = d.all(key);
-    if (all.length > 1) incomplete();
+    if (all.length > 1) incomplete('repeated-key');
     return all.at(-1);
   };
   const text = (f: Found): string | null => (f.value instanceof PdfString ? textOf(stringBytes(reader, f.value, f.holder)) : null);
 
   // ---- the catalog: the one the trailer names, named the same by every trailer ----
   const root = follow(reader.trailer.Root, undefined);
-  if (root.value !== catalog || !root.holder) incomplete();
+  if (root.value !== catalog || !root.holder) incomplete('root-differs');
   const rootNum = reader.trailer.Root instanceof PdfRef ? reader.trailer.Root.num : undefined;
   for (const t of reader.trailerDicts()) {
     const roots = t.all('Root');
-    if (roots.length > 1 || roots.some((r) => !(r instanceof PdfRef) || r.num !== rootNum)) incomplete();
+    if (roots.length > 1 || roots.some((r) => !(r instanceof PdfRef) || r.num !== rootNum)) incomplete('trailer-roots');
   }
   const catalogHolder = root.holder;
+
+  // ---- encryption: every trailer names the same encryption dictionary, and, if there is one, the same first
+  // /ID (the file key is made from it). Readers take the newest trailer, or merge the trailers key by key. ----
+  const encrypts = new Set<string>();
+  const ids = new Set<string>();
+  for (const t of reader.trailerDicts()) {
+    const e = t.all('Encrypt');
+    const id = t.all('ID');
+    if (e.length > 1 || id.length > 1) incomplete('trailer-encrypt');
+    const ev = e.at(-1);
+    encrypts.add(ev === undefined || ev === null ? '' : ev instanceof PdfRef ? `${ev.num} ${ev.gen}` : 'direct');
+    const iv = id.at(-1);
+    const first = Array.isArray(iv) ? iv[0] : undefined;
+    ids.add(first instanceof PdfString ? Buffer.from(first.bytes()).toString('hex') : iv === undefined ? '' : 'other');
+  }
+  if (encrypts.size > 1 || encrypts.has('direct')) incomplete('trailer-encrypt');
+  if (reader.security && ids.size > 1) incomplete('trailer-id');
 
   // ---- the /EmbeddedFiles name tree: each listing, with its key ----
   const listed = new Map<PdfDict, string[]>();
@@ -158,22 +178,22 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
         const { node, depth } = stack.pop()!;
         // Not a node, a node met twice (a loop, or one shared by two parents), or too deep: readers differ.
         if (!(node.value instanceof PdfDict) || seen.has(node.value) || depth > maxDepth) {
-          incomplete();
+          incomplete('tree-node');
           continue;
         }
         seen.add(node.value);
         const kids = once(node.value, 'Kids');
         const items = once(node.value, 'Names');
-        if (kids !== undefined && items !== undefined) incomplete();
+        if (kids !== undefined && items !== undefined) incomplete('kids-and-names');
         if (kids !== undefined) {
           const list = follow(kids, node.holder);
-          if (!Array.isArray(list.value)) incomplete();
+          if (!Array.isArray(list.value)) incomplete('kids-not-array');
           else for (let i = list.value.length - 1; i >= 0; i -= 1) stack.push({ node: follow(list.value[i], list.holder), depth: depth + 1 });
         }
         if (items !== undefined) {
           const list = follow(items, node.holder);
           if (!Array.isArray(list.value) || list.value.length % 2 !== 0) {
-            incomplete();
+            incomplete('names-not-pairs');
             continue;
           }
           for (let i = 0; i + 1 < list.value.length; i += 2) {
@@ -181,7 +201,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
             const key = text(follow(list.value[i], list.holder));
             const spec = follow(list.value[i + 1], list.holder).value;
             if (key === null || !(spec instanceof PdfDict)) {
-              incomplete();
+              incomplete('tree-entry');
               continue;
             }
             const keys = listed.get(spec) ?? [];
@@ -192,7 +212,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       }
     }
   } else if (names.value !== null) {
-    incomplete();
+    incomplete('names-not-dict');
   }
 
   // ---- the catalog's /AF ----
@@ -203,10 +223,10 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       if (tick()) yield;
       const spec = follow(item, af.holder).value;
       if (spec instanceof PdfDict) associated.set(spec, (associated.get(spec) ?? 0) + 1);
-      else incomplete();
+      else incomplete('af-item');
     }
   } else if (af.value !== null) {
-    incomplete();
+    incomplete('af-not-array');
   }
 
   // ---- every dictionary with /EF: in the definitions in force; one anywhere else breaks completeness ----
@@ -227,7 +247,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
         for (const x of v) if (x !== null && typeof x === 'object') stack.push(x);
       } else if (v instanceof PdfDict) {
         if (v.has('EF')) {
-          if (!inForce || specSeen.has(v)) incomplete();
+          if (!inForce || specSeen.has(v)) incomplete('ef-elsewhere');
           else {
             specSeen.add(v);
             specs.push({ dict: v, holder: def });
@@ -246,84 +266,84 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     yield;
     const d = spec.dict;
     used.add(spec.holder.num);
-    if (SPEC_OTHER.some((k) => d.has(k))) incomplete();
+    if (SPEC_OTHER.some((k) => d.has(k))) incomplete('spec-other-keys');
     const type = once(d, 'Type');
     if (type !== undefined) {
       const t = follow(type, spec.holder).value;
-      if (!(t instanceof PdfName) || t.name !== 'Filespec') incomplete();
+      if (!(t instanceof PdfName) || t.name !== 'Filespec') incomplete('spec-type');
     }
     const read = (key: string): string | null => {
       const raw = once(d, key);
       if (raw === undefined) return null;
       const found = follow(raw, spec.holder);
       const s = text(found);
-      if (s === null && found.value !== null) incomplete();
+      if (s === null && found.value !== null) incomplete('name-not-string');
       return s;
     };
     const uf = read('UF');
     const f = read('F');
-    if (uf !== null && f !== null && uf !== f) incomplete();
+    if (uf !== null && f !== null && uf !== f) incomplete('f-uf-names');
     const name = uf ?? f;
-    if (name === null) incomplete();
+    if (name === null) incomplete('no-name');
     let relationship: string | null = null;
     const rel = once(d, 'AFRelationship');
     if (rel !== undefined) {
       const r = follow(rel, spec.holder).value;
       if (r instanceof PdfName) relationship = r.name;
-      else if (r !== null) incomplete();
+      else if (r !== null) incomplete('rel-not-name');
     }
     const keys = listed.get(d);
-    if (keys && (keys.length > 1 || keys[0] !== name)) incomplete();
+    if (keys && (keys.length > 1 || keys[0] !== name)) incomplete('tree-key');
     const timesAssociated = associated.get(d) ?? 0;
-    if (timesAssociated > 1) incomplete();
+    if (timesAssociated > 1) incomplete('af-twice');
 
     const ef = follow(once(d, 'EF'), spec.holder);
     if (!(ef.value instanceof PdfDict)) {
-      incomplete();
+      incomplete('ef-not-dict');
       continue;
     }
     const nums: number[] = [];
-    for (const [k] of ef.value.entries) if (k !== 'F' && k !== 'UF') incomplete();
+    for (const [k] of ef.value.entries) if (k !== 'F' && k !== 'UF') incomplete('ef-other-keys');
     for (const key of ['UF', 'F']) {
       const v = once(ef.value, key);
       if (v === undefined || v === null) continue;
       if (!(v instanceof PdfRef)) {
-        incomplete();
+        incomplete('ef-direct');
         continue;
       }
       const target = follow(v, ef.holder);
       if (!(target.value instanceof PdfDict) || !target.value.stream || !target.holder) {
-        incomplete();
+        incomplete('target-not-stream');
         continue;
       }
-      if (target.holder.num !== v.num) incomplete();
+      if (target.holder.num !== v.num) incomplete('ref-chain');
       if (nums.includes(target.holder.num)) continue;
       // /F and /UF leading to different streams: a reader shows one of them (pdf.js /UF), another the other.
-      if (nums.length > 0) incomplete();
+      if (nums.length > 0) incomplete('f-uf-streams');
       nums.push(target.holder.num);
       const s = target.value;
       const def = target.holder;
       owners.set(def.num, (owners.get(def.num) ?? 0) + 1);
 
-      if (EXTERNAL_DATA.some((k) => s.has(k))) incomplete();
-      if (s.has('DecodeParms') && s.has('DP')) incomplete();
+      if (EXTERNAL_DATA.some((k) => s.has(k))) incomplete('external-data');
+      if (s.has('DecodeParms') && s.has('DP')) incomplete('dp-and-decodeparms');
       const sType = once(s, 'Type');
       if (sType !== undefined) {
         const t = follow(sType, def).value;
-        if (!(t instanceof PdfName) || t.name !== 'EmbeddedFile') incomplete();
+        if (!(t instanceof PdfName) || t.name !== 'EmbeddedFile') incomplete('stream-type');
       }
       let mediaType: string | null = null;
       const sub = once(s, 'Subtype');
       if (sub !== undefined) {
         const m = follow(sub, def).value;
         if (m instanceof PdfName) mediaType = m.name;
-        else if (m !== null) incomplete();
+        else if (m !== null) incomplete('subtype-not-name');
       }
       // The extent of the data: readers that trust /Length and readers that look for `endstream` must agree.
       const length = follow(once(s, 'Length'), def).value;
       const data = s.stream!.data;
       const extent = typeof length === 'number' && Number.isSafeInteger(length) && length >= 0 && length <= data.length && eolAfter(data, length);
-      if (!extent) incomplete();
+      if (!extent) incomplete('extent');
       // Filters and their parameters are read through references: those objects are used too.
       for (const key of ['Filter', 'DecodeParms', 'DP']) {
         const fv = follow(once(s, key), def);
@@ -345,7 +365,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
           decoding = false;
         }
       }
-      if (size === null) incomplete();
+      if (size === null) incomplete('not-decoded');
       entries.push({
         spec,
         num: def.num,
@@ -355,13 +375,13 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   }
 
   // ---- every listing leads to a file specification described above ----
-  for (const spec of listed.keys()) if (!specSeen.has(spec)) incomplete();
-  for (const spec of associated.keys()) if (!specSeen.has(spec)) incomplete();
+  for (const spec of listed.keys()) if (!specSeen.has(spec)) incomplete('tree-not-described');
+  for (const spec of associated.keys()) if (!specSeen.has(spec)) incomplete('af-not-described');
 
   // ---- each stream claimed by one file specification; the files described are the files counted ----
-  for (const n of owners.values()) if (n > 1) incomplete();
+  for (const n of owners.values()) if (n > 1) incomplete('two-specs');
   const described = new Set(entries.map((e) => `n${e.num}`));
-  if (described.size !== counted.size || [...counted].some((k) => !described.has(k))) incomplete();
+  if (described.size !== counted.size || [...counted].some((k) => !described.has(k))) incomplete('counted');
 
   // ---- every object read has one reading ----
   for (const num of used) {
@@ -370,10 +390,10 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     const primary = defs.filter((x) => !x.alternateOf);
     // A reader that follows the cross-reference chain must find this very definition.
     if (primary.length !== 1 || primary[0].undecodable || !reader.listedInForce(num)) {
-      incomplete();
+      incomplete('one-reading');
       continue;
     }
-    for (const alt of defs) if (alt.alternateOf && !same(alt.value, primary[0].value)) incomplete();
+    for (const alt of defs) if (alt.alternateOf && !same(alt.value, primary[0].value)) incomplete('alternates');
   }
 
   entries.sort((a, b) => a.num - b.num);
