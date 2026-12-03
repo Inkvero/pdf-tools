@@ -163,24 +163,30 @@ The file as a whole:
   is 0;
 - the file did not need repair (`structure.repaired` is `false`);
 - every trailer names the same catalog (`/Root`, once each), and either none has `/Encrypt` or all name the same
-  encryption dictionary; in an encrypted file, all give the same first `/ID`;
+  encryption dictionary; in an encrypted file, all give the same first `/ID`, and no first `/ID` is a hex string with a
+  character that is neither a hex digit nor white space (pdf.js skips it, qpdf refuses it);
+- the catalog's `/Pages` is a page tree node (a dictionary, not a stream, with `/Type /Pages`);
+- no cross-reference stream says its data is in another file (`/F`, `/FFilter`, `/FDecodeParms`), and each holds
+  exactly as much data as its entries declare;
 - in an encrypted file, the encryption dictionary has one reading, `/Filter /Standard`, whole numbers `/V`, `/R` and
-  `/P`, a boolean `/EncryptMetadata` if any, a key `/Length` (if any) of 256 for version 5 and a multiple of 8 from 40
+  `/P` (a version that goes with the revision: 1 with 2; 1, 2 or 3 with 3; 4 with 4; 5 with 5 and 6), a boolean `/EncryptMetadata` if any, a key `/Length` (if any) of 256 for version 5 and a multiple of 8 from 40
   to 128 otherwise, `/O` and `/U` of 32 bytes (revisions 2 to 4) or 48 bytes with `/OE` and `/UE` of 32 bytes and,
-  for revision 6, `/Perms` of 16 bytes; every crypt filter it names (`/StmF`, `/StrF`, `/EFF`) is `/Identity` or one
+  for revision 6, `/Perms` of 16 bytes (hex strings with no character but hex digits and white space); every crypt
+  filter it names (`/StmF`, `/StrF`, `/EFF`) is `/Identity` or one
   that `/CF` defines with `/CFM` `/None`, `/V2`, `/AESV2` or `/AESV3`; and an `/EFF`, if any, is the same as
   `/StmF` (readers that ignore `/EFF` decrypt embedded files with `/StmF`);
 - when a file is counted: no object in force has a header that gives another generation than its cross-reference
   entry, no reference in a definition in force has another generation than its object, and no dictionary with
   `/EF` is found in a definition that is not in force (another revision, a hidden or a free object).
 
-Every object read on the way (the catalog, the `/Names` dictionary, every name-tree node, the `/AF` array, each file
+Every object read on the way (the catalog, the root of the page tree, the `/Names` dictionary, every name-tree node, the `/AF` array, each file
 specification and the object that holds it, each `/EF` dictionary and stream, the encryption dictionary, and every
 object a value used is referred through):
 
 - has one definition only, not one pdf.js gives up on, and no second reading of its syntax that differs;
 - is the one an in-use cross-reference entry leads to, and the references to it, its header and its entry (written
-  with a 10-digit offset and a 5-digit generation) give one generation (0 for a member of an object stream).
+  with a 10-digit offset and a 5-digit generation) give one generation (0 for a member of an object stream);
+- if it lies in an object stream, that stream does not say its data is in another file.
 
 In every dictionary read, no key read is repeated (`/EF`, `/F`, `/UF`, `/AFRelationship`, `/Type`, `/Subtype`,
 `/Length`, `/Filter`, `/DecodeParms`, `/DP`, `/Names`, `/Kids`, `/Limits`, `/EmbeddedFiles`, `/AF`, `/Root`,
@@ -205,8 +211,9 @@ Each file specification:
 - its names, and the name-tree key it is listed under, are strings every reader decodes to the same text: not with a
   UTF-16LE byte order mark (`FF FE`), not UTF-16BE of an odd length or with an unpaired surrogate, not a UTF-8 byte
   order mark before bytes that are not UTF-8, without the undefined PDFDocEncoding codes 0x7F, 0x9F and 0xAD, and
-  holding no control character (C0, DEL, C1: some readers drop a NUL or a language escape and what follows) and no
-  backslash (some readers show it as a path separator);
+  holding no control character (C0, DEL, C1: some readers drop a NUL or a language escape and what follows), no
+  backslash (some readers show it as a path separator), and, written as a hex string, no character that is neither
+  a hex digit nor white space;
 - its `/EF` is a dictionary that holds only `/F` and `/UF`, both references, leading to one stream (if they lead to
   two, both are listed, and the report is not complete).
 

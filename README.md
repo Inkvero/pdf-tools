@@ -192,8 +192,8 @@ stream read on the way has one reading only. [docs/api.md](docs/api.md#embeddedf
 `false`, another reader may see other files or other values: do not rely on `files`.
 
 **What it does not promise.** It says nothing about what the files contain, beyond the XML check. It is
-conservative: **a signed or incrementally updated file whose update rewrites the catalog, a file specification or
-anything else the description reads reports `complete: false`**, as does any file with damage, unusual encoding of a
+conservative: **a signed or incrementally updated file whose update rewrites the catalog, the root of the page tree,
+a file specification or anything else the description reads reports `complete: false`**, as does any file with damage, unusual encoding of a
 name or a crypt filter on an embedded file.
 
 Each file is decoded under `maxStreamBytes` and `maxInflateBytes`. A file that cannot be decoded within them, or is
