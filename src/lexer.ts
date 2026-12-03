@@ -239,6 +239,8 @@ export interface ParsedObject {
   indirectLength: boolean;
   lengthCandidates: number;
   values: number;
+  /** Where the header's `obj` keyword is. */
+  objAt: number;
 }
 
 // Tokens.
@@ -782,8 +784,9 @@ export class Lexer {
     const start = skipSpace(b, header.after);
     // An empty object (`1 0 obj endobj`) is null; a header with nothing after it holds nothing to read.
     const none = { nestedStream: false, indirectLength: false, lengthCandidates: 0, values: 0 };
-    if (keywordAt(b, start, 'endobj')) return { num: header.num, gen: header.gen, value: null, end: start + 6, endobj: true, odd: false, ...none };
-    if (start >= b.length) return { num: header.num, gen: header.gen, value: null, end: start, endobj: false, odd: false, ...none };
+    const objAt = header.after - 3;
+    if (keywordAt(b, start, 'endobj')) return { num: header.num, gen: header.gen, value: null, end: start + 6, endobj: true, odd: false, objAt, ...none };
+    if (start >= b.length) return { num: header.num, gen: header.gen, value: null, end: start, endobj: false, odd: false, objAt, ...none };
     const r = this.valueAt(start, options);
     const after = skipSpace(b, r.end);
     const endobj = keywordAt(b, after, 'endobj');
@@ -798,6 +801,7 @@ export class Lexer {
       indirectLength: r.indirectLength,
       lengthCandidates: r.lengthCandidates,
       values: r.values,
+      objAt,
       ...(r.alternate !== undefined ? { alternate: r.alternate } : {}),
     };
   }

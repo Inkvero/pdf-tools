@@ -270,8 +270,9 @@ export function* countActive(reader: Reader): Generator<void, ActiveCounts, void
   // An object that pdf.js gives up on (what could be read of it is visited too) counts as unresolved, whether
   // anything refers to it or not: a more tolerant reader may read it and reach it through its own table.
   for (const def of reader.defs) if (def.undecodable && !def.container?.undecodable) counts.unresolved += 1;
-  // In-use cross-reference entries whose object is found nowhere, and skipped bytes that hold `obj`.
-  counts.unresolved += reader.unreadableEntries() + reader.skippedWithObj;
+  // In-use cross-reference entries whose object is found nowhere, and `obj` keywords that may begin an object
+  // no reading here accounts for.
+  counts.unresolved += reader.unreadableEntries() + reader.unaccountedObj;
 
   // Trailers are sources of references too: a /Root, /Encrypt, /Prev or /XRefStm that leads nowhere, loops or
   // leads to an object that cannot be read counts as unresolved. (/Info only holds metadata text, which no

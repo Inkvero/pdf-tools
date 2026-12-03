@@ -12,7 +12,7 @@
 //      by scanning would find it): these are "hidden" definitions when step 1 did not find them;
 //   3. the objects inside every object stream, also those of replaced and hidden object streams.
 
-import { commentEnd, endsToken, offsetsOf, firstAtLeast, intAt, isDelimiter, isDigit, isWhite, keywordAt, skipSpace } from './bytes.ts';
+import { endsToken, offsetsOf, firstAtLeast, intAt, isDelimiter, isDigit, isWhite, keywordAt, skipSpace } from './bytes.ts';
 import { decryptStream, openSecurity, revisionOf, type SecurityHandler } from './crypt.ts';
 import { damaged, PdfToolsError } from './errors.ts';
 import { decode, filtersOf } from './filters.ts';
@@ -60,53 +60,16 @@ export interface Trailer {
 /** Whether `c` can be part of a number token. */
 const isNumberChar = (c: number | undefined): boolean => isDigit(c) || c === 0x2b || c === 0x2d || c === 0x2e;
 
-/** The most comment lines the backward header scan steps over between two tokens. */
-const COMMENT_HOPS = 8;
-
 /**
- * Where an object header may start before each `obj` keyword in the file: the starts of the two runs of
- * number characters before it, found backwards over whitespace, and, in a second pass, also over comments
- * (a `%` earlier on the same line). These are only candidates: the lexer then reads each forward, exactly as
- * pdf.js tokenises, and keeps those whose `obj` is this one. `words` receives every `obj` that stands as a
- * keyword (for the check of skipped bytes).
+ * For each `obj` that stands as a keyword (followed by a delimiter, whitespace, a digit or the end of data;
+ * preceded by whitespace, a number character or a delimiter): the starts of the two runs of number characters
+ * before it, found backwards over whitespace and number characters only. These are candidates: the lexer reads
+ * each forwards, exactly as pdf.js tokenises, and keeps those whose `obj` is this one. `words` receives every
+ * such `obj`. The backward runs of two occurrences never overlap, so the scan is linear.
  */
 function* headerCandidates(bytes: Uint8Array, take: (start: number, obj: number) => void, words: number[]): Generator<void, void, void> {
   const found: number[] = [];
   yield* offsetsOf(bytes, 'obj', found);
-  const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  // The line around a position, cached: where it starts, where it ends, and its first `%`.
-  let line = { start: -1, end: -1, pct: -1 };
-  const lineOf = (j: number): { start: number; end: number; pct: number } => {
-    if (j >= line.start && j < line.end) return line;
-    // Back to the previous CR or LF: no further than the line itself.
-    let start = j;
-    while (start > 0 && bytes[start - 1] !== 0x0a && bytes[start - 1] !== 0x0d) start -= 1;
-    const end = commentEnd(bytes, j);
-    const p = view.subarray(start, end).indexOf(0x25);
-    line = { start, end, pct: p < 0 ? -1 : start + p };
-    return line;
-  };
-  const back = (from: number, hops: boolean): number[] => {
-    const starts: number[] = [];
-    let j = from;
-    let hopped = 0;
-    while (starts.length < 2 && j >= 0) {
-      while (j >= 0 && isWhite(bytes[j])) j -= 1;
-      if (hops && j >= 0 && !isNumberChar(bytes[j]) && hopped < COMMENT_HOPS) {
-        const l = lineOf(j);
-        if (l.pct >= 0 && l.pct <= j) {
-          j = l.pct - 1;
-          hopped += 1;
-          continue;
-        }
-      }
-      const end = j;
-      while (j >= 0 && isNumberChar(bytes[j])) j -= 1;
-      if (j === end) break;
-      starts.push(j + 1);
-    }
-    return starts;
-  };
   let seen = 0;
   for (const at of found) {
     if ((seen += 1) % 4096 === 0) yield;
@@ -115,10 +78,58 @@ function* headerCandidates(bytes: Uint8Array, take: (start: number, obj: number)
     const before = bytes[at - 1];
     if (!(at === 0 || isWhite(before) || isNumberChar(before) || isDelimiter(before))) continue;
     words.push(at);
-    const plain = back(at - 1, false);
-    for (const start of plain) take(start, at);
-    for (const start of back(at - 1, true)) if (!plain.includes(start)) take(start, at);
+    let j = at - 1;
+    for (let runs = 0; runs < 2 && j >= 0; runs += 1) {
+      while (j >= 0 && isWhite(bytes[j])) j -= 1;
+      const end = j;
+      while (j >= 0 && isNumberChar(bytes[j])) j -= 1;
+      if (j === end) break;
+      take(j + 1, at);
+    }
   }
+}
+
+/** Where the backward walk from an `obj` at `at` over whitespace and number characters stops (-1: the start of data). */
+function stopBefore(bytes: Uint8Array, at: number): number {
+  let j = at - 1;
+  while (j >= 0 && (isWhite(bytes[j]) || isNumberChar(bytes[j]))) j -= 1;
+  return j;
+}
+
+/**
+ * One forward pass: for each byte, whether a comment may cover it (a `%` earlier on its line, or this byte),
+ * and the offset of every `%` that begins such a stretch, in order.
+ */
+function* commentMap(bytes: Uint8Array, work: Work): Generator<void, { map: Uint8Array; starts: number[] }, void> {
+  const map = new Uint8Array(bytes.length);
+  const starts: number[] = [];
+  let inComment = 0;
+  for (let i = 0; i < bytes.length; i += 1) {
+    const c = bytes[i];
+    if (c === 0x0a || c === 0x0d) inComment = 0;
+    else if (c === 0x25 && inComment === 0) {
+      inComment = 1;
+      starts.push(i);
+    }
+    map[i] = inComment;
+    if ((i & 0xfffff) === 0xfffff) {
+      work.checkpoint();
+      yield;
+    }
+  }
+  return { map, starts };
+}
+
+/** The last value in a sorted list that is at most `at`, or -1. */
+function lastAtMost(sorted: number[], at: number): number {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (sorted[mid] <= at) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo > 0 ? sorted[lo - 1] : -1;
 }
 
 /** Offsets of the keywords that start a cross-reference section or trailer (not inside a longer word). */
@@ -163,8 +174,12 @@ export class Reader {
   private readonly objWords: number[] = [];
   /** Object numbers whose in-use cross-reference entry led to no definition of them. */
   private readonly claimed = new Set<number>();
-  /** Bytes the sequence of objects skipped that hold the keyword `obj`: how many such ranges. */
-  skippedWithObj = 0;
+  /** Where the `obj` of every definition read with its header is: those are accounted for. */
+  private readonly objOfDefinitions = new Set<number>();
+  /** The byte ranges the sequence of objects skipped as junk, in order. */
+  private readonly junk: [number, number][] = [];
+  /** `obj` keywords not accounted for that may begin an object a reader reads (see classifyObjWords). */
+  unaccountedObj = 0;
   private readonly keywords: number[] = [];
   private entries = new Map<number, Entry>();
   /** One lexer for the data of every object stream, pointed at each in turn. */
@@ -197,6 +212,7 @@ export class Reader {
   }
 
   private addParsed(parsed: ParsedObject, offset: number, hidden: boolean): void {
+    this.objOfDefinitions.add(parsed.objAt);
     const d: Definition = { num: parsed.num, gen: parsed.gen, value: parsed.value, offset, order: offset, hidden };
     if (parsed.odd) {
       // pdf.js would give up on this object; what could be read is kept, and the object counts as unresolved.
@@ -220,6 +236,7 @@ export class Reader {
   }
 
   private addUndecodable(header: Header, offset: number, hidden: boolean): void {
+    this.objOfDefinitions.add(header.after - 3);
     const d: Definition = { num: header.num, gen: header.gen, value: null, offset, order: offset, hidden, undecodable: true };
     this.defsAt.set(offset, d);
     this.addDefinition(d);
@@ -302,8 +319,7 @@ export class Reader {
       const next = Math.min(firstAtLeast(this.headers, pos + 1) ?? Infinity, firstAtLeast(this.keywords, pos + 1) ?? Infinity);
       if (next === Infinity) break;
       this.repaired = true;
-      // Skipped bytes that hold `obj` could hold an object a reader with another header rule reads.
-      if ((firstAtLeast(this.objWords, pos) ?? Infinity) < next) this.skippedWithObj += 1;
+      this.junk.push([pos, next]);
       pos = next;
     }
   }
@@ -527,6 +543,49 @@ export class Reader {
     };
     visit(v, 0);
     return out;
+  }
+
+  /**
+   * Every `obj` keyword in the file (in strings, comments, stream data and junk alike) that is not the header
+   * of a definition read is classified once. It counts as unresolved when it lies in bytes the sequence of
+   * objects skipped as junk, or when a comment may sit between it and a number before it: it is not itself in
+   * a comment, the walk back over whitespace and number characters stops inside a comment on an earlier line,
+   * and the token before that comment ends in a number character (qpdf reads such a header; the scan here does
+   * not parse it). Otherwise it is ignored: the token before it is neither a number nor such a comment, so it
+   * ends a header for no reader. One forward pass maps comments; the classification is linear.
+   */
+  *classifyObjWords(): Generator<void, void, void> {
+    const loose = this.objWords.filter((at) => !this.objOfDefinitions.has(at));
+    if (loose.length === 0) return;
+    const { map, starts } = yield* commentMap(this.bytes, this.work);
+    const b = this.bytes;
+    let r = 0;
+    let n = 0;
+    for (const at of loose) {
+      if ((n += 1) % 4096 === 0) yield;
+      while (r < this.junk.length && this.junk[r][1] <= at) r += 1;
+      if (r < this.junk.length && this.junk[r][0] <= at) {
+        this.unaccountedObj += 1;
+        continue;
+      }
+      // The `obj` must not itself lie in a comment, and the walk back over whitespace and number characters
+      // must stop inside a comment on an earlier line.
+      const q = stopBefore(b, at);
+      if (q < 0 || map[q] === 0 || map[at] === 1) continue;
+      // Before that comment (and any comments right before it), the last token must end in a number character:
+      // the end of a header's number. Each comment line is stepped over at most once for all `obj` together,
+      // since the walk stops at the first byte that is neither whitespace nor in a comment.
+      let j = lastAtMost(starts, q) - 1;
+      for (;;) {
+        while (j >= 0 && isWhite(b[j])) j -= 1;
+        if (j >= 0 && map[j] === 1) {
+          j = lastAtMost(starts, j) - 1;
+          continue;
+        }
+        break;
+      }
+      if (j >= 0 && isNumberChar(b[j])) this.unaccountedObj += 1;
+    }
   }
 
   /** In-use entries whose object is defined nowhere: each counts as unresolved. */

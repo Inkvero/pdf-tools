@@ -312,3 +312,30 @@ describe('a page whose header has no space before obj, against pdf.js and pdfinf
     if (hasTool('pdfinfo')) expect(ours).toBe(Number(/^Pages:\s+(\d+)/m.exec(runOn('pdfinfo', (p) => [p], bytes))![1]));
   });
 });
+
+describe('headers with comments between their tokens, hidden in stream data, against qpdf', () => {
+  it.skipIf(!hasTool('qpdf'))('where qpdf rebuilds to the hidden object and sees its script, it is counted or unresolved', async () => {
+    let seen = 0;
+    for (const header of ['7 0 %9\nobj', '7 0 %-\nobj', '7 0 %.\nobj', `7 0 ${'%c\n'.repeat(9)}obj`, '7 %a\n0 %b\nobj']) {
+      const hidden = `${header} <</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/AA<</O<</S/JavaScript/JS(app.alert\\(1\\))>>>> >> endobj`;
+      const body =
+        '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 >>\nendobj\n' +
+        '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>\nendobj\n' +
+        `6 0 obj\n<< /Length ${hidden.length + 2} >>\nstream\n\n${hidden}\n\nendstream\nendobj\n`;
+      const t = Buffer.from(rawPdf(body, { 1: '1 0 obj', 2: '2 0 obj', 3: '3 0 obj', 6: '6 0 obj' })).toString('latin1');
+      const bytes = new Uint8Array(Buffer.from(t.replace(/startxref\s+\d+/, 'startxref\n5'), 'latin1'));
+      let theirs = false;
+      try {
+        theirs = runOn('qpdf', (p) => ['--json=2', '--json-key=qpdf', p], bytes).includes('"/JavaScript"');
+      } catch {
+        // qpdf could not read it
+      }
+      const r = await inspect(bytes);
+      if (theirs) {
+        seen += 1;
+        expect(r.active.javascript + r.active.unresolved, header).toBeGreaterThan(0);
+      }
+    }
+    expect(seen).toBeGreaterThan(0);
+  });
+});

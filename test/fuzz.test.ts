@@ -48,7 +48,7 @@ const INJECTIONS: { kind: ActiveKind; body: string }[] = [
   { kind: 'javascript', body: '<< /S /J#61vaScript >>' },
 ];
 
-function mutate(base: Uint8Array, r: () => number): { bytes: Uint8Array; injected?: ActiveKind; dangling?: boolean; glitch?: boolean; damage?: boolean } {
+function mutate(base: Uint8Array, r: () => number): { bytes: Uint8Array; injected?: ActiveKind; dangling?: boolean; glitch?: boolean; damage?: boolean; commented?: boolean } {
   const bytes = base.slice();
   const at = Math.floor(r() * bytes.length);
   const pick = r();
@@ -138,7 +138,10 @@ function mutate(base: Uint8Array, r: () => number): { bytes: Uint8Array; injecte
     const glitch = r() >= 0.5;
     const body = glitch ? GLITCHES[Math.floor(r() * GLITCHES.length)].body : '<< /S /Launch /F (a) >>';
     const object = latin1(`\n${header} ${body}\nendobj\n`);
-    return { bytes: new Uint8Array([...bytes.subarray(0, at), ...object, ...bytes.subarray(at)]), injected: 'launch', glitch };
+    // A header with a comment between its tokens is parsed when read forwards; hidden in parsed data it counts
+    // as unresolved instead.
+    const commented = /\d\s*%/.test(header);
+    return { bytes: new Uint8Array([...bytes.subarray(0, at), ...object, ...bytes.subarray(at)]), injected: 'launch', glitch, commented };
   }
   // write an action object into the file at a random place
   const inj = INJECTIONS[Math.floor(r() * INJECTIONS.length)];
@@ -172,7 +175,8 @@ describe('mutation fuzz', () => {
           injected += 1;
           // An object with syntax pdf-lib refuses is kept as undecodable: nothing refers to it, so it may
           // be read as nothing, but the file is then marked repaired.
-          const seen = result.active[m.injected] + (m.glitch ? result.active.unresolved + (result.structure.repaired ? 1 : 0) : 0);
+          const seen =
+            result.active[m.injected] + (m.glitch ? result.active.unresolved + (result.structure.repaired ? 1 : 0) : 0) + (m.commented ? result.active.unresolved : 0);
           expect(seen, `case ${run}: ${m.injected} written in but not counted`).toBeGreaterThanOrEqual(1);
         }
         if (m.damage) {
@@ -304,5 +308,30 @@ describe('stream token soup in the catalog, against pdf.js, seeded', () => {
       }
     }
     expect(seen).toBeGreaterThan(20);
+  });
+});
+
+describe('headers with comments between their tokens written into parsed data, seeded', () => {
+  it(`never a clean report (seed ${SEED})`, async () => {
+    const r = rng(SEED + 4);
+    const pick = <T>(xs: T[]): T => xs[Math.floor(r() * xs.length)];
+    const chars = ['0', '9', '-', '+', '.', 'a', ' ', '%', '(', ')', 'obj', '\t'];
+    for (let run = 0; run < 400; run += 1) {
+      const comment = () => `%${Array.from({ length: Math.floor(r() * 6) }, () => pick(chars)).join('')}${pick(['\n', '\r', '\r\n'])}`;
+      const gap = () => Array.from({ length: 1 + Math.floor(r() * 4) }, () => (r() < 0.6 ? comment() : pick([' ', '\n', '\t']))).join('');
+      const header = r() < 0.5 ? `7 0 ${gap()}obj` : `7 ${gap()}0 ${gap()}obj`;
+      if (!header.includes('%')) continue;
+      const hidden = `${header} <</S/Launch/F(a)>> endobj`;
+      const holder = r() < 0.5 ? `6 0 obj\n<< /Length ${hidden.length + 2} >>\nstream\n\n${hidden}\n\nendstream\nendobj\n` : `6 0 obj\n(${hidden.replace(/[()\\]/g, (c) => `\\${c}`)})\nendobj\n`;
+      const body = '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n' + holder;
+      const bytes = rawPdf(body, { 1: '1 0 obj', 2: '2 0 obj', 6: '6 0 obj' });
+      try {
+        const result = await inspect(bytes, { limits: { timeoutMs: 2_000 } });
+        expect(result.active.launch + result.active.unresolved, `${run}: ${JSON.stringify(header)}`).toBeGreaterThan(0);
+      } catch (error) {
+        // A header-like run of numbers in the comments that is not a valid object number: refused, also fine.
+        if (!(error instanceof PdfToolsError) || error.code !== 'DAMAGED') throw error;
+      }
+    }
   });
 });

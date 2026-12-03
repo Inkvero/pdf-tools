@@ -216,6 +216,8 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
   // Objects whose stream extent depends on a referenced /Length, or that hold a nested stream, are read again
   // now that every definition is known.
   yield* reader.rereadStreams();
+  // Every `obj` keyword that is not the header of a definition read: possibly an object no reading here sees.
+  yield* reader.classifyObjWords();
   reader.buildChain();
   // Encryption, before any object stream is read.
   const encrypted = reader.openEncryption(snapshot.password);
