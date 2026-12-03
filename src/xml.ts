@@ -86,6 +86,34 @@ function* contentOk(text: string, from: number, to: number, attribute: boolean, 
   return true;
 }
 
+/**
+ * A value as an XML parser reports it: references to the five predefined entities and to characters
+ * decoded; in an attribute, white space normalised (XML 1.0, 3.3.3). Null for a reference that is neither.
+ */
+export function xmlValue(raw: string, attribute: boolean): string | null {
+  let out = '';
+  for (let k = 0; k < raw.length; k += 1) {
+    const c = raw[k];
+    if (c === '&') {
+      const semi = raw.indexOf(';', k + 1);
+      const ch = semi < 0 ? null : referenced(raw.slice(k + 1, semi));
+      if (ch === null) return null;
+      out += ch;
+      k = semi;
+    } else if (c === '\r') {
+      // An end of line is one line feed, CR LF included.
+      if (raw[k + 1] === '\n') k += 1;
+      out += attribute ? ' ' : '\n';
+    } else if (attribute && (c === '\n' || c === '\t')) {
+      out += ' ';
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
+
 /** Characters tested for legality in one step. */
 const CHUNK = 1 << 20;
 
@@ -246,12 +274,28 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
 
 /** The root element's local name and namespace, through the root's own namespace declarations; null when its prefix is not bound. */
 function rootName(tag: string, attributes: Map<string, string>): XmlCheck['root'] {
+  // A namespace is an attribute value: as a parser reports it, references decoded, white space normalised.
+  // Readers differ on space around it (saxes trims Unicode white space, libxml2 keeps it): the root is then
+  // not read.
+  let unclear = false;
+  const ns = (key: string): string | null => {
+    const raw = attributes.get(key);
+    const v = raw === undefined ? null : xmlValue(raw, true);
+    if (v !== null && v !== v.trim()) unclear = true;
+    return v || null;
+  };
+  const named = rootQName(tag, ns);
+  return unclear ? null : named;
+}
+
+/** The root's local name and namespace, the namespace of a prefix looked up through `ns`. */
+function rootQName(tag: string, ns: (key: string) => string | null): XmlCheck['root'] {
   const parts = tag.split(':');
   if (parts.length > 2 || parts.some((p) => p === '')) return null;
-  if (parts.length === 1) return { name: tag, namespace: attributes.get('xmlns') || null };
+  if (parts.length === 1) return { name: tag, namespace: ns('xmlns') };
   const [prefix, local] = parts;
   if (prefix === 'xmlns') return null;
   if (prefix === 'xml') return { name: local, namespace: XML_NAMESPACE };
-  const uri = attributes.get(`xmlns:${prefix}`);
+  const uri = ns(`xmlns:${prefix}`);
   return uri ? { name: local, namespace: uri } : null;
 }

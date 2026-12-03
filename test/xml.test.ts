@@ -245,8 +245,11 @@ function stricterByDesign(text: string): boolean {
   const decl = /^<\?xml\s[^]*?\?>/.exec(text)?.[0] ?? '';
   if (/version\s*=\s*["'](?!1\.0["'])/.test(decl)) return true;
   if (/encoding\s*=\s*["'](?!utf-8["'])/i.test(decl)) return true;
-  const root = /<([^\s/>!?]+)/.exec(text.replace(/<!--[^]*?-->|<\?[^]*?\?>/g, ''))?.[1] ?? '';
-  return root.includes(':');
+  const rootTag = /<([^\s/>!?]+)([^>]*)>/.exec(text.replace(/<!--[^]*?-->|<\?[^]*?\?>/g, ''));
+  if ((rootTag?.[1] ?? '').includes(':')) return true;
+  // A root namespace with white space around it (once references are decoded), which readers report differently.
+  const spaced = (v: string): boolean => /^\s|\s$/.test(v.replace(/&#(x[0-9a-fA-F]+|[0-9]+);/g, (_m, n: string) => String.fromCodePoint(n.startsWith('x') ? Number.parseInt(n.slice(1), 16) : Number(n))));
+  return [...(rootTag?.[2] ?? '').matchAll(/xmlns(?::[^\s=]+)?\s*=\s*("([^"]*)"|'([^']*)')/g)].some((m) => spaced(m[2] ?? m[3]));
 }
 
 function rng(seed: number): () => number {

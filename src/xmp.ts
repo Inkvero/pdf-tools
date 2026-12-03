@@ -11,7 +11,7 @@
 // rdf:nodeID) directly under rdf:RDF count, as its attributes or as its child elements with a plain value.
 
 import type { EInvoiceClaim } from './types.ts';
-import { checkXml } from './xml.ts';
+import { checkXml, xmlValue } from './xml.ts';
 
 /** The namespaces of the invoice properties, compared exactly: Factur-X 1.0 and ZUGFeRD 2.1 and later share one. */
 const SCHEMAS = new Map<string, EInvoiceClaim['schema']>([
@@ -62,43 +62,6 @@ function startTag(x: string, at: number): Tag | null {
     attributes.push([key, x.slice(i + 1, close)]);
     i = close + 1;
   }
-}
-
-/**
- * A value as an XML parser reports it: references to the five predefined entities and to characters
- * decoded; in an attribute, white space normalised (XML 1.0, 3.3.3). Null for a reference that is neither.
- */
-export function xmlValue(raw: string, attribute: boolean): string | null {
-  let out = '';
-  for (let k = 0; k < raw.length; k += 1) {
-    const c = raw[k];
-    if (c === '&') {
-      const semi = raw.indexOf(';', k + 1);
-      const ch = semi < 0 ? null : referencedChar(raw.slice(k + 1, semi));
-      if (ch === null) return null;
-      out += ch;
-      k = semi;
-    } else if (c === '\r') {
-      // An end of line is one line feed, CR LF included.
-      if (raw[k + 1] === '\n') k += 1;
-      out += attribute ? ' ' : '\n';
-    } else if (attribute && (c === '\n' || c === '\t')) {
-      out += ' ';
-    } else {
-      out += c;
-    }
-  }
-  return out;
-}
-
-const PREDEFINED: Record<string, string> = { lt: '<', gt: '>', amp: '&', apos: "'", quot: '"' };
-function referencedChar(ref: string): string | null {
-  if (!ref.startsWith('#')) return PREDEFINED[ref] ?? null;
-  const hex = ref.startsWith('#x');
-  const digits = ref.slice(hex ? 2 : 1);
-  if (!(hex ? /^[0-9A-Fa-f]{1,8}$/ : /^[0-9]{1,8}$/).test(digits)) return null;
-  const n = Number.parseInt(digits, hex ? 16 : 10);
-  return n <= 0x10ffff ? String.fromCodePoint(n) : null;
 }
 
 /**
