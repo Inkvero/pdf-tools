@@ -766,3 +766,36 @@ describe('readings other readers make: crypt filters', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('readings other readers make: names', () => {
+  /** One attachment whose /F, /UF and name-tree key are `raw` (PDF syntax). */
+  const named = (raw: string): Uint8Array => attachmentDoc({ attachments: [{ name: 'x', f: raw, uf: raw, key: raw }] });
+
+  it.each([
+    ['UTF-16BE with a byte order mark', utf16Hex('a.xml')],
+    ['UTF-16BE with a surrogate pair', utf16Hex('a😀.xml')],
+    ['UTF-8 with a byte order mark', '<EFBBBF612E786D6C>'],
+    ['PDFDocEncoding with a bullet (0x80)', '<80612E786D6C>'],
+  ])('%s: complete', async (_name, raw) => {
+    const r = await report(named(raw));
+    expect(r.files.complete).toBe(true);
+  });
+
+  it.each([
+    ['UTF-16LE (a byte order mark FF FE)', '<FFFE61002E0078006D006C00>'],
+    ['UTF-16BE of an odd length', '<FEFF0061002E0078006D006C00>'],
+    ['UTF-16BE with an unpaired surrogate', '<FEFFD8000061>'],
+    ['UTF-16BE with a language escape (U+001B)', '<FEFF001B00640065001B0061>'],
+    ['UTF-8 with a byte order mark that is not UTF-8', '<EFBBBFFF61>'],
+    ['PDFDocEncoding 0x7F', '<617F62>'],
+    ['PDFDocEncoding 0x9F', '<619F62>'],
+    ['PDFDocEncoding 0xAD', '<61AD62>'],
+    ['a NUL', '(a.xml\\000.exe)'],
+    ['a control character', '<61016262>'],
+    ['a backslash', '(a\\\\b.xml)'],
+  ])('%s: not complete', async (_name, raw) => {
+    const r = await report(named(raw));
+    expect(r.files.files).toHaveLength(1);
+    expect(r.files.complete).toBe(false);
+  });
+});

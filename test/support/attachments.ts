@@ -233,9 +233,6 @@ export function invoiceDoc(kind: (typeof INVOICE_KINDS)[number], more: Partial<A
 /** `text` as a UTF-16BE hex string with a byte order mark. */
 export const utf16Hex = (text: string): string => {
   let hex = 'FEFF';
-  for (const c of text) {
-    const code = c.charCodeAt(0);
-    hex += code.toString(16).toUpperCase().padStart(4, '0');
-  }
+  for (let i = 0; i < text.length; i += 1) hex += text.charCodeAt(i).toString(16).toUpperCase().padStart(4, '0');
   return `<${hex}>`;
 };
