@@ -5,6 +5,7 @@
 // reports, and when it says the report is complete.
 
 import { open, type EInvoiceClaim, type EmbeddedFile, type EmbeddedFiles, type Inspection, type OpenOptions } from '../src/index.ts';
+import { deflateRawSync, deflateSync } from 'node:zlib';
 import { appendUpdate, doc, flate, latin1 } from './support/build.ts';
 import {
   attachmentDoc,
@@ -87,17 +88,17 @@ describe('e-invoices', () => {
     });
   }
 
-  it('in an encrypted file: names and data are decrypted', async () => {
+  it('in an encrypted file: names and data are decrypted, and the report is never complete', async () => {
     const r = await report(invoiceDoc(FACTUR, { encrypt: { user: 'u', owner: 'o' } }), { password: 'u' });
     expect(r.inspection.encrypted).not.toBeNull();
-    expect(r.files).toEqual({ files: [file('factur-x.xml')], complete: true });
+    expect(r.files).toEqual({ files: [file('factur-x.xml')], complete: false });
     expect(r.eInvoice).toEqual(claim(FACTUR));
   });
 
   it('in an encrypted file, with the file specification in an object stream', async () => {
     const r = await report(invoiceDoc(FACTUR, { encrypt: { user: '', owner: 'o' }, objectStream: true }));
     expect(r.inspection.structure.objectStreams).toBe(true);
-    expect(r.files).toEqual({ files: [file('factur-x.xml')], complete: true });
+    expect(r.files).toEqual({ files: [file('factur-x.xml')], complete: false });
     expect(r.eInvoice).toEqual(claim(FACTUR));
   });
 
@@ -633,38 +634,6 @@ describe('readEmbeddedFiles', () => {
   });
 });
 
-describe('readings other readers make: trailers of an encrypted file', () => {
-  const page = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>';
-  const encrypted = (): Uint8Array => invoiceDoc(FACTUR, { encrypt: { user: '', owner: 'o' } });
-  const trailerOf = (bytes: Uint8Array): { encrypt: string; id: string } => {
-    const t = Buffer.from(bytes).toString('latin1');
-    return { encrypt: /\/Encrypt (\d+ \d+ R)/.exec(t)![1], id: /\/ID (\[<[0-9a-f]+> <[0-9a-f]+>\])/.exec(t)![1] };
-  };
-
-  it('an update that repeats /Encrypt and /ID: complete', async () => {
-    const base = encrypted();
-    const { encrypt, id } = trailerOf(base);
-    const r = await report(appendUpdate(base, { objects: [{ num: 3, body: page }], trailer: `/Encrypt ${encrypt} /ID ${id}` }));
-    expect(r.files.files.map((f) => f.name)).toEqual(['factur-x.xml']);
-    expect(r.files.complete).toBe(true);
-  });
-
-  it('an update whose trailer drops /Encrypt: other readers read the file as not encrypted', async () => {
-    const base = encrypted();
-    const { id } = trailerOf(base);
-    const r = await report(appendUpdate(base, { objects: [{ num: 3, body: page }], trailer: `/ID ${id}` }));
-    expect(r.inspection.encrypted).not.toBeNull();
-    expect(r.files.complete).toBe(false);
-  });
-
-  it('an update whose trailer names another first /ID: another file key', async () => {
-    const base = encrypted();
-    const { encrypt } = trailerOf(base);
-    const r = await report(appendUpdate(base, { objects: [{ num: 3, body: page }], trailer: `/Encrypt ${encrypt} /ID [<00112233445566778899aabbccddeeff> <00>]` }));
-    expect(r.files.complete).toBe(false);
-  });
-});
-
 describe('readings other readers make: generation numbers', () => {
   const pad = (n: number, w: number): string => String(n).padStart(w, '0');
   /** The invoice with the cross-reference entry of `num` rewritten by `edit` (offsets do not move: the table comes last). */
@@ -786,77 +755,6 @@ describe('readings other readers make: name-tree keys', () => {
   });
 });
 
-describe('readings other readers make: the encryption dictionary', () => {
-  const encrypted = (): string => Buffer.from(invoiceDoc(FACTUR, { encrypt: { user: '', owner: 'o' } })).toString('latin1');
-
-  it('as written by the standard: complete', async () => {
-    const r = await report(latin1(encrypted()));
-    expect(r.files.complete).toBe(true);
-  });
-
-  it('a /U string of another length than the revision gives it (pdf.js and qpdf refuse the file)', async () => {
-    const t = encrypted();
-    const u = /\/U <([0-9a-f]+)>/.exec(t)!;
-    expect(u[1]).toHaveLength(96);
-    // Two bytes longer, and two spaces fewer in the same dictionary, so that no offset moves.
-    const r = await report(latin1(t.replace(` ${u[0]} /OE`, `${u[0].slice(0, -1)}00>/OE`)));
-    expect(r.inspection.encrypted).not.toBeNull();
-    expect(r.files.complete).toBe(false);
-  });
-
-  it('a key /Length that is not the one of its version (pdf.js refuses the file)', async () => {
-    const t = encrypted();
-    expect(t).toContain('/V 5 /R 6 /Length 256');
-    const r = await report(latin1(t.replace('/V 5 /R 6 /Length 256', '/V 5 /R 6 /Length 255')));
-    expect(r.files.complete).toBe(false);
-  });
-
-  it('/StmF that is not a name', async () => {
-    const t = encrypted();
-    expect(t).toContain('/StmF /StdCF');
-    const r = await report(latin1(t.replace('/StmF /StdCF', '/StmF (StdCF)')));
-    expect(r.files.complete).toBe(false);
-  });
-});
-
-describe('readings other readers make: crypt filters', () => {
-  const enc = (extra?: string) => ({ user: '', owner: 'o', ...(extra ? { extra } : {}) });
-  const one = (more: Partial<Attachment>, extra?: string): Uint8Array =>
-    attachmentDoc({ attachments: [{ name: 'factur-x.xml', ...more }], xmp: invoiceXmp(), encrypt: enc(extra) });
-
-  it('/EFF naming the same crypt filter as /StmF: complete', async () => {
-    const r = await report(one({}, '/EFF /StdCF'));
-    expect(r.files.files).toEqual([file('factur-x.xml')]);
-    expect(r.files.complete).toBe(true);
-  });
-
-  it('/EFF /Identity: readers that ignore /EFF decrypt the data', async () => {
-    const r = await report(one({ unencrypted: true }, '/EFF /Identity'));
-    expect(r.files.files).toEqual([file('factur-x.xml')]);
-    expect(r.files.complete).toBe(false);
-  });
-
-  it('/EFF naming a crypt filter /CF does not hold', async () => {
-    const r = await report(one({}, '/EFF /Nope'));
-    expect(r.files.complete).toBe(false);
-  });
-
-  it('a /Crypt filter naming /Identity on the stream', async () => {
-    const r = await report(one({ unencrypted: true, plain: true, streamExtra: '/Filter /Crypt /DecodeParms << /Name /Identity >>' }));
-    expect(r.files.complete).toBe(false);
-  });
-
-  it('a /Crypt filter in an array', async () => {
-    const r = await report(one({ unencrypted: true, plain: true, streamExtra: '/Filter [/Crypt] /DecodeParms [<< /Name /Identity >>]' }));
-    expect(r.files.complete).toBe(false);
-  });
-
-  it('a /Crypt filter in a file that is not encrypted', async () => {
-    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', plain: true, streamExtra: '/Filter /Crypt' }], xmp: invoiceXmp() }));
-    expect(r.files.complete).toBe(false);
-  });
-});
-
 describe('readings other readers make: names', () => {
   /** One attachment whose /F, /UF and name-tree key are `raw` (PDF syntax). */
   const named = (raw: string): Uint8Array => attachmentDoc({ attachments: [{ name: 'x', f: raw, uf: raw, key: raw }] });
@@ -886,23 +784,6 @@ describe('readings other readers make: names', () => {
   ])('%s: not complete', async (_name, raw) => {
     const r = await report(named(raw));
     expect(r.files.files).toHaveLength(1);
-    expect(r.files.complete).toBe(false);
-  });
-});
-
-describe('readings other readers make: ASCIIHex data', () => {
-  const hex = Buffer.from(INVOICE_XML).toString('hex');
-  const ahx = (data: string): Uint8Array =>
-    attachmentDoc({ attachments: [{ name: 'factur-x.xml', plain: true, raw: latin1(data), streamExtra: '/Filter /ASCIIHexDecode' }] });
-
-  it('an even number of digits: complete', async () => {
-    const r = await report(ahx(`${hex}>`));
-    expect(r.files.files[0].size).toBe(XML_SIZE);
-    expect(r.files.complete).toBe(true);
-  });
-
-  it('an odd number of digits: readers keep or drop the last half byte', async () => {
-    const r = await report(ahx(`${hex}3>`));
     expect(r.files.complete).toBe(false);
   });
 });
@@ -1021,24 +902,6 @@ describe('readings other readers make: structure that strict readers refuse', ()
     expect(r.files.complete).toBe(false);
   });
 
-  it('a first /ID with a character that is not a hex digit (qpdf refuses it)', async () => {
-    const t = Buffer.from(invoiceDoc(FACTUR, { encrypt: { user: '', owner: 'o' } })).toString('latin1');
-    const r = await report(latin1(t.replace('/ID [<', '/ID [<z')));
-    expect(r.files.complete).toBe(false);
-  });
-
-  it('a second /ID with a character that is not a hex digit (qpdf refuses the /ID)', async () => {
-    const t = Buffer.from(invoiceDoc(FACTUR, { encrypt: { user: '', owner: 'o' } })).toString('latin1');
-    const id = /\/ID \[<([0-9a-f]+)> <([0-9a-f]+)>\]/.exec(t)!;
-    const r = await report(latin1(t.replace(id[0], `/ID [<${id[1]}> <z${id[2]}>]`)));
-    expect(r.files.complete).toBe(false);
-  });
-
-  it('an encryption version that does not go with its revision', async () => {
-    const r = await report(edit(invoiceDoc(FACTUR, { encrypt: { user: '', owner: 'o' } }), '/V 5 /R 6', '/V 4 /R 6'));
-    expect(r.files.complete).toBe(false);
-  });
-
   it('a catalog whose /Pages is not a page tree node', async () => {
     const r = await report(edit(invoiceDoc(FACTUR), '/Pages 2 0 R', '/Pages 3 0 R'));
     expect(r.inspection.pages).toBe(1);
@@ -1115,31 +978,9 @@ describe('/AF listing one file specification twice', () => {
 });
 
 describe('each rule of completeness, on its own (trailers, names, XMP)', () => {
-  const encrypted = (): string => Buffer.from(invoiceDoc(FACTUR, { encrypt: { user: '', owner: 'o' } })).toString('latin1');
-  const enc = (t: string): string => /\/Encrypt (\d+ \d+ R)/.exec(t)![0];
-  const id = (t: string): RegExpExecArray => /\/ID \[(<[0-9a-f]+>) (<[0-9a-f]+>)\]/.exec(t)!;
-
-  it('a trailer that repeats /Encrypt', async () => {
-    const t = encrypted();
-    const r = await report(latin1(t.replace(enc(t), `${enc(t)} ${enc(t)}`)));
-    expect(r.files.complete).toBe(false);
-  });
-
-  it('a trailer that repeats /ID', async () => {
-    const t = encrypted();
-    const r = await report(latin1(t.replace(id(t)[0], `${id(t)[0]} ${id(t)[0]}`)));
-    expect(r.files.complete).toBe(false);
-  });
-
   it('a trailer /Root with another generation than the catalog (a file without attachments)', async () => {
     const r = await report(doc({ trailer: '/Root 1 1 R' }));
     expect(r.files.files).toEqual([]);
-    expect(r.files.complete).toBe(false);
-  });
-
-  it('an /ID of one string', async () => {
-    const t = encrypted();
-    const r = await report(latin1(t.replace(id(t)[0], `/ID [${id(t)[1]}]`)));
     expect(r.files.complete).toBe(false);
   });
 
@@ -1203,3 +1044,104 @@ describe('readings other readers make: syntax qpdf reads otherwise', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('the plain-file profile', () => {
+  // complete can only be true for a file that is not encrypted, starts with %PDF- at byte 0, and stores each
+  // embedded file uncompressed or with a whole /FlateDecode stream (no other filter, no parameters).
+  const xml = Buffer.from(INVOICE_XML);
+  const one = (more: Partial<Attachment> = {}, doc: Partial<Parameters<typeof attachmentDoc>[0]> = {}): Uint8Array =>
+    attachmentDoc({ attachments: [{ name: 'factur-x.xml', ...more }], xmp: invoiceXmp(), ...doc });
+
+  it('an encrypted file is never complete; its files are still listed, decrypted', async () => {
+    const r = await report(invoiceDoc(FACTUR, { encrypt: { user: '', owner: 'o' } }));
+    expect(r.inspection.encrypted).not.toBeNull();
+    expect(r.files).toEqual({ files: [file('factur-x.xml')], complete: false });
+  });
+
+  it('a trailer /Encrypt that is null', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const r = await report(latin1(t.replace('/Root 1 0 R ', '/Root 1 0 R /Encrypt null')));
+    expect(r.inspection.encrypted).toBeNull();
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('bytes before %PDF-, with offsets counted from the start of the file', async () => {
+    const r = await report(one({}, { prefix: 'From: someone\n' }));
+    expect(r.files.files).toEqual([file('factur-x.xml')]);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it.each([
+    ['ASCIIHex', '/Filter /ASCIIHexDecode', latin1(`${xml.toString('hex')}>`)],
+    ['ASCII85', '/Filter /ASCII85Decode', latin1(`${a85(xml)}~>`)],
+    ['RunLength', '/Filter /RunLengthDecode', runLength(xml)],
+    ['the abbreviation /Fl (meant for inline images)', '/Filter /Fl', flate(xml)],
+    ['Flate twice', '/Filter [/FlateDecode /FlateDecode]', flate(flate(xml))],
+    ['ASCIIHex, then Flate', '/Filter [/ASCIIHexDecode /FlateDecode]', latin1(`${Buffer.from(flate(xml)).toString('hex')}>`)],
+  ])('an embedded file stored with %s', async (_name, streamExtra, raw) => {
+    const r = await report(one({ raw, streamExtra }));
+    expect(r.files.files[0].size).toBe(XML_SIZE);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an embedded file stored with /FlateDecode in a one-element array: complete', async () => {
+    const r = await report(one({ raw: flate(xml), streamExtra: '/Filter [/FlateDecode]' }));
+    expect(r.files.complete).toBe(true);
+  });
+
+  // Flate data as pdf.js and qpdf extract it: the same bytes for a whole zlib stream, also with bytes after it
+  // or a second stream after it; otherwise the readers differ (or one fails), so the report is not complete.
+  const z = Buffer.from(flate(xml));
+  it.each([
+    ['a whole stream', z],
+    ['bytes after the zlib stream', Buffer.concat([z, Buffer.from('garbage\n')])],
+    ['a second zlib stream after the first', Buffer.concat([z, Buffer.from(flate('<x/>'))])],
+    ['stored (uncompressed) blocks', Buffer.from(deflateSync(xml, { level: 0 }))],
+  ])('Flate with %s: complete', async (_name, raw) => {
+    const r = await report(one({ raw: new Uint8Array(raw) }));
+    expect(r.files.files[0].size).toBe(XML_SIZE);
+    expect(r.files.complete).toBe(true);
+  });
+
+  it.each([
+    ['data that ends early (no final block)', z.subarray(0, z.length - 10)],
+    ['data that ends before any output', z.subarray(0, 4)],
+    ['a wrong Adler-32 checksum', Buffer.concat([z.subarray(0, -1), Buffer.from([z[z.length - 1] ^ 1])])],
+    ['a preset dictionary', Buffer.from(deflateSync(xml, { dictionary: Buffer.from('<rsm:') }))],
+    ['raw deflate without a zlib header', Buffer.from(deflateRawSync(xml))],
+    ['a header that is not zlib', Buffer.concat([Buffer.from([0x78, 0x00]), z.subarray(2)])],
+    ['no data at all', Buffer.alloc(0)],
+  ])('Flate with %s: not complete', async (_name, raw) => {
+    const r = await report(one({ raw: new Uint8Array(raw) }));
+    expect(r.files.files).toHaveLength(1);
+    expect(r.files.complete).toBe(false);
+  });
+});
+
+/** ASCII85 of `b` (without the end marker). */
+function a85(b: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < b.length; i += 4) {
+    const n = Math.min(4, b.length - i);
+    let v = 0;
+    for (let k = 0; k < 4; k += 1) v = v * 256 + (k < n ? b[i + k] : 0);
+    const digits: string[] = [];
+    for (let k = 0; k < 5; k += 1) {
+      digits.unshift(String.fromCharCode(33 + (v % 85)));
+      v = Math.floor(v / 85);
+    }
+    out += digits.join('').slice(0, n + 1);
+  }
+  return out;
+}
+
+/** RunLength of `b`: literal runs of up to 128 bytes, then the end marker. */
+function runLength(b: Uint8Array): Uint8Array {
+  const out: number[] = [];
+  for (let i = 0; i < b.length; i += 128) {
+    const run = b.subarray(i, i + 128);
+    out.push(run.length - 1, ...run);
+  }
+  out.push(128);
+  return new Uint8Array(out);
+}

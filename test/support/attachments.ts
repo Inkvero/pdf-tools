@@ -72,6 +72,8 @@ export interface AttachmentDocOptions {
   noNames?: boolean;
   /** Leave out the catalog's /AF. */
   noAF?: boolean;
+  /** Bytes written before `%PDF-` (offsets are counted from the start of the file). */
+  prefix?: string;
 }
 
 /** Object numbers used: 10 the name tree, 11 the /AF array, 12 the XMP, 20 + 2i the file spec, 21 + 2i its stream. */
@@ -136,6 +138,7 @@ export function attachmentDoc(o: AttachmentDocOptions): Uint8Array {
     objectStreams: inStream.length ? [{ num: 60, members: inStream } satisfies ObjectStream] : [],
     xref: o.xref ?? (o.objectStream ? 'stream' : 'table'),
     encrypt: o.encrypt,
+    prefix: o.prefix,
   };
   return doc(parts);
 }
