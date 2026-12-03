@@ -185,20 +185,23 @@ const ok =
 ```
 
 **What `complete` promises.** Detection counts what *any* reading of the file holds; a description can follow only
-one reading, the document in force. `complete` is `true` only for a plain file that every reader following its
-structure reads the same way. First the profile: the file is not encrypted, starts with `%PDF-` at byte 0, ends
-within about 1 KB of its last `startxref`, and stores each embedded file uncompressed or as one whole `/FlateDecode`
-stream without parameters. Then one reading of everything used: the files described are exactly the files counted,
-nothing is `unresolved`, the file did not need repair, the trailers agree on the catalog, and every object, key,
-name and stream read on the way has one reading only. [docs/api.md](docs/api.md#embeddedfiles) lists every rule.
-When it is `false`, another reader may see other files or other values: do not rely on `files`. `complete` is
-hardened by differential tests against pdf.js and qpdf on generated, mutated and real files; it is not a proof
-about every reader.
+one reading, the document in force. `complete` is `true` only for a plain file written in one form, which every
+reader following its structure reads the same way. First the profile: the file is not encrypted, starts with
+`%PDF-` at byte 0, ends exactly with `startxref`, its offset, `%%EOF` and at most one end of line, and stores each
+embedded file uncompressed or as one whole `/FlateDecode` stream without parameters. Then one form for the whole
+file, read or not: no hidden object, no repair, nothing `unresolved`, and every object header, string, name,
+number, stream, cross-reference section and trailer written in the one form every reader reads alike. Then one
+reading of everything used: the files described are exactly the files counted, the trailers agree on the catalog,
+and every object, key, name and stream read on the way has one reading only.
+[docs/api.md](docs/api.md#embeddedfiles) lists every rule. When it is `false`, another reader may see other files
+or other values: do not rely on `files`. `complete` is hardened by differential tests against pdf.js, qpdf, MuPDF
+and pypdf on generated, mutated and real files; it is not a proof about every reader.
 
 **What it does not promise.** It says nothing about what the files contain, beyond the XML check. It is
 conservative. These fine files report `complete: false`: **encrypted files** (their files are still listed,
-decrypted; PDF/A forbids encryption), files with bytes before `%PDF-`, attachments stored with a filter other than
-Flate, **signed or incrementally updated files whose update rewrites the catalog, the root of the page tree, a file
+decrypted; PDF/A forbids encryption), files with bytes before `%PDF-` or after the final `%%EOF` and its end of
+line, files with syntax outside the one form anywhere (also in objects the description does not read), attachments
+stored with a filter other than Flate, **signed or incrementally updated files whose update rewrites the catalog, the root of the page tree, a file
 specification or anything else the description reads**, files that needed repair, and files that embed an
 uncompressed PDF (its own objects are found in the stream data, as a rebuilding reader would find them).
 
@@ -273,7 +276,8 @@ await inspect(bytes, { limits: { maxPages: 50, timeoutMs: 2_000 }, signal: Abort
 ```
 
 Data after the last `%%EOF` is ignored, as pdf.js ignores it; qpdf rebuilds a file with more than about 1 KB of
-trailing data, so the two may then read such a file differently (nothing in the report depends on it).
+trailing data, so the two may then read such a file differently (nothing in the inspection depends on it; such a
+file is never `complete` in `readEmbeddedFiles()`).
 
 Only the streams the library must read are decompressed: object streams, cross-reference streams, the XMP
 metadata stream, and embedded files (to measure them and check XML). Page contents, images and fonts are never decoded. Nothing is allocated from a count the file
