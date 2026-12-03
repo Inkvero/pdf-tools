@@ -26,7 +26,7 @@
 // parser reads such an object without marking it: it sees more.) Every value counts against `maxValues` and `maxObjectValues`, nesting against `maxDepth`, and
 // long scans check the time limit. Nothing is kept in global state.
 
-import { allOffsets, commentEnd, firstAtLeast, isDigit, keywordAt, latin1, skipSpace } from './bytes.ts';
+import { allOffsets, commentEnd, firstAtLeast, isDigit, isWhite, keywordAt, latin1, skipSpace } from './bytes.ts';
 import { limitError } from './errors.ts';
 import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
@@ -135,6 +135,12 @@ function decodeString(raw: Uint8Array): Uint8Array {
     }
   }
   return new Uint8Array(out);
+}
+
+/** Whether a hex string holds a character that is neither a hex digit nor white space (pdf.js skips it, qpdf does not). */
+function hexIrregular(raw: Uint8Array): boolean {
+  for (const c of raw) if (hexDigit(c) < 0 && !isWhite(c)) return true;
+  return false;
 }
 
 /** The bytes of a hex string, decoded as pdf.js decodes them: other characters ignored, an odd digit padded. */
@@ -557,7 +563,7 @@ export class Lexer {
       }
       case HEX: {
         const raw = this.bytes.subarray(t.a, t.b);
-        return new PdfString(() => decodeHex(raw));
+        return new PdfString(() => decodeHex(raw), () => hexIrregular(raw));
       }
       case LIT:
         return t.v;

@@ -15,11 +15,17 @@ export class PdfName {
 /** A literal or hex string; its bytes are decoded only when they are needed (metadata). */
 export class PdfString {
   private readonly decode: () => Uint8Array;
-  constructor(decode: () => Uint8Array) {
+  private readonly check: (() => boolean) | undefined;
+  constructor(decode: () => Uint8Array, irregular?: () => boolean) {
     this.decode = decode;
+    this.check = irregular;
   }
   bytes(): Uint8Array {
     return this.decode();
+  }
+  /** Whether readers may decode it differently: a hex string with characters that are not hex digits. */
+  irregular(): boolean {
+    return this.check?.() ?? false;
   }
 }
 

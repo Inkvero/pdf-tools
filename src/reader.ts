@@ -147,6 +147,8 @@ export class Reader {
   /** Object numbers that have a definition which could not be parsed. */
   readonly undecodable = new Set<number>();
   repaired = false;
+  /** Whether a cross-reference stream's data is not exactly as long as its entries declare. */
+  xrefStreamSizes = false;
   objectStreams = false;
   xrefStreams = false;
   trailer: Trailer = {};
@@ -971,6 +973,8 @@ export class Reader {
     const data = decode(raw, names, parms, this.work);
     const rows = Math.floor(data.length / rowWidth);
     if (rows < total) this.repaired = true;
+    // More data than /Index or /Size declares: readers that check the size refuse the section.
+    if (data.length !== total * rowWidth) this.xrefStreamSizes = true;
     // Entries are charged for what the data holds, not for what /Index or /Size declares.
     this.work.xrefEntries(Math.min(rows, total));
     const field = (at: number, width: number): number => {

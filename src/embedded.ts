@@ -166,7 +166,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       return v === undefined ? undefined : follow(v, undefined).value;
     };
     const num = (v: PdfValue | undefined): v is number => typeof v === 'number' && Number.isInteger(v);
-    const str = (v: PdfValue | undefined, n: number): boolean => v instanceof PdfString && v.bytes().length === n;
+    const str = (v: PdfValue | undefined, n: number): boolean => v instanceof PdfString && !v.irregular() && v.bytes().length === n;
     const v = get('V');
     const r = get('R');
     const ok =
@@ -174,6 +174,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       num(v) &&
       num(r) &&
       num(get('P')) &&
+      // The version that goes with the revision (pdf.js derives the key from both).
+      ((r === 2 && v === 1) || (r === 3 && (v === 1 || v === 2 || v === 3)) || (r === 4 && v === 4) || ((r === 5 || r === 6) && v === 5)) &&
       [get('EncryptMetadata')].every((x) => x === undefined || typeof x === 'boolean') &&
       // The key length in bits: 256 for version 5, else a multiple of 8 from 40 to 128 (pdf.js refuses others).
       [get('Length')].every((x) => x === undefined || (num(x) && (v === 5 ? x === 256 : x >= 40 && x <= 128 && x % 8 === 0))) &&
@@ -207,6 +209,9 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     if (roots.length > 1 || roots.some((r) => !(r instanceof PdfRef) || r.num !== rootNum)) incomplete('trailer-roots');
   }
   const catalogHolder = root.holder;
+  // A catalog whose /Pages is not a page tree node: pdf.js and qpdf refuse the file.
+  const pages = follow(once(catalog, 'Pages'), catalogHolder).value;
+  if (!(pages instanceof PdfDict) || pages.stream || !isName(follow(once(pages, 'Type'), undefined).value, 'Pages')) incomplete('page-tree');
 
   // ---- encryption: every trailer names the same encryption dictionary, and, if there is one, the same first
   // /ID (the file key is made from it). Readers take the newest trailer, or merge the trailers key by key. ----
@@ -220,11 +225,16 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     encrypts.add(ev === undefined || ev === null ? '' : ev instanceof PdfRef ? `${ev.num} ${ev.gen}` : 'direct');
     const iv = id.at(-1);
     const first = Array.isArray(iv) ? iv[0] : undefined;
+    if (first instanceof PdfString && first.irregular()) incomplete('trailer-id');
     ids.add(first instanceof PdfString ? Buffer.from(first.bytes()).toString('hex') : iv === undefined ? '' : 'other');
   }
   if (encrypts.size > 1 || encrypts.has('direct')) incomplete('trailer-encrypt');
   if (reader.security && ids.size > 1) incomplete('trailer-id');
   if (reader.security) checkEncryption(follow(reader.trailer.Encrypt, undefined).value);
+  // Cross-reference streams: data said to be in another file, or not as long as the entries declare, are
+  // refused or read otherwise by strict readers.
+  if (reader.xrefStreamSizes) incomplete('xref-stream');
+  for (const t of reader.trailerDicts()) if (t.stream && EXTERNAL_DATA.some((k) => t.has(k))) incomplete('xref-stream');
 
   // ---- the /EmbeddedFiles name tree: each listing, with its key ----
   // Readers list the tree in order (pdf.js keeps one entry per key), or search it by /Limits; so the keys
@@ -293,7 +303,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
             const key = textOf(bytes);
             // Covered by the key having to be the file name, whose text is checked the same way; kept so that
             // a key is never trusted on its own.
-            if (!plainText(bytes)) incomplete('key-encoding');
+            if (!plainText(bytes) || (keyFound.value instanceof PdfString && keyFound.value.irregular())) incomplete('key-encoding');
             if (keys.length > 0 && compareBytes(keys[keys.length - 1], bytes) >= 0) incomplete('tree-order');
             if (texts.has(key)) incomplete('tree-duplicate');
             keys.push(bytes);
@@ -381,7 +391,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
         if (found.value !== null) incomplete('name-not-string');
         return null;
       }
-      if (!plainText(bytes)) incomplete('name-encoding');
+      if (!plainText(bytes) || (found.value instanceof PdfString && found.value.irregular())) incomplete('name-encoding');
       return textOf(bytes);
     };
     const uf = read('UF');
@@ -508,6 +518,9 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       continue;
     }
     if (primary[0].undecodable) incomplete('undecodable');
+    // The object stream that holds it: its data said to be in another file is not read by pdf.js.
+    const container = primary[0].container?.value;
+    if (container instanceof PdfDict && EXTERNAL_DATA.some((k) => container.has(k))) incomplete('object-stream');
     for (const alt of defs) if (alt.alternateOf && !same(alt.value, primary[0].value)) incomplete('alternates');
   }
 
