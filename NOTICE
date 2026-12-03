@@ -8,3 +8,11 @@ it. It is not included in this package, and is distributed under its own
 licence, as stated by the package:
 
 - pdf-lib 1.17.1: MIT License, Copyright (c) 2019 Andrew Dillon
+
+pdf-lib in turn depends on these packages, which npm installs as well; each
+is distributed under its own licence:
+
+- pako 1.0.11: MIT License and Zlib License
+- tslib 1.14.1: 0BSD License, Copyright (c) Microsoft Corporation
+- @pdf-lib/standard-fonts 1.0.0: MIT License
+- @pdf-lib/upng 1.0.1: MIT License

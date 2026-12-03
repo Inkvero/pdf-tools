@@ -1,62 +1,98 @@
 # Running inspections on a server
 
 `inspect` bounds its own work (see the limits in the [README](../README.md#limits)), but it runs on the thread
-that calls it. Between its steps it gives the event loop a turn, and with the default limits no single step takes
-long (the longest measured is about 120 ms, see [SECURITY.md](../SECURITY.md#measured-worst-cases)); while a step
-runs, nothing else on that thread does. A crafted file can also make an inspection use a few hundred megabytes before
-a limit stops it.
+that calls it. Between its steps it gives the event loop a turn; with the default limits no single step took longer
+than about 150 ms on the hostile test files (see [SECURITY.md](../SECURITY.md#measured-worst-cases)). A crafted file
+can still make an inspection use a few hundred megabytes before a limit stops it.
 
-On a server that inspects uploads, run `inspect` in a worker thread with `resourceLimits`. A file that costs too much
-memory then ends that worker, not the process, and the main thread stays free while the worker parses.
+On a server that inspects uploads, run `inspect` outside the main thread. Which way depends on what must be
+contained.
 
-`inspect-worker.mjs`:
+## A child process: hard isolation
+
+A child process has its own heap, and the operating system ends it, not the server, when it runs out. This is the
+setup to use when an upload must never be able to take the server down.
+
+`inspect-child.mjs`:
 
 ```js
-import { parentPort, workerData } from 'node:worker_threads';
 import { inspect, PdfToolsError } from '@inkvero/pdf-tools';
 
-try {
-  const report = await inspect(workerData.bytes, workerData.options);
-  parentPort.postMessage({ ok: true, report });
-} catch (error) {
-  parentPort.postMessage({ ok: false, code: error instanceof PdfToolsError ? error.code : 'INTERNAL' });
-}
+process.once('message', async ({ bytes, options }) => {
+  try {
+    const report = await inspect(bytes, options);
+    process.send({ ok: true, report });
+  } catch (error) {
+    process.send({ ok: false, code: error instanceof PdfToolsError ? error.code : 'INTERNAL' });
+  }
+  process.disconnect();
+});
 ```
 
 The caller:
 
 ```js
-import { Worker } from 'node:worker_threads';
+import { fork } from 'node:child_process';
 
-/** Inspects `bytes` in a worker; resolves to the report, or rejects with a code. */
-export function inspectInWorker(bytes, options = {}) {
+/** Inspects `bytes` in a child process; resolves to the report, or rejects with a code. */
+export function inspectInChild(bytes, options = {}) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./inspect-worker.mjs', import.meta.url), {
-      workerData: { bytes, options },
-      resourceLimits: { maxOldGenerationSizeMb: 512, maxYoungGenerationSizeMb: 64 },
+    const child = fork(new URL('./inspect-child.mjs', import.meta.url), [], {
+      execArgv: ['--max-old-space-size=512'],
+      serialization: 'advanced', // sends the Uint8Array as it is
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     });
-    // A last guard in case the worker never answers; inspect has its own time limit (limits.timeoutMs).
-    const timer = setTimeout(() => {
-      void worker.terminate();
-      reject(new Error('TIMEOUT'));
-    }, 30_000);
-    worker.once('message', (m) => {
+    let answered = false;
+    // A last guard; inspect has its own time limit (limits.timeoutMs).
+    const timer = setTimeout(() => child.kill('SIGKILL'), 30_000);
+    child.once('message', (m) => {
+      answered = true;
       clearTimeout(timer);
-      void worker.terminate();
       if (m.ok) resolve(m.report);
       else reject(new Error(m.code));
     });
-    worker.once('error', (error) => {
-      // ERR_WORKER_OUT_OF_MEMORY when the file needed more than the worker may use: refuse the file.
+    child.once('exit', (code, signal) => {
       clearTimeout(timer);
-      reject(error);
+      // Out of memory, killed, or crashed: refuse the file.
+      if (!answered) reject(new Error(`CRASHED ${signal ?? code}`));
     });
+    child.send({ bytes, options });
   });
 }
 ```
 
-`workerData` copies the bytes into the worker. The `signal` option cannot be passed to a worker; to stop an
-inspection there, terminate the worker.
+`--max-old-space-size` bounds the JavaScript heap. Decompressed stream data and the input itself live in
+`ArrayBuffer` memory outside that heap; the library's own limits bound it (`maxBytes`, `maxStreamBytes`,
+`maxInflateBytes`), and on Linux a cgroup or `prlimit --as` on the child bounds it absolutely. Starting a process
+costs some tens of milliseconds; a pool of children that each handle one file at a time avoids that cost.
 
-Refuse the upload on any rejection, and on any active-content count you do not accept. The test
-`test/worker.test.ts` runs this setup, including a file that runs a worker out of memory.
+`test/isolation.test.ts` runs this setup, including a file that runs a child out of memory while the parent goes on.
+
+## A worker thread: the main thread stays free
+
+A worker thread with `resourceLimits` keeps the main thread responsive while a file is parsed, and starts faster
+than a process. It does **not** reliably contain memory exhaustion. On Node 26 we measured, with
+`maxOldGenerationSizeMb: 64`:
+
+- an array of objects or long strings growing without end: the worker ends with `ERR_WORKER_OUT_OF_MEMORY`, and the
+  process goes on;
+- a `Map` or a long array of numbers growing without end: V8 reports "JavaScript heap out of memory" and **the whole
+  process aborts** (exit code 134);
+- `ArrayBuffer` memory: not limited by `resourceLimits` at all (2 GB allocated in a 64 MB worker).
+
+So a worker is fine where the library's limits are trusted to bound the work, and the point is only to keep the
+main thread free:
+
+```js
+import { Worker } from 'node:worker_threads';
+
+const worker = new Worker(new URL('./inspect-worker.mjs', import.meta.url), {
+  workerData: { bytes, options },
+  resourceLimits: { maxOldGenerationSizeMb: 512 },
+});
+```
+
+with `inspect-worker.mjs` doing what the child above does, through `parentPort.postMessage`. Use the child process
+where an upload must never be able to end the server.
+
+Refuse the upload on any rejection, and on any active-content count you do not accept.

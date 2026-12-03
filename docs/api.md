@@ -59,11 +59,12 @@ The methods do no further parsing; everything was read by `open`.
 | `linearized` | the first object is a linearisation dictionary |
 | `shadowedObjects` | object definitions that a later definition of the same object replaces |
 | `hiddenObjects` | object definitions found only by scanning for object headers or at a cross-reference offset, not in the sequence of objects: for example an object inside another object's stream data |
-| `repaired` | something had to be tolerated to read the file: junk between objects, a stream whose `/Length` is wrong, an object without `endobj`, a cross-reference chain that loops or is missing, a missing catalog reference |
+| `repaired` | something had to be tolerated to read the file: a wrong `startxref` or shifted offsets, cross-reference entries that lead to nothing or to another object, an object that cannot be parsed (kept as undecodable), junk between objects, a stream whose `/Length` is wrong, an object without `endobj`, a cross-reference chain that loops or is missing, a missing catalog reference |
 
 `ActiveCounts` has one number for each `ActiveKind`: `javascript`, `launch`, `uri`, `submitForm`, `importData`,
 `embeddedFile`, `xfa`, `richMedia`, `openAction`, `additionalActions`, `goToRemote`, `goToEmbedded`, `media`,
-`threeD`.
+`threeD`, `unresolved` (a reference in an action position that could not be followed; treat it as active). The
+README lists what each counts and which action types are active.
 
 The inspection never holds text from the file.
 

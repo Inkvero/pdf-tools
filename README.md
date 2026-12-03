@@ -81,12 +81,39 @@ Each count is the number of dictionaries of that kind found in the file:
 | `embeddedFile` | embedded files: `/Type /EmbeddedFile` streams and the files `/EF` entries refer to, each file once |
 | `xfa` | dictionaries with an `/XFA` entry (XFA forms, which can carry their own scripts) |
 | `richMedia` | `/Subtype /RichMedia` annotations and `/S /RichMediaExecute` actions (Flash and other media) |
-| `openAction` | an `/OpenAction` that is an action (a destination, which only opens a page, is not counted) |
-| `additionalActions` | dictionaries with an `/AA` entry (actions run on events: opening a page, focusing a field, closing the document...) |
+| `openAction` | an `/OpenAction` whose action, or an action in its `/Next` chain, is active (see the table below) |
+| `additionalActions` | an `/AA` dictionary (actions run on events: opening a page, focusing a field, closing the document...) holding an active action |
 | `goToRemote` | `/S /GoToR` actions (open another PDF file) |
 | `goToEmbedded` | `/S /GoToE` actions (open a PDF embedded in this one) |
 | `media` | `/S /Sound`, `/S /Movie` and `/S /Rendition` actions, and `/Sound`, `/Movie` and `/Screen` annotations |
-| `threeD` | 3D annotations and artwork (`/Subtype /3D`, `/U3D`, `/PRC`), and `/OnInstantiate` scripts |
+| `threeD` | 3D annotations and artwork (`/Subtype /3D`, `/U3D`, `/PRC`), `/S /GoTo3DView` actions, and `/OnInstantiate` scripts |
+| `unresolved` | a reference in an action position that could not be followed: to an object defined nowhere, to one that cannot be parsed, through a loop or a chain longer than `maxDepth`. Treat it as active |
+
+Which action types are active:
+
+| Action type (`/S`) | Counted under | Why |
+| --- | --- | --- |
+| `JavaScript` (or any `/JS` entry) | `javascript` | runs a script |
+| `Launch` | `launch` | starts a program or opens a file |
+| `URI` | `uri` | opens a web address |
+| `SubmitForm`, `ImportData` | `submitForm`, `importData` | sends form data out, loads it from a file |
+| `GoToR`, `GoToE` | `goToRemote`, `goToEmbedded` | opens another PDF, or one embedded in this one |
+| `Sound`, `Movie`, `Rendition` | `media` | plays media |
+| `RichMediaExecute`, `GoTo3DView` | `richMedia`, `threeD` | drives rich media or 3D content, which can carry scripts |
+| `GoTo`, `Named`, `Thread`, `SetOCGState`, `Hide`, `Trans`, `ResetForm` | not counted | move within the document, change what it shows, or clear a form |
+| any other type | not counted | readers do nothing with it |
+
+An `/OpenAction` or an `/AA` entry counts under `openAction` or `additionalActions` only when its action is active
+(by any definition of the objects involved) or its `/Next` chain holds an active one. Opening at a page (a
+destination, or `/S /GoTo`) is not active content and is very common.
+
+Where a reference leads nowhere:
+
+- to an object defined nowhere in the file: it is null, as ISO 32000 says (§7.3.10), and the file is read; in an
+  action position (`/S`, `/A`, `/AA` and its entries, `/OpenAction`, `/Next`, `/JS`, the `/Subtype` of an annotation,
+  `/EF`, a file specification's `/F` and `/FS`, `/XFA`, the `/JavaScript` and `/EmbeddedFiles` name trees and their
+  nodes, `/AcroForm`, `/RichMediaContent`, `/3DA`, and the structural values of a stream) it counts as `unresolved`;
+- to an object that exists but cannot be parsed (for example in a cut-off file): anywhere, it counts as `unresolved`.
 
 What counts as found:
 
@@ -96,10 +123,15 @@ What counts as found:
 - **every object definition anywhere in the file**, also one placed inside another object's stream data or a string,
   or reachable only through a cross-reference offset (`structure.hiddenObjects`); object headers are read as
   readers read them (`+4 0 obj`, `4.0 0 obj`, `00004 0 obj`, `4 -0 obj`, comments and any whitespace between the
-  tokens), and one that is not a valid object number makes the file `DAMAGED`;
-- **references are followed** through every version of the object referred to, so `/S 12 0 R` with object 12 being
-  `/JavaScript` counts; an action type that cannot be resolved (a reference loop, or a chain longer than `maxDepth`)
-  counts as `javascript`;
+  tokens), and one that is not a valid object number makes the file `DAMAGED`. Numbers written `--1` or `1e5`
+  are not read as numbers (pdf.js and qpdf do not agree on them), so a value holding one is not parsed;
+- **every candidate**: where readers can disagree about which definition an object number means (by cross-reference
+  offset, by the number in an object header, by position in an object stream, by file order, by revision), all
+  candidates are considered, and a kind counts if any of them makes it active. A member of an object stream whose
+  header gives another number than its cross-reference entry is filed under both; an entry that leads to another
+  object files that object under the entry's number too;
+- **references are followed** through every candidate definition of the object referred to, so `/S 12 0 R` with
+  object 12 being `/JavaScript` counts;
 - **escaped names** (`/J#61vaScript`, `/#4aS`, in upper or lower case hex) are decoded before they are compared;
 - when a dictionary repeats a key, every value of it is looked at.
 
@@ -137,9 +169,10 @@ declares (`/Size`, `/Index`, `/N`, `/Count`); what the data holds is counted ins
 
 The work runs in short steps and gives the event loop a turn every few milliseconds; the time limit is checked
 inside steps too. An `AbortSignal` takes effect at the next turn. With the default limits the longest step measured
-on the hostile test files was about 120 ms (scanning a 19 MB string), and the largest memory growth about 300 MB (the numbers are in
-[SECURITY.md](SECURITY.md#measured-worst-cases)). On a server, run `inspect` in a worker thread with
-`resourceLimits`, as shown in [docs/server.md](docs/server.md).
+on the hostile test files was about 150 ms (scanning a 19 MB string), and the largest memory growth about 300 MB (the numbers are in
+[SECURITY.md](SECURITY.md#measured-worst-cases)). On a server, run `inspect` in a child process with its own heap
+limit, as shown in [docs/server.md](docs/server.md); a worker thread keeps the main thread free but does not
+reliably contain memory exhaustion.
 
 ## Encrypted files
 
@@ -160,20 +193,28 @@ Every failure is a `PdfToolsError` with a `code` and bounded `details` (numbers 
 | Code | Meaning |
 | --- | --- |
 | `NOT_PDF` | no `%PDF-x.y` header in the first 1024 bytes |
-| `DAMAGED` | an object, an object stream, a cross-reference stream or the page tree cannot be read; an object header is not a valid object number; a cross-reference entry, a section offset or a reference leads to nothing |
+| `DAMAGED` | the file cannot be read where something could hide: an object stream or cross-reference stream that cannot be decoded, a compressed-object entry that leads to nothing, an object header that is not a valid object number, an object found only by the header scan that cannot be parsed, no catalog |
 | `ENCRYPTED`, `WRONG_PASSWORD`, `UNSUPPORTED_SECURITY` | see above |
 | `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED` | a limit, the time limit or the abort signal |
 | `INVALID_ARGUMENT` | the input is not a `Uint8Array`, or an option is wrong (`details.path` names it) |
 | `INTERNAL` | a defect in this library or in pdf-lib: please report it |
 
-The library **fails closed**: anything it cannot interpret within the limits is an error, never an empty report.
-Nothing reachable is skipped silently: every object definition it finds, wherever it is, must parse; every
-cross-reference entry must lead to its object and every section offset (`startxref`, `/Prev`, `/XRefStm`) to a
-section; every reference reachable from the document must lead to an object that exists; otherwise the file is
-`DAMAGED`. A stream whose role is ambiguous (an object stream typed `/XRef`, a cross-reference stream without
-`/Type`, a `/Length` given by reference) is read in every role it could have. Junk between objects, a wrong stream `/Length`, a
-missing `endobj`, a cross-reference chain that loops, or a file without any cross-reference section are tolerated, as PDF readers tolerate them, and reported as
-`structure.repaired`.
+The library **fails closed** where something could hide, and reads damaged files where nothing can. Nothing
+reachable is skipped silently:
+
+- a reference that leads nowhere in an action position, or to an object that cannot be parsed, counts as
+  `unresolved` (see above);
+- a compressed-object entry whose object stream or index cannot be read, an object header that is not a valid
+  object number, an object found only by the header scan that cannot be parsed, an object stream or
+  cross-reference stream that cannot be decoded, and a file without a catalog are `DAMAGED`;
+- a stream whose role is ambiguous (an object stream typed `/XRef`, a cross-reference stream without `/Type`, a
+  `/Length` given by reference) is read in every role it could have.
+
+Damage that PDF readers tolerate is tolerated and reported as `structure.repaired`: a wrong `startxref`, offsets
+shifted by inserted bytes, cross-reference entries that lead to nothing or to another object, a mail header before
+the file, garbage after it, junk between objects, a wrong stream `/Length`, a missing `endobj`, a cut-off last
+object, a cross-reference chain that loops. The file is then read from what the scan for object headers and the
+sequence of objects find, which is every object a reader could reach.
 
 ## What it does not do
 
