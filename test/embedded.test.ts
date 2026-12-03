@@ -1711,3 +1711,15 @@ describe('one form: names, gaps, object streams, the ending and /Size', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('every trailer names the catalog', () => {
+  it('an update whose trailer has no /Root (qpdf reads /Root from the newest trailer only)', async () => {
+    const page = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>';
+    const t = Buffer.from(appendUpdate(invoiceDoc(FACTUR), { objects: [{ num: 3, body: page }] })).toString('latin1');
+    expect((await report(latin1(t))).files.complete).toBe(true);
+    const last = t.lastIndexOf('trailer');
+    const r = await report(latin1(t.slice(0, last) + t.slice(last).replace('/Root 1 0 R', '/Type/Root10R')));
+    expect(r.files.files.map((f) => f.name)).toEqual(['factur-x.xml']);
+    expect(r.files.complete).toBe(false);
+  });
+});
