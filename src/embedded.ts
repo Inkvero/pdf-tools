@@ -424,7 +424,6 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     const keys = listed.get(d);
     if (keys && (keys.length > 1 || keys[0] !== name)) incomplete('tree-key');
     const timesAssociated = associated.get(d) ?? 0;
-    if (timesAssociated > 1) incomplete('af-twice');
 
     const ef = follow(once(d, 'EF'), spec.holder);
     if (!(ef.value instanceof PdfDict)) {
