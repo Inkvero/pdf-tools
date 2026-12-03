@@ -65,24 +65,39 @@ An object header is two numbers and the keyword `obj`. What each reader accepts:
 - **Poppler and Ghostscript**: read headers with their own lexers, which split numbers and keywords as pdf.js
   does.
 
-This library accepts the union, in every path (the sequence of objects, cross-reference offsets, and the scan
-for headers anywhere in the file):
+This library reads headers as follows:
 
-- the header is read forwards with pdf.js's number rules, any length (no cap rejects a header), with
-  whitespace (VT included) and comments allowed between the tokens and nothing required where the tokens split
-  by themselves, then `obj` followed by a delimiter, whitespace, a digit or the end of data;
-- the scan finds candidates before each `obj` keyword by looking back over whitespace and number characters,
-  and again also over comments (a `%` earlier on the same line, at most 8 lines), then reads each candidate
-  forwards as above;
+- **forwards**, in the sequence of objects and at cross-reference offsets: with pdf.js's number rules, any length
+  (no cap rejects a header), with whitespace (VT included) and comments allowed between the tokens and nothing
+  required where the tokens split by themselves, then `obj` followed by a delimiter, whitespace, a digit or the
+  end of data. This is the union of what the readers above accept at an offset;
+- **the scan anywhere in the file** (strings, stream data, junk): before each `obj` keyword it looks back over
+  whitespace and number characters only, and reads each candidate start forwards as above. This finds exactly
+  the headers whose tokens are separated by whitespace, which is everything pdf.js's rebuild, Poppler and
+  Ghostscript find;
 - a header whose numbers are not a valid object number and generation is `DAMAGED`.
 
-Two rules catch what any header rule might still miss:
+Every `obj` keyword that is not the header of a definition read this way is classified once, by one rule:
 
-- an in-use cross-reference entry whose offset does not lead to a definition of its object, when that object
-  is defined nowhere else in the file, counts as `unresolved` (a reader with another header rule may read an
-  object there; when the object is found elsewhere, as after bytes inserted into a file, the file is only
-  repaired);
-- bytes the sequence of objects skips as junk that hold the keyword `obj` count as `unresolved`.
+- it counts as `unresolved` when it lies in bytes the sequence of objects skipped as junk (this includes
+  trailing junk holding a stand-alone `obj` before a structure keyword);
+- it counts as `unresolved` when a comment may sit between it and a number before it, the case qpdf's rebuild
+  reads and the scan does not parse: the `obj` is not itself inside a comment, the walk back from it over
+  whitespace and number characters stops inside a comment (a `%` earlier on that line) on an earlier line, and
+  before that comment (and any comments right before it) the last token ends in a number character;
+- otherwise it is ignored: looking back over whitespace and number characters, the token before it is neither a
+  number nor such a comment, so it can end a header for no reader (for example the word `obj` in text, `(100%
+  obj)` in a string, where the `obj` is on the comment's own line, or `%c` lines between two `obj`).
+
+One forward pass marks, for every byte, whether a `%` earlier on its line may make it a comment, and records
+where each such stretch begins; each `obj` then costs no more than its own backward run, so the whole check is
+linear in the size of the file. A legitimate commented header at the top level (`7 0 %c` / `obj`) is read
+forwards by the sequence of objects or at its cross-reference offset, and so stays clean.
+
+One more rule catches what any header rule might still miss: an in-use cross-reference entry whose offset does
+not lead to a definition of its object, when that object is defined nowhere else in the file, counts as
+`unresolved` (when the object is found elsewhere, as after bytes inserted into a file, the file is only
+repaired).
 
 A reference to an object that is defined nowhere and that no in-use entry claims stays null (ISO 32000
 §7.3.10), whatever its position, except in the action positions listed in the README.

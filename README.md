@@ -180,7 +180,8 @@ declares (`/Size`, `/Index`, `/N`, `/Count`); what the data holds is counted ins
 
 The work runs in short steps and gives the event loop a turn every few milliseconds; the time limit is checked
 inside steps too. An `AbortSignal` takes effect at the next turn. With the default limits the longest step measured
-on the hostile test files was about 150 ms (scanning a 19 MB string), and the largest memory growth about 300 MB (the numbers are in
+on the hostile test files was 130 ms (scanning a 19 MB string), the slowest file took 0.9 s, and an abort took effect at
+most 40 ms late (the numbers are in
 [SECURITY.md](SECURITY.md#measured-worst-cases)). On a server, run `inspect` in a child process with its own heap
 limit, as shown in [docs/server.md](docs/server.md); a worker thread keeps the main thread free but does not
 reliably contain memory exhaustion.

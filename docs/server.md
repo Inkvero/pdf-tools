@@ -2,7 +2,7 @@
 
 `inspect` bounds its own work (see the limits in the [README](../README.md#limits)), but it runs on the thread
 that calls it. Between its steps it gives the event loop a turn; with the default limits no single step took longer
-than about 150 ms on the hostile test files (see [SECURITY.md](../SECURITY.md#measured-worst-cases)). A crafted file
+than about 130 ms on the hostile test files (see [SECURITY.md](../SECURITY.md#measured-worst-cases)). A crafted file
 can still make an inspection use a few hundred megabytes before a limit stops it.
 
 On a server that inspects uploads, run `inspect` outside the main thread. Which way depends on what must be
