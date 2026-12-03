@@ -213,6 +213,9 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
     const sections = yield* reader.readXrefStreams();
     if (found === 0 && sections === 0) break;
   }
+  // Objects whose stream extent depends on a referenced /Length, or that hold a nested stream, are read again
+  // now that every definition is known.
+  yield* reader.rereadStreams();
   reader.buildChain();
   // Encryption, before any object stream is read.
   const encrypted = reader.openEncryption(snapshot.password);

@@ -5,7 +5,7 @@
 // action written into a file is never missed: the result counts it, or the call fails.
 
 import { inspect, PdfToolsError, type ActiveKind } from '../src/index.ts';
-import { appendUpdate, doc, latin1 } from './support/build.ts';
+import { appendUpdate, doc, latin1, rawPdf } from './support/build.ts';
 import { CASES, caseParts } from './support/kinds.ts';
 import { GLITCHES, HEADER_FORMS } from './support/forms.ts';
 import { ODDITIES } from './support/oddities.ts';
@@ -250,5 +250,59 @@ describe('object stream members whose header number differs from their entry, wi
         expect(error.code).not.toBe('INTERNAL');
       }
     }
+  });
+});
+
+describe('stream token soup in the catalog, against pdf.js, seeded', () => {
+  it(`where pdf.js sees the open action script, it is counted or unresolved (seed ${SEED})`, async () => {
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const r = rng(SEED + 3);
+    const ws = ['\x20', '\x09', '\x0d', '\x0a', '\x00', '\x0c'];
+    const pick = <T>(xs: T[]): T => xs[Math.floor(r() * xs.length)];
+    let seen = 0;
+    const started = performance.now();
+    for (let run = 0; run < 400 && performance.now() - started < BUDGET_MS; run += 1) {
+      const lengthValue = Math.floor(r() * 40);
+      const parts: string[] = [];
+      for (let k = 0, n = 1 + Math.floor(r() * 6); k < n; k += 1) {
+        parts.push(
+          pick([
+            () => `/X << /Length ${pick([String(lengthValue), '9 0 R', String(lengthValue + 3)])} >> stream${pick(['\n', '\r\n', ' \n', ''])}`,
+            () => `endstream${pick(ws)}`,
+            () => `${pick(['endsteam', 'endstrea'])}${pick(ws)}`,
+            () => pick(['>>', 'endobj', '[', ']', '<<', '/K (v)', '%c\r']),
+            () => `/Y [ << /Length 9 0 R >> stream${pick(ws)}`,
+          ])(),
+        );
+      }
+      const body =
+        `1 0 obj\n<< /Type /Catalog /Pages 2 0 R ${parts.join(' ')} /OpenAction << /S /JavaScript /JS (app.alert\\(1\\)) >> >>\nendobj\n` +
+        '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>\nendobj\n' +
+        `9 0 obj ${lengthValue} endobj\n`;
+      const bytes = rawPdf(body, { 1: '1 0 obj', 2: '2 0 obj', 3: '3 0 obj', 9: '9 0 obj' });
+      let theirs = false;
+      const task = pdfjs.getDocument({ data: bytes.slice(), verbosity: 0, stopAtErrors: false });
+      try {
+        theirs = await (await task.promise).hasJSActions();
+      } catch {
+        // pdf.js could not open it
+      } finally {
+        await task.destroy();
+      }
+      let ours = 0;
+      try {
+        const result = await inspect(bytes, { limits: { timeoutMs: 2_000 } });
+        ours = result.active.javascript + result.active.unresolved;
+      } catch (error) {
+        if (!(error instanceof PdfToolsError)) throw new Error(`case ${run} threw ${String(error)}`);
+        expect(error.code).not.toBe('INTERNAL');
+        ours = 1;
+      }
+      if (theirs) {
+        seen += 1;
+        expect(ours, `case ${run}: ${JSON.stringify(parts)}`).toBeGreaterThan(0);
+      }
+    }
+    expect(seen).toBeGreaterThan(20);
   });
 });

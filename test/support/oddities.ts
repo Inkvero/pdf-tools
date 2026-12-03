@@ -33,5 +33,8 @@ export const ODDITIES: Oddity[] = [
   { name: 'a vertical tab', text: '/V\x0b1' },
   { name: 'a key without a value', text: '/Y', pdfjsFails: false, swallowsNext: true },
   { name: 'a stray )', text: ')', pdfjsFails: true },
+  // Always counted as unresolved, though pdf.js reads it: no producer writes it and readers disagree.
+  { name: 'a nested stream', text: '/X << /Length 3 >> stream\nabc\nendstream', pdfjsFails: false },
+  { name: 'a nested stream with a misspelled end', text: '/X << /Length 0 >> stream\nendsteam\x0c >> /Q 1', pdfjsFails: false },
   { name: 'a bad number', text: '/N -x', pdfjsFails: true },
 ];

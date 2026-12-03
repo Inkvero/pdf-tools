@@ -134,7 +134,7 @@ describe('streams that are not the top-level value of an object', () => {
   it('a nested stream in an annotation array hides nothing', async () => {
     const body =
       '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n' + page +
-      '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Annots [ << /Length 9 0 R >> stream\nendstream ] >> endobj\nendstream << /Type /Annot /Subtype /Link /Rect [0 0 1 1] /A << /S /Launch /F (calc.exe) >> >> ] >>\nendobj\n9 0 obj 20 endobj\n';
+      '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Annots [ << /Length 9 0 R >> stream\nendstream ] >> endobj\nendstream << /Type /Annot /Subtype /Link /Rect [0 0 1 1] /A << /S /Launch /F (calc.exe) >> >> ] >>\nendobj\n9 0 obj 22 endobj\n';
     const r = await inspect(rawPdf(body, entries()));
     expect(r.active.launch).toBeGreaterThanOrEqual(1);
     expect(r.active.unresolved).toBeGreaterThanOrEqual(1);

@@ -8,20 +8,25 @@
 // - a dictionary key that is not a name is skipped, token by token, and parsing goes on;
 // - a word that is not a keyword (`foo`, `{`, `}`) is a value of its own (a keyword), not an error;
 // - numbers: a second minus is ignored (`--5` is -5), a minus in the middle is ignored (`1-2` is 12), a second
-//   point ends the number (`4.5.6` is 4.5, then .6), a lone sign or point before a delimiter is 0;
+//   point ends the number (`4.5.6` is 4.5, then .6), a lone sign or point before SP, HT, CR, LF, `(`, `<` or
+//   the end of data is 0 (before anything else pdf.js gives up: read as 0 and marked odd);
 // - names: `#` followed by two hex digits is that byte, otherwise the `#` stays as it is;
 // - hex strings ignore characters that are not hex digits; strings and hex strings may end at the end of data;
-// - a stream's data starts after the end of the line that holds `stream`; its length is /Length when `endstream`
-//   follows there, otherwise up to the next `endstream` (or the misspellings pdf.js accepts);
+// - a stream's data starts after the end of the line that holds `stream`; its length is /Length when the next
+//   token there is `endstream` (a referenced /Length is resolved through ReadOptions.lengths, one candidate per
+//   reading), otherwise up to the next `end` + `stream`, or `end` + `steam`/`strea` before SP, HT, CR or LF,
+//   whose whole word is then skipped; an end within the last 9 bytes is used, but marked odd (pdf.js does not
+//   look there); a stream after a nested dictionary is marked so that the reader inspects every reading;
 // - two integers followed by `R` are a reference.
 //
-// Where pdf.js gives up on an object (the end of data inside an array or dictionary, a stray `)`, a number
-// that is not one, a stream without `endstream`), this parser goes on as far as it can, so that a more
+// Where pdf.js gives up on an object (the end of data inside an array or dictionary, a stray `)` inside the
+// value, a number that is not one, a stream without an end), this parser goes on as far as it can, so that a more
 // tolerant reader's view is covered too, and marks the value `odd`: the reader counts such an object as
-// unresolved. Every value counts against `maxValues` and `maxObjectValues`, nesting against `maxDepth`, and
+// unresolved. (pdf.js also gives up when one of the two tokens it reads ahead after the value is bad; this
+// parser reads such an object without marking it: it sees more.) Every value counts against `maxValues` and `maxObjectValues`, nesting against `maxDepth`, and
 // long scans check the time limit. Nothing is kept in global state.
 
-import { allOffsets, endsToken, firstAtLeast, isDigit, isWhite, keywordAt, latin1, skipSpace } from './bytes.ts';
+import { allOffsets, commentEnd, endsToken, firstAtLeast, isDigit, isWhite, keywordAt, latin1, skipSpace } from './bytes.ts';
 import { limitError } from './errors.ts';
 import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
@@ -71,7 +76,8 @@ export function pdfNumber(bytes: Uint8Array, at: number): { value: number; end: 
     ch = bytes[++i];
   }
   if (ch === undefined || ch < 0x30 || ch > 0x39) {
-    if (ch === undefined || CLASS[ch] === 1 || ch === 0x28 || ch === 0x3c) return { value: 0, end: i };
+    // pdf.js's isWhiteSpace here is SP, HT, CR and LF only (not NUL or FF).
+    if (ch === undefined || ch === 0x20 || ch === 0x09 || ch === 0x0d || ch === 0x0a || ch === 0x28 || ch === 0x3c) return { value: 0, end: i };
     return { value: Number.NaN, end: i };
   }
   let value = ch - 0x30;
@@ -171,6 +177,37 @@ export interface Header {
   valid: boolean;
 }
 
+/** How streams are read in one reading of a value. */
+export interface ReadOptions {
+  /** Candidate values of a /Length given by reference (the one in force first). */
+  lengths?: (ref: PdfRef) => number[];
+  /** Which candidate length this reading takes. */
+  lengthChoice?: number;
+  /**
+   * `pdfjs` (default): as pdf.js; `first`: every stream ends at the first `endstream` (ignoring /Length);
+   * `noNested`: a stream after a nested dictionary is not read as one (the dictionary ends, as qpdf reads it).
+   */
+  mode?: 'pdfjs' | 'first' | 'noNested';
+}
+
+/** One reading of a value. */
+export interface ValueReading {
+  value: PdfValue;
+  /** Where the next token starts. */
+  end: number;
+  /** Where the value's last token ends. */
+  valueEnd: number;
+  odd: boolean;
+  /** qpdf's reading, when pdf.js and qpdf read the syntax differently. */
+  alternate?: PdfValue;
+  /** A stream appeared after a dictionary that is not the top-level value. */
+  nestedStream: boolean;
+  /** A stream had its /Length as a reference. */
+  indirectLength: boolean;
+  /** How many candidate lengths a referenced /Length had (when more than one). */
+  lengthCandidates: number;
+}
+
 /** One indirect object read at an offset. */
 export interface ParsedObject {
   num: number;
@@ -184,6 +221,9 @@ export interface ParsedObject {
   odd: boolean;
   /** The value as qpdf reads it, when that may differ from pdf.js's reading. */
   alternate?: PdfValue;
+  nestedStream: boolean;
+  indirectLength: boolean;
+  lengthCandidates: number;
 }
 
 // Tokens.
@@ -222,6 +262,13 @@ export class Lexer {
   private ambiguous = false;
   /** Read the way qpdf reads: VT is whitespace, dictionary items pair up in order. */
   private qpdf = false;
+  /** How streams are read in this reading (see ReadOptions). */
+  private options: ReadOptions = {};
+  private nestedStream = false;
+  private indirectLength = false;
+  private lengthCandidates = 0;
+  /** Where the last token used ends. */
+  private consumedEnd = 0;
   private cls: Uint8Array = CLASS;
   private endstreams: number[] | undefined;
   /** Where the string opened by the parenthesis at each offset closes, plus one (0: not known). */
@@ -259,11 +306,9 @@ export class Lexer {
     for (;;) {
       while (i < b.length && CLASS[b[i]] === 1) i += 1;
       if (b[i] !== 0x25) break;
-      const view = Buffer.from(b.buffer, b.byteOffset, b.byteLength);
-      let lf = view.indexOf(0x0a, i);
-      if (lf < 0) lf = b.length;
-      const cr = view.subarray(i, lf).indexOf(0x0d);
-      i = cr >= 0 ? i + cr : lf;
+      const end = commentEnd(b, i);
+      if (end - i >= SCAN_CHECK) this.work.checkpoint();
+      i = end;
     }
     const start = i;
     if (i >= b.length) {
@@ -443,6 +488,7 @@ export class Lexer {
   /** Uses up `buf1`. */
   private shift(): void {
     if (this.buf1.odd) this.odd = true;
+    this.consumedEnd = this.buf1.end;
     this.buf1 = this.buf2;
     this.buf2 = this.token();
   }
@@ -557,8 +603,14 @@ export class Lexer {
         return d;
       }
       if (isCmd(this.buf2, 'stream')) {
-        this.stream(d);
-        return d;
+        // A stream after a dictionary that is not the object's top-level value: no producer writes it and
+        // readers disagree (pdf.js reads a stream, qpdf ends the dictionary and reads on in the data).
+        const nested = this.depth > 1;
+        if (nested) this.nestedStream = true;
+        if (!(nested && this.options.mode === 'noNested')) {
+          this.stream(d);
+          return d;
+        }
       }
       this.shift();
       return d;
@@ -570,25 +622,27 @@ export class Lexer {
   /** The data of a stream whose dictionary just ended: pdf.js Parser.makeStream. */
   private stream(d: PdfDict): void {
     const b = this.bytes;
-    // The data starts after the end of the line that holds `stream`.
-    let start = this.buf2.end;
-    while (start < b.length) {
-      const c = b[start];
-      start += 1;
-      if (c === 0x0d) {
-        if (b[start] === 0x0a) start += 1;
-        break;
-      }
-      if (c === 0x0a) break;
-    }
-    if (start > b.length) start = b.length;
+    // The data starts after the end of the line that holds `stream` (pdf.js Lexer.skipToNextLine).
+    let start = commentEnd(b, this.buf2.end);
+    if (b[start] === 0x0d) start += b[start + 1] === 0x0a ? 2 : 1;
+    else if (b[start] === 0x0a) start += 1;
     const declared = d.get('Length');
+    // The length pdf.js uses: a direct number, or a reference resolved (here: the candidate this reading takes).
+    let wanted: number | undefined;
+    if (typeof declared === 'number') wanted = declared;
+    else if (declared instanceof PdfRef) {
+      this.indirectLength = true;
+      const candidates = this.options.lengths?.(declared) ?? [];
+      if (candidates.length > 1) this.lengthCandidates = Math.max(this.lengthCandidates, candidates.length);
+      wanted = candidates[this.options.lengthChoice ?? 0];
+    }
+    if (this.options.mode === 'first') wanted = undefined;
     let length = -1;
-    if (typeof declared === 'number' && Number.isSafeInteger(declared) && declared >= 0 && start + declared <= b.length) {
-      this.pos = start + declared;
+    if (wanted !== undefined && Number.isSafeInteger(wanted) && wanted >= 0 && start + wanted <= b.length) {
+      this.pos = start + wanted;
       const next = this.token();
       if (isCmd(next, 'endstream')) {
-        length = declared;
+        length = wanted;
         this.pos = next.end;
       }
     }
@@ -598,29 +652,40 @@ export class Lexer {
         // pdf.js: "Missing endstream command". Keep the dictionary; the data is unknown.
         this.odd = true;
         d.stream = { data: b.subarray(start, start), declaredLength: typeof declared === 'number' ? declared : undefined, source: b, start };
+        this.consumedEnd = start;
         this.refill(start);
         return;
       }
+      // pdf.js never looks at the last 9 bytes for `endstream`: one there is found here, but pdf.js gives up.
+      if (at.offset >= b.length - 9) this.odd = true;
       length = at.offset - start;
-      this.pos = at.offset + at.size;
+      // pdf.js then reads the whole word that starts with `end` as one token.
+      this.pos = at.offset;
+      this.pos = this.token().end;
     }
     d.stream = { data: b.subarray(start, start + length), declaredLength: typeof declared === 'number' ? declared : undefined, source: b, start };
+    this.consumedEnd = this.pos;
     this.refill(this.pos);
   }
 
-  /** The next `endstream` from `from`, or one of the misspellings pdf.js accepts (`endsteam`, `endstrea`, with whitespace after). */
-  private endstreamAt(from: number): { offset: number; size: number } | undefined {
+  /**
+   * The next end of stream data from `from`, as pdf.js finds it (#findStreamLength): `end` followed by
+   * `stream`, or by `steam` or `strea` and then SP, HT, CR or LF.
+   */
+  private endstreamAt(from: number): { offset: number } | undefined {
     if (!this.endstreams) {
       const b = this.bytes;
       const found: number[] = allOffsets(b, 'endstream');
       for (const word of ['endsteam', 'endstrea']) {
-        for (const o of allOffsets(b, word)) if (CLASS[b[o + word.length]] === 1) found.push(o);
+        for (const o of allOffsets(b, word)) {
+          const c = b[o + word.length];
+          if (c === 0x20 || c === 0x09 || c === 0x0d || c === 0x0a) found.push(o);
+        }
       }
       this.endstreams = [...new Set(found)].sort((x, y) => x - y);
     }
     const at = firstAtLeast(this.endstreams, from);
-    if (at === undefined) return undefined;
-    return { offset: at, size: latin1(this.bytes.subarray(at, at + 9)) === 'endstream' ? 9 : 8 };
+    return at === undefined ? undefined : { offset: at };
   }
 
   // ---- what the reader asks for ----
@@ -629,27 +694,41 @@ export class Lexer {
    * The value at `offset`, how far it reaches, whether pdf.js would give up on it, and, when pdf.js and qpdf
    * read its syntax differently, the value as qpdf reads it (`alternate`).
    */
-  valueAt(offset: number): { value: PdfValue; end: number; odd: boolean; alternate?: PdfValue } {
-    const first = this.readValue(offset, false);
-    if (!first.ambiguous) return { value: first.value, end: first.end, odd: first.odd };
-    const second = this.readValue(offset, true);
-    return { value: first.value, end: first.end, odd: first.odd, alternate: second.value };
+  valueAt(offset: number, options: ReadOptions = {}): ValueReading {
+    const first = this.readValue(offset, false, options);
+    if (!first.ambiguous) return first;
+    const second = this.readValue(offset, true, options);
+    return { ...first, alternate: second.value };
   }
 
-  private readValue(offset: number, qpdf: boolean): { value: PdfValue; end: number; odd: boolean; ambiguous: boolean } {
+  private readValue(offset: number, qpdf: boolean, options: ReadOptions): ValueReading & { ambiguous: boolean } {
     this.depth = 0;
     this.objectValues = 0;
     this.odd = false;
     this.ambiguous = false;
+    this.nestedStream = false;
+    this.indirectLength = false;
+    this.lengthCandidates = 0;
     this.qpdf = qpdf;
     this.cls = qpdf ? CLASS_QPDF : CLASS;
+    this.options = options;
     try {
       this.refill(offset);
       const value = this.getObj();
-      return { value, end: this.buf1.start, odd: this.odd, ambiguous: this.ambiguous };
+      return {
+        value,
+        end: this.buf1.start,
+        valueEnd: this.consumedEnd,
+        odd: this.odd,
+        ambiguous: this.ambiguous,
+        nestedStream: this.nestedStream,
+        indirectLength: this.indirectLength,
+        lengthCandidates: this.lengthCandidates,
+      };
     } finally {
       this.qpdf = false;
       this.cls = CLASS;
+      this.options = {};
     }
   }
 
@@ -675,18 +754,30 @@ export class Lexer {
   }
 
   /** The indirect object at `offset`, or undefined when there is no object header there. */
-  objectAt(offset: number): ParsedObject | undefined {
+  objectAt(offset: number, options: ReadOptions = {}): ParsedObject | undefined {
     const header = this.headerAt(offset);
     if (!header) return undefined;
     if (!header.valid) throw new ParseError('object number');
     const b = this.bytes;
     const start = skipSpace(b, header.after);
     // An empty object (`1 0 obj endobj`) is null; a header with nothing after it holds nothing to read.
-    if (keywordAt(b, start, 'endobj')) return { num: header.num, gen: header.gen, value: null, end: start + 6, endobj: true, odd: false };
-    if (start >= b.length) return { num: header.num, gen: header.gen, value: null, end: start, endobj: false, odd: false };
-    const { value, end, odd, alternate } = this.valueAt(start);
-    const after = skipSpace(b, end);
+    const none = { nestedStream: false, indirectLength: false, lengthCandidates: 0 };
+    if (keywordAt(b, start, 'endobj')) return { num: header.num, gen: header.gen, value: null, end: start + 6, endobj: true, odd: false, ...none };
+    if (start >= b.length) return { num: header.num, gen: header.gen, value: null, end: start, endobj: false, odd: false, ...none };
+    const r = this.valueAt(start, options);
+    const after = skipSpace(b, r.end);
     const endobj = keywordAt(b, after, 'endobj');
-    return { num: header.num, gen: header.gen, value, end: endobj ? after + 6 : Math.max(end, start + 1), endobj, odd, ...(alternate !== undefined ? { alternate } : {}) };
+    return {
+      num: header.num,
+      gen: header.gen,
+      value: r.value,
+      end: endobj ? after + 6 : Math.max(r.end, start + 1),
+      endobj,
+      odd: r.odd,
+      nestedStream: r.nestedStream,
+      indirectLength: r.indirectLength,
+      lengthCandidates: r.lengthCandidates,
+      ...(r.alternate !== undefined ? { alternate: r.alternate } : {}),
+    };
   }
 }

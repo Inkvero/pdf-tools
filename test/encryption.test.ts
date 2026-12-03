@@ -75,7 +75,7 @@ describe('encrypted files (AES-256, revision 6)', () => {
     await expectCode(inspect(bytes), 'UNSUPPORTED_SECURITY');
   });
 
-  it('reports DAMAGED when /Encrypt points at nothing', async () => {
+  it('reads a file whose /Encrypt points at nothing as not encrypted, as pdf.js does, and counts it as unresolved', async () => {
     const bytes = buildPdf({
       objects: [
         { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
@@ -84,7 +84,9 @@ describe('encrypted files (AES-256, revision 6)', () => {
       ],
       trailer: '/Encrypt 44 0 R',
     });
-    await expectCode(inspect(bytes), 'DAMAGED');
+    const r = await inspect(bytes);
+    expect(r.encrypted).toBeNull();
+    expect(r.active.unresolved).toBe(1);
   });
 });
 

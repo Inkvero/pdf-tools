@@ -16,7 +16,7 @@ import { endsToken, offsetsOf, firstAtLeast, intAt, isDelimiter, isDigit, isWhit
 import { decryptStream, openSecurity, revisionOf, type SecurityHandler } from './crypt.ts';
 import { damaged, PdfToolsError } from './errors.ts';
 import { decode, filtersOf } from './filters.ts';
-import { Lexer, type Header, type ParsedObject } from './lexer.ts';
+import { Lexer, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
 import { isName, PdfDict, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
@@ -122,6 +122,8 @@ export class Reader {
   private readonly targetSeen = new Set<number>();
   private readonly trailersRead = new Set<number>();
   private readonly firstReading = new Map<string, Definition>();
+  /** Definitions with a stream whose extent depends on a referenced /Length, or a nested stream. */
+  private readonly rereads: Definition[] = [];
   private readonly headers: number[] = [];
   private readonly keywords: number[] = [];
   private entries = new Map<number, Entry>();
@@ -162,6 +164,13 @@ export class Reader {
       this.undecodable.add(parsed.num);
       this.repaired = true;
     }
+    if (parsed.nestedStream) {
+      // A stream after a nested dictionary: no producer writes it and readers disagree. It always counts as
+      // unresolved; every reading of it is inspected (see rereadStreams).
+      d.undecodable = true;
+      this.undecodable.add(parsed.num);
+    }
+    if (parsed.nestedStream || parsed.indirectLength) this.rereads.push(d);
     this.defsAt.set(offset, d);
     this.addDefinition(d);
     // Where pdf.js and qpdf read the syntax differently, qpdf's reading is a further candidate definition.
@@ -394,6 +403,50 @@ export class Reader {
     return 1;
   }
 
+  /** The candidate values of a referenced /Length: the one in force first, then the others. */
+  private lengthsOf = (ref: PdfRef): number[] => {
+    const out: number[] = [];
+    const inForce = this.resolve(ref);
+    if (typeof inForce === 'number') out.push(inForce);
+    for (const n of this.numbers(ref)) if (!out.includes(n)) out.push(n);
+    return out.slice(0, 4);
+  };
+
+  /**
+   * Reads again, now that every definition is known, each object whose stream extent depends on a referenced
+   * /Length (as pdf.js resolves it: through the cross-reference table, so it may lie later in the file) or
+   * that has a nested stream: once for each candidate length, and, for a nested stream, also as qpdf reads it
+   * (the dictionary ends in the data) and with every stream ending at the first `endstream`. Each reading is
+   * a further candidate definition of the object.
+   */
+  *rereadStreams(): Generator<void, void, void> {
+    for (const d of this.rereads) {
+      yield;
+      const readings: ReadOptions[] = [];
+      const first = this.lexer.objectAt(d.offset, { lengths: this.lengthsOf });
+      const choices = Math.max(1, first?.lengthCandidates ?? 1);
+      for (let k = 0; k < choices; k += 1) readings.push({ lengths: this.lengthsOf, lengthChoice: k });
+      if (d.undecodable) readings.push({ mode: 'noNested' }, { mode: 'first' });
+      for (const options of readings) {
+        this.work.object();
+        let parsed: ParsedObject | undefined;
+        try {
+          parsed = this.lexer.objectAt(d.offset, options);
+        } catch (error) {
+          if (error instanceof PdfToolsError) throw error;
+          continue;
+        }
+        if (!parsed) continue;
+        this.addDefinition({ ...d, value: parsed.value, hidden: true, undecodable: false, alternateOf: d });
+        if (parsed.alternate !== undefined) this.addDefinition({ ...d, value: parsed.alternate, hidden: true, undecodable: false, alternateOf: d });
+        if (parsed.nestedStream && !d.undecodable) {
+          d.undecodable = true;
+          this.undecodable.add(d.num);
+        }
+      }
+    }
+  }
+
   /** Every number `v` can be, following references through every definition of each object (at most 8). */
   numbers(v: PdfValue | undefined): number[] {
     const out: number[] = [];
@@ -519,7 +572,7 @@ export class Reader {
     const s = dict.stream!;
     const length = dict.get('Length');
     if (length instanceof PdfRef && s.source === this.bytes && !d.container) {
-      const n = this.resolve(length);
+      const n = this.lengthsOf(length)[0];
       if (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n !== s.data.length && s.start + n <= this.bytes.length) {
         // A reader that resolves the length reads that far when `endstream` follows there, and otherwise
         // looks for `endstream` as found here. The reading such a reader makes is required.
@@ -697,6 +750,9 @@ export class Reader {
     let enc: PdfValue | undefined = encValue;
     if (encValue instanceof PdfRef) {
       this.encryptNum = encValue.num;
+      // /Encrypt naming an object defined nowhere: pdf.js opens the file as not encrypted, and so is it read
+      // here; the dangling reference counts as unresolved (a trailer reference), so a strict consumer refuses.
+      if (this.definitionsOf(encValue.num).length === 0) return null;
       enc = this.inForce(encValue.num)?.value;
     }
     if (!(enc instanceof PdfDict)) throw damaged('the encryption dictionary is missing');
@@ -771,7 +827,9 @@ export class Reader {
       const variants = this.variants(d, dict);
       for (let c = 0; c < combos.length; c += 1) {
         for (let v = 0; v < variants.length; v += 1) {
-          const required = variants[v].required && c === 0;
+          // A further reading of the stream object (an alternate definition) is read as a further reading of
+          // its members: they add only what the first reading lacks.
+          const required = variants[v].required && c === 0 && !d.alternateOf;
           yield* this.optional(required, () => this.readObjectStream(d, dict, variants[v].data, !required, combos[c][0], combos[c][1]));
         }
       }
@@ -833,7 +891,12 @@ export class Reader {
       let odd: boolean;
       let alternateValue: PdfValue | undefined;
       try {
-        ({ value, odd, alternate: alternateValue } = lexer.valueAt(offset));
+        const r = lexer.valueAt(offset, { lengths: this.lengthsOf });
+        ({ value, alternate: alternateValue } = r);
+        // pdf.js reads a member only within its slot (up to the next member's offset): a member that runs past
+        // it, or holds a nested stream, is one pdf.js gives up on.
+        const slotEnd = i + 1 < pairs.length ? first + pairs[i + 1][1] : data.length;
+        odd = r.odd || r.nestedStream || r.valueEnd > slotEnd;
       } catch (error) {
         if (error instanceof PdfToolsError) throw error;
         throw damaged('an object in an object stream cannot be read', d.offset);

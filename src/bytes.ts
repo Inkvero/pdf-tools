@@ -19,13 +19,31 @@ export function skipSpace(bytes: Uint8Array, at: number): number {
   for (;;) {
     while (i < bytes.length && isWhite(bytes[i])) i += 1;
     if (bytes[i] !== 0x25) return i;
-    // A comment runs to the end of the line: find LF with Buffer's native search, then a CR before it.
-    const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    let lf = view.indexOf(0x0a, i);
-    if (lf < 0) lf = bytes.length;
-    const cr = view.subarray(i, lf).indexOf(0x0d);
-    i = cr >= 0 ? i + cr : lf;
+    i = commentEnd(bytes, i);
   }
+}
+
+/** How much of the data one step of a comment search covers. */
+const COMMENT_WINDOW = 1 << 16;
+
+/**
+ * Where the comment at `at` ends: at the first CR or LF, or at the end of the data. The search runs window
+ * by window, so it reads no further than the comment: the whole file is read once however many comments it
+ * holds.
+ */
+export function commentEnd(bytes: Uint8Array, at: number): number {
+  // Most comments are short: look at the first bytes directly, then search the rest natively.
+  const near = Math.min(bytes.length, at + 256);
+  for (let i = at; i < near; i += 1) if (bytes[i] === 0x0a || bytes[i] === 0x0d) return i;
+  if (near === bytes.length) return near;
+  const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let w = near; w < view.length; w += COMMENT_WINDOW) {
+    const part = view.subarray(w, Math.min(view.length, w + COMMENT_WINDOW));
+    const lf = part.indexOf(0x0a);
+    const cr = part.indexOf(0x0d);
+    if (lf >= 0 || cr >= 0) return w + (lf < 0 ? cr : cr < 0 ? lf : Math.min(lf, cr));
+  }
+  return view.length;
 }
 
 /** Whether `word` is at `at`, followed by the end of a token. */
