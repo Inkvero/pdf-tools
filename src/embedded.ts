@@ -48,13 +48,13 @@ function plainHeader(b: Uint8Array, at: number, num: number, gen: number): boole
 }
 
 /**
- * Whether the file ends with `startxref`, white space, the offset `at` in digits, white space and `%%EOF`, then
- * at most one end of line. Readers look for `startxref` from the end, each over its own distance and each
+ * Whether the file ends with `startxref` at the start of a line, an end of line, the offset `at` in digits, an end
+ * of line and `%%EOF`, then at most one end of line. Readers look for `startxref` from the end, each over its own distance and each
  * skipping other bytes differently (a comment, a second `startxref`, more bytes than qpdf looks at).
  */
 function plainEnding(b: Uint8Array, at: number | undefined): boolean {
   const tail = Buffer.from(b.buffer, b.byteOffset + Math.max(0, b.length - 64), Math.min(b.length, 64)).toString('latin1');
-  const m = /(?:^|[\0\t\n\f\r ])startxref[\0\t\n\f\r ]+(\d+)[\0\t\n\f\r ]+%%EOF(?:\r\n|\r|\n)?$/.exec(tail);
+  const m = /(?:^|[\r\n])startxref(?:\r\n|\r|\n)(\d+)(?:\r\n|\r|\n)%%EOF(?:\r\n|\r|\n)?$/.exec(tail);
   return m !== null && at !== undefined && Number(m[1]) === at;
 }
 

@@ -16,7 +16,7 @@ import { endsToken, offsetsOf, firstAtLeast, intAt, isDelimiter, isDigit, isWhit
 import { decryptStream, openSecurity, revisionOf, type SecurityHandler } from './crypt.ts';
 import { damaged, PdfToolsError } from './errors.ts';
 import { decode, filtersOf } from './filters.ts';
-import { Lexer, mergeEnds, pdfNumber, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
+import { Lexer, mergeEnds, pdfNumber, plainGap, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
 import { isName, PdfDict, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
@@ -201,7 +201,10 @@ export class Reader {
   trailerSize = false;
   /** Whether startxref, a /Prev or an /XRefStm gives an offset that is not exactly that of its section. */
   chainOffsets = false;
-  /** Whether an object stream holds an object of its own number, or an entry gives an object as held by itself. */
+  /**
+   * Whether an object stream holds an object of its own number, an entry gives an object as held by itself, or an
+   * object stream lacks `/Type /ObjStm` (pypdf does not read it then).
+   */
   objectStreamSelf = false;
   objectStreams = false;
   xrefStreams = false;
@@ -597,9 +600,10 @@ export class Reader {
   private readTrailer(at: number, standalone = false): number {
     this.trailersRead.add(at);
     try {
-      const { value, end, alternate, odd, irregular, valueEnd } = this.lexer.valueAt(skipSpace(this.bytes, at + 7));
+      const start = skipSpace(this.bytes, at + 7);
+      const { value, end, alternate, odd, irregular, valueEnd } = this.lexer.valueAt(start);
       // Syntax readers read differently, or that pdf.js gives up on: noted for the description.
-      if (alternate !== undefined || odd || irregular) this.trailerSyntax = true;
+      if (alternate !== undefined || odd || irregular || !plainGap(this.bytes, at + 7, start)) this.trailerSyntax = true;
       if (value instanceof PdfDict && (!value.has('Size') || !plainIntegers(value, this.bytes.subarray(at, valueEnd), ['Size', 'Prev', 'XRefStm']))) this.trailerSize = true;
       if (value instanceof PdfDict) {
         const table = this.sections.at(-1);
@@ -1090,15 +1094,21 @@ export class Reader {
 
   /**
    * Whether every number a cross-reference section lists is below its own trailer's /Size and below `size` (the
-   * newest /Size): MuPDF rebuilds a file whose sections list more objects than their /Size.
+   * newest /Size), and `size` is one more than the highest of them: MuPDF rebuilds a file otherwise.
    */
   entriesWithin(size: number): boolean {
+    let highest = -1;
     for (const section of this.sections) {
       const own = section.trailer?.get('Size');
       const limit = typeof own === 'number' ? Math.min(own, size) : size;
-      for (const num of section.entries.keys()) if (num >= limit) return false;
+      for (const num of section.entries.keys()) {
+        if (num >= limit) return false;
+        if (num > highest) highest = num;
+      }
     }
-    return true;
+    // The newest /Size is one more than the highest number listed, as the format has it: MuPDF refuses a /Size
+    // out of its range and rebuilds the file.
+    return size === highest + 1;
   }
 
   /** The offset the last `startxref` gives: where the chain of cross-reference sections starts. */
@@ -1305,6 +1315,7 @@ export class Reader {
       throw damaged('an object stream has a wrong header', d.offset);
     }
     this.work.announce(n);
+    if (!isName(dict.get('Type'), 'ObjStm') || dict.all('Type').length !== 1) this.objectStreamSelf = true;
     if (d.container || !dict.stream || !plainIntegers(dict, this.bytes.subarray(d.offset, dict.stream.start), ['N', 'First'])) this.trailerSize = true;
     const data = this.streamData(d, dict, raw);
     const pairs: [number, number][] = [];

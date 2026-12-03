@@ -189,6 +189,12 @@ function numberIrregular(b: Uint8Array, start: number, end: number): boolean {
 /** A control byte that is not white space (C0 other than NUL, HT, LF, FF, CR; and DEL): not part of PDF syntax. */
 const isControl = (c: number): boolean => (c < 0x20 && c !== 0x00 && c !== 0x09 && c !== 0x0a && c !== 0x0c && c !== 0x0d) || c === 0x7f;
 
+/** Whether the white space from `from` to `to` holds no NUL, form feed or vertical tab (read differently by some readers). */
+export function plainGap(b: Uint8Array, from: number, to: number): boolean {
+  for (let i = from; i < to; i += 1) if (b[i] === 0x00 || b[i] === 0x0b || b[i] === 0x0c) return false;
+  return true;
+}
+
 /** Whether `b` from `start` to `end` is digits only. */
 function digitsOnly(b: Uint8Array, start: number, end: number): boolean {
   for (let i = start; i < end; i += 1) if (!isDigit(b[i])) return false;
@@ -491,6 +497,8 @@ export class Lexer {
     const special = (c: number | undefined): boolean => c === undefined || CLASS[c] !== 0;
     let i = at + 1;
     let out = '';
+    // A `#` not followed by two hex digits, or one that decodes to NUL: readers read the name differently.
+    let irregular = false;
     while (i < b.length && !special(b[i])) {
       const c = b[i];
       i += 1;
@@ -501,11 +509,13 @@ export class Lexer {
       const c1 = b[i];
       if (special(c1)) {
         out += '#';
+        irregular = true;
         break;
       }
       const x = hexDigit(c1);
       if (x < 0) {
         out += '#' + String.fromCharCode(c1);
+        irregular = true;
         i += 1;
         continue;
       }
@@ -513,18 +523,20 @@ export class Lexer {
       const x2 = hexDigit(c2);
       if (x2 < 0) {
         out += '#' + String.fromCharCode(c1);
+        irregular = true;
         i += 1;
         if (special(c2)) break;
         out += String.fromCharCode(c2);
         i += 1;
         continue;
       }
+      if (x === 0 && x2 === 0) irregular = true;
       out += String.fromCharCode((x << 4) | x2);
       i += 2;
     }
     if (!this.qpdf && out.includes('\x0b')) this.ambiguous = true;
     this.pos = i;
-    return { k: NAME, v: out, start: at, end: i };
+    return { k: NAME, v: out, start: at, end: i, ...(irregular ? { irregular } : {}) };
   }
 
   /**
@@ -932,6 +944,8 @@ export class Lexer {
     const r = this.valueAt(start, options);
     const after = skipSpace(b, r.end);
     const endobj = keywordAt(b, after, 'endobj');
+    // Between `obj` and the value, and between the value and `endobj`: no NUL, form feed or vertical tab.
+    const gaps = !plainGap(b, header.after, start) || !plainGap(b, r.valueEnd, after);
     return {
       num: header.num,
       gen: header.gen,
@@ -945,7 +959,7 @@ export class Lexer {
       values: r.values,
       objAt,
       ...(r.alternate !== undefined ? { alternate: r.alternate } : {}),
-      ...(r.irregular ? { irregular: true } : {}),
+      ...(r.irregular || gaps ? { irregular: true } : {}),
     };
   }
 }
