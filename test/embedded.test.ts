@@ -1655,3 +1655,59 @@ describe('offsets and keys pypdf reads otherwise', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('one form: names, gaps, object streams, the ending and /Size', () => {
+  const withObject = (body: string): Uint8Array => invoiceDoc(FACTUR, { objects: [{ num: 40, body }] });
+
+  it.each([
+    ['a name with #00 (qpdf refuses a NUL in a name)', '<< /A#00 1 >>'],
+    ['a name with # before a character that is not a hex digit', '<< /A#zz 1 >>'],
+    ['a name ending in #', '<< /A# 1 >>'],
+  ])('%s, in an object nothing refers to', async (_name, body) => {
+    expect((await report(withObject('<< /A#41 1 >>'))).files.complete).toBe(true);
+    const r = await report(withObject(body));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it.each([
+    ['a vertical tab after obj', (t: string) => t.replace('\n40 0 obj\n', '\n40 0 obj\u000b')],
+    ['a form feed before endobj', (t: string) => t.replace('<< /A 1 >>\nendobj', '<< /A 1 >>\fendobj')],
+    ['a NUL after trailer', (t: string) => t.replace('trailer\n', 'trailer\u0000')],
+  ])('%s', async (_name, change) => {
+    const t = Buffer.from(withObject('<< /A 1 >>')).toString('latin1');
+    const changed = change(t);
+    expect(changed).not.toBe(t);
+    const r = await report(latin1(changed));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an object stream without /Type /ObjStm (pypdf does not read it)', async () => {
+    const r = await report(
+      doc({
+        catalog: ' /Names << /EmbeddedFiles 10 0 R >>',
+        objects: [{ num: 21, dict: '/Type /EmbeddedFile /Subtype /text#2Fxml', stream: 'abc' }],
+        objectStreams: [{ num: 60, untyped: true, members: [{ num: 10, body: '<< /Names [(a.xml) 20 0 R] >>' }, { num: 20, body: '<< /Type /Filespec /F (a.xml) /UF (a.xml) /EF << /F 21 0 R >> >>' }] }],
+      }),
+    );
+    expect(r.files.files.map((f) => f.name)).toEqual(['a.xml']);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it.each([
+    ['spaces instead of ends of line', (t: string, n: string) => `${t}startxref ${n} %%EOF\n`],
+    ['startxref after other text on its line', (t: string, n: string) => `${t.slice(0, -1)} startxref\n${n}\n%%EOF\n`],
+  ])('the last lines with %s', async (_name, end) => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const at = t.lastIndexOf('startxref');
+    const n = /startxref\n(\d+)/.exec(t.slice(at))![1];
+    const r = await report(latin1(end(t.slice(0, at), n)));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a /Size above one more than the highest object number (MuPDF refuses a /Size out of its range)', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const size = /\/Size (\d+)/.exec(t.slice(t.lastIndexOf('trailer')))!;
+    const r = await report(latin1(t.replace(size[0], `/Size ${Number(size[1]) + 1}`)));
+    expect(r.files.complete).toBe(false);
+  });
+});
