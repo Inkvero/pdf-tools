@@ -29,7 +29,7 @@ const ILLEGAL = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
 /** The XML declaration: version 1.0, then optional encoding and standalone, in this order. */
 const DECLARATION =
   /<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(?:"1\.0"|'1\.0')(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(?:"([A-Za-z][A-Za-z0-9._-]*)"|'([A-Za-z][A-Za-z0-9._-]*)'))?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*(?:"(?:yes|no)"|'(?:yes|no)'))?[ \t\r\n]*\?>/y;
-const PREDEFINED = new Set(['lt', 'gt', 'amp', 'apos', 'quot']);
+const PREDEFINED = new Map([['lt', '<'], ['gt', '>'], ['amp', '&'], ['apos', "'"], ['quot', '"']]);
 const XML_NAMESPACE = 'http://www.w3.org/XML/1998/namespace';
 
 const isSpace = (c: number): boolean => c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d;
@@ -47,23 +47,40 @@ function decodeText(b: Uint8Array): { text: string; utf16: boolean } | null {
   }
 }
 
-/** Whether the references in `text` from `from` to `to` are all predefined entities or legal character references. */
-function referencesOk(text: string, from: number, to: number): boolean {
+/** The character a reference names (`lt`, `#65`, `#x41`), or null for one that is not a predefined entity or a legal character. */
+function referenced(ref: string): string | null {
+  if (ref.startsWith('#')) {
+    const hex = ref.startsWith('#x');
+    const digits = ref.slice(hex ? 2 : 1);
+    if (!(hex ? /^[0-9A-Fa-f]+$/ : /^[0-9]+$/).test(digits)) return null;
+    const significant = digits.replace(/^0+/, '');
+    const n = significant === '' ? 0 : Number.parseInt(significant, hex ? 16 : 10);
+    return significant.length <= 8 && isChar(n) ? String.fromCodePoint(n) : null;
+  }
+  return PREDEFINED.get(ref) ?? null;
+}
+
+/**
+ * Whether `text` from `from` to `to` is well-formed character data (`attribute` false: no `]]>`) or an
+ * attribute value (`attribute` true: no `<`), with only references to predefined entities or legal
+ * characters. One forward pass: a reference ends at the first `;`, which either fails it at once or is
+ * passed. Yields every few thousand characters.
+ */
+function* contentOk(text: string, from: number, to: number, attribute: boolean, due: () => boolean): Generator<void, boolean, void> {
+  let brackets = 0;
   for (let k = from; k < to; k += 1) {
-    if (text.charCodeAt(k) !== 0x26) continue;
-    // A reference ends at the first `;`: a search that fails at once, or moves past the reference.
-    const semi = text.indexOf(';', k + 1);
-    if (semi < 0 || semi >= to) return false;
-    const ref = text.slice(k + 1, semi);
-    if (ref.startsWith('#')) {
-      const hex = ref.startsWith('#x');
-      const digits = ref.slice(hex ? 2 : 1);
-      if (!(hex ? /^[0-9A-Fa-f]+$/ : /^[0-9]+$/).test(digits)) return false;
-      const significant = digits.replace(/^0+/, '');
-      if (significant.length > 8 || !isChar(significant === '' ? 0 : Number.parseInt(significant, hex ? 16 : 10))) return false;
-    } else if (!PREDEFINED.has(ref)) {
-      return false;
+    if (due()) yield;
+    const c = text.charCodeAt(k);
+    if (c === 0x5d) {
+      brackets += 1;
+      continue;
     }
+    if (c === 0x3e && brackets >= 2 && !attribute) return false;
+    brackets = 0;
+    if (c === 0x3c && attribute) return false;
+    if (c !== 0x26) continue;
+    const semi = text.indexOf(';', k + 1);
+    if (semi < 0 || semi >= to || referenced(text.slice(k + 1, semi)) === null) return false;
     k = semi;
   }
   return true;
@@ -115,26 +132,28 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
   const open: string[] = [];
   let rooted = false;
   let root: XmlCheck['root'] = null;
+  /** Counts work; every STEP units, checks the budget and returns true (the caller then yields). */
   let steps = 0;
-  /** The next `]]>` at or after the text being read (it may not stand in character data). */
-  let cdataEnd = text.indexOf(']]>', i);
-  while (i < n) {
+  const due = (): boolean => {
     steps += 1;
-    if (steps % STEP === 0) {
-      yield;
-      checkpoint();
-    }
+    if (steps % STEP !== 0) return false;
+    checkpoint();
+    return true;
+  };
+  while (i < n) {
+    if (due()) yield;
     if (text.charCodeAt(i) !== 0x3c) {
       // Character data, up to the next markup.
       const next = text.indexOf('<', i);
       const end = next < 0 ? n : next;
       if (open.length === 0) {
         // Outside the root element only whitespace may stand.
-        for (let k = i; k < end; k += 1) if (!isSpace(text.charCodeAt(k))) return notWellFormed();
+        for (let k = i; k < end; k += 1) {
+          if (due()) yield;
+          if (!isSpace(text.charCodeAt(k))) return notWellFormed();
+        }
       } else {
-        if (cdataEnd >= 0 && cdataEnd < i) cdataEnd = text.indexOf(']]>', i);
-        if (cdataEnd >= 0 && cdataEnd + 3 <= end) return notWellFormed();
-        if (!referencesOk(text, i, end)) return notWellFormed();
+        if (!(yield* contentOk(text, i, end, false, due))) return notWellFormed();
       }
       i = end;
       continue;
@@ -183,9 +202,12 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
     const tag = name(i + 1);
     if (!tag) return notWellFormed();
     let j = i + 1 + tag.length;
-    const attributes = new Map<string, string>();
+    // Attribute names, to find a repeated one; values are kept for the root element only.
+    const names = new Set<string>();
+    const values = new Map<string, string>();
     let empty = false;
     for (;;) {
+      if (due()) yield;
       const before = j;
       j = skipSpace(j);
       if (text.charCodeAt(j) === 0x3e) break;
@@ -197,7 +219,8 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
       // Attributes are separated by whitespace.
       if (j === before) return notWellFormed();
       const key = name(j);
-      if (!key || attributes.has(key)) return notWellFormed();
+      if (!key || names.has(key)) return notWellFormed();
+      names.add(key);
       j = skipSpace(j + key.length);
       if (text.charCodeAt(j) !== 0x3d) return notWellFormed();
       j = skipSpace(j + 1);
@@ -205,14 +228,13 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
       if (quote !== '"' && quote !== "'") return notWellFormed();
       const close = text.indexOf(quote, j + 1);
       if (close < 0) return notWellFormed();
-      const lt = text.indexOf('<', j + 1);
-      if ((lt >= 0 && lt < close) || !referencesOk(text, j + 1, close)) return notWellFormed();
-      attributes.set(key, text.slice(j + 1, close));
+      if (!(yield* contentOk(text, j + 1, close, true, due))) return notWellFormed();
+      if (!rooted) values.set(key, text.slice(j + 1, close));
       j = close + 1;
     }
     if (!rooted) {
       rooted = true;
-      root = rootName(tag, attributes);
+      root = rootName(tag, values);
       if (!root) return notWellFormed();
     }
     if (!empty) open.push(tag);

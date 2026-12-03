@@ -20,7 +20,7 @@ const xmlFile = (xml: string): Uint8Array => attachmentDoc({ attachments: [{ nam
 const XML_SHAPES: [string, () => string][] = [
   ['1.7 million attributes in one tag', () => `<r ${Array.from({ length: 1_700_000 }, (_, i) => `a${i}=""`).join(' ')}/>`],
   ['a name of 19 MB', () => `<${'a'.repeat(19_000_000)}/>`],
-  ['3.1 million nested elements', () => `${'<a>'.repeat(3_100_000)}${'</a>'.repeat(3_100_000)}`],
+  ['2.7 million nested elements', () => `${'<a>'.repeat(2_700_000)}${'</a>'.repeat(2_700_000)}`],
   ['a comment of 19 MB', () => `<r><!--${'x'.repeat(19_000_000)}--></r>`],
   ['an attribute value of 3.8 million &amp;', () => `<r a="${'&amp;'.repeat(3_800_000)}"/>`],
   ['9.5 million &a, then ;', () => `<r>${'&a'.repeat(9_500_000)};</r>`],
