@@ -149,6 +149,17 @@ export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
     make: () => latin1(`${head}4 0 obj\n${'('.repeat(9_500_000)}${')'.repeat(9_500_000)}\nendobj\n${tail}`),
   },
   {
+    // 600 definitions of object 5, each a reference to object 4, a dictionary of 90 000 entries; one /EF
+    // refers to object 5. A careless reader copies object 4's entries once per definition.
+    name: '600 definitions behind one /EF, each to 90 000 entries',
+    make: () => {
+      let s = head + `4 0 obj\n<< ${Array.from({ length: 90_000 }, (_, i) => `/k${i} 1 0 R`).join(' ')} >>\nendobj\n`;
+      for (let i = 0; i < 600; i += 1) s += '5 0 obj\n4 0 R\nendobj\n';
+      s += '6 0 obj\n<< /Type /Filespec /F (a) /EF 5 0 R >>\nendobj\n';
+      return latin1(s + tail);
+    },
+  },
+  {
     name: '800 000 tiny objects',
     make: () => latin1(head + Array.from({ length: 800_000 }, (_, i) => `${10 + i} 0 obj null endobj\n`).join('') + tail),
   },

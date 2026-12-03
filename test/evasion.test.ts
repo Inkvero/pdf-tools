@@ -10,7 +10,7 @@ import { buildPdf, rawPdf, text, latin1 } from './support/build.ts';
 import { core, coreEntries, GLITCHES, HEADER_FORMS, INVALID_FORMS, inSequence, inStream, launch } from './support/forms.ts';
 import { expectActive } from './support/kinds.ts';
 import { expectCode } from './support/tools.ts';
-import { streamFile } from './support/streams.ts';
+import { mismatchFile, streamFile } from './support/streams.ts';
 
 /** Expects the launch action to be counted, or the file refused as DAMAGED. */
 async function countedOrRefused(bytes: Uint8Array): Promise<Inspection | undefined> {
@@ -168,5 +168,21 @@ describe('nothing reachable is skipped silently', () => {
     const plain = (extra: string) => rawPdf(`${core}4 0 obj\n${launch}\nendobj\n`, { ...coreEntries, 4: '4 0 obj' }, `/Root 1 0 R ${extra}`);
     await expectCode(inspect(plain('/Prev 12')), 'DAMAGED');
     await expectCode(inspect(plain('/XRefStm 12')), 'DAMAGED');
+  });
+});
+
+describe('an object stream member whose header number differs from its cross-reference entry', () => {
+  // pdf.js takes the member at the index the entry names, whatever number the stream's header gives it.
+  it('is read as the entry number too: an action type', async () => {
+    expectActive(await inspect(mismatchFile('/Launch', '/Annots [<< /Type /Annot /Subtype /Link /Rect [0 0 5 5] /A << /S 7 0 R /F (calc.exe) >> >>]')), { launch: 1 });
+  });
+
+  it('is read as the entry number too: an annotation subtype', async () => {
+    expectActive(await inspect(mismatchFile('/Screen', '/Annots [<< /Type /Annot /Subtype 7 0 R /Rect [0 0 5 5] >>]')), { media: 1 });
+  });
+
+  it('is read as the entry number too: an embedded file', async () => {
+    const bytes = mismatchFile('<< /F 10 0 R >>', '/Annots [<< /Type /Annot /Subtype /FileAttachment /Rect [0 0 5 5] /FS << /Type /Filespec /F (a.txt) /EF 7 0 R >> >>]', '<< /Type /EmbeddedFile /Length 1 >>\nstream\nx\nendstream');
+    expect((await inspect(bytes)).active.embeddedFile).toBeGreaterThanOrEqual(1);
   });
 });

@@ -97,3 +97,54 @@ export function streamFile(o: StreamFileOptions = {}): Uint8Array {
   push(`\nendstream\nendobj\nstartxref\n${at}\n%%EOF\n`);
   return new Uint8Array(Buffer.concat(parts));
 }
+
+/**
+ * An object stream (6) whose header numbers its member 99, while the cross-reference stream says object 7 is
+ * that member (stream 6, index 0); a plain object 7 elsewhere is a decoy. Readers that take the member at
+ * the index (pdf.js) read `member` as object 7; `user` is where object 7 is used (a page entry).
+ */
+export function mismatchFile(member: string, user: string, extra = ''): Uint8Array {
+  const header = '99 0 ';
+  const body = latin1(header + member + '\n');
+  const data = new Uint8Array(deflateSync(body));
+  const parts: Uint8Array[] = [];
+  const offsets = new Map<number, number>();
+  let size = 0;
+  const push = (b: Uint8Array | string): void => {
+    const x = typeof b === 'string' ? latin1(b) : b;
+    parts.push(x);
+    size += x.length;
+  };
+  const object = (num: number, text: string): void => {
+    offsets.set(num, size);
+    push(`${num} 0 obj\n${text}\nendobj\n`);
+  };
+  push('%PDF-1.7\n%\xe2\xe3\xcf\xd3\n');
+  object(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  object(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
+  object(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] ${user} >>`);
+  if (extra) object(10, extra);
+  // The decoy: a plain object 7 that no cross-reference entry points at.
+  push('7 0 obj\n/GoTo\nendobj\n');
+  offsets.set(6, size);
+  push(`6 0 obj\n<< /Type /ObjStm /N 1 /First ${header.length} /Filter /FlateDecode /Length ${data.length} >>\nstream\n`);
+  push(data);
+  push('\nendstream\nendobj\n');
+  const at = size;
+  offsets.set(8, at);
+  const rows = new Uint8Array(11 * 7);
+  for (let num = 0; num < 11; num += 1) {
+    const r = num * 7;
+    const put = (type: number, second: number, third: number): void => {
+      rows.set([type, (second >>> 24) & 255, (second >>> 16) & 255, (second >>> 8) & 255, second & 255, (third >>> 8) & 255, third & 255], r);
+    };
+    if (num === 7) put(2, 6, 0);
+    else if (offsets.has(num)) put(1, offsets.get(num)!, 0);
+    else put(0, 0, num === 0 ? 65535 : 0);
+  }
+  const z = new Uint8Array(deflateSync(rows));
+  push(`8 0 obj\n<< /Type /XRef /Size 11 /W [1 4 2] /Root 1 0 R /Filter /FlateDecode /Length ${z.length} >>\nstream\n`);
+  push(z);
+  push(`\nendstream\nendobj\nstartxref\n${at}\n%%EOF\n`);
+  return new Uint8Array(Buffer.concat(parts));
+}

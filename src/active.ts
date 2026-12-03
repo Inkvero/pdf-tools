@@ -70,6 +70,7 @@ export const emptyCounts = (): ActiveCounts => ({
   goToEmbedded: 0,
   media: 0,
   threeD: 0,
+  unresolved: 0,
 });
 
 /** Nodes visited between two yields. */

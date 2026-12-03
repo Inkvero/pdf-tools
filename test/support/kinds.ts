@@ -9,7 +9,7 @@ import { escapeName, type DocParts, type PdfObject } from './build.ts';
 
 export const KINDS: ActiveKind[] = [
   'javascript', 'launch', 'uri', 'submitForm', 'importData', 'embeddedFile', 'xfa', 'richMedia', 'openAction',
-  'additionalActions', 'goToRemote', 'goToEmbedded', 'media', 'threeD',
+  'additionalActions', 'goToRemote', 'goToEmbedded', 'media', 'threeD', 'unresolved',
 ];
 
 export const zero = (): ActiveCounts => Object.fromEntries(KINDS.map((k) => [k, 0])) as ActiveCounts;

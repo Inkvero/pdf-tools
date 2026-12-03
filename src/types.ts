@@ -69,7 +69,9 @@ export type ActiveKind =
   | 'goToRemote'
   | 'goToEmbedded'
   | 'media'
-  | 'threeD';
+  | 'threeD'
+  /** A reference in an action position that could not be followed: treat it as active. */
+  | 'unresolved';
 
 export type ActiveCounts = Record<ActiveKind, number>;
 
