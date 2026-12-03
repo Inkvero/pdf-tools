@@ -1170,6 +1170,13 @@ describe('readings other readers make: syntax qpdf reads otherwise', () => {
     expect(r.files.complete).toBe(false);
   });
 
+  it('an object header with a vertical tab between its numbers (pdf.js refuses the object)', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    expect(t).toContain('\n10 0 obj');
+    const r = await report(latin1(t.replace('\n10 0 obj', '\n10\u000b0 obj')));
+    expect(r.files.complete).toBe(false);
+  });
+
   it('two cross-reference entries on one line (qpdf rebuilds the table)', async () => {
     const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
     const at = t.indexOf(' n \n', t.lastIndexOf('\nxref\n'));
