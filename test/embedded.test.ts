@@ -1369,7 +1369,7 @@ describe('file-wide syntax: every definition, read or not, has one reading', () 
   });
 
   it('an object found only inside the data of another stream (a reader that rebuilds the file finds it)', async () => {
-    const r = await report(invoiceDoc(FACTUR, { objects: [{ num: 40, dict: '/Type /X', stream: '\n41 0 obj\n<< /A 1 >>\nendobj\n' }] }));
+    const r = await report(invoiceDoc(FACTUR, { objects: [{ num: 40, dict: '/Type /X', stream: '\n5 0 obj\n<< /A 1 >>\nendobj\n' }] }));
     expect(r.inspection.structure.hiddenObjects).toBeGreaterThan(0);
     expect(r.files.complete).toBe(false);
   });
