@@ -234,7 +234,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   for (const t of reader.trailerDicts()) {
     const e = t.all('Encrypt');
     const id = t.all('ID');
-    if (e.length > 1 || id.length > 1) incomplete('trailer-encrypt');
+    if (e.length > 1) incomplete('trailer-encrypt');
+    if (id.length > 1) incomplete('trailer-id');
     const ev = e.at(-1);
     encrypts.add(ev === undefined || ev === null ? '' : ev instanceof PdfRef ? `${ev.num} ${ev.gen}` : 'direct');
     const iv = id.at(-1);
