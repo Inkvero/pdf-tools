@@ -1006,6 +1006,13 @@ describe('readings other readers make: structure that strict readers refuse', ()
     expect(r.files.complete).toBe(false);
   });
 
+  it('a cross-reference stream without a /Length (pdf.js then lists no attachment)', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR, { xref: 'stream' })).toString('latin1');
+    const at = t.lastIndexOf('/Length ');
+    const r = await report(latin1(`${t.slice(0, at)}/LengthB${t.slice(at + 8)}`));
+    expect(r.files.complete).toBe(false);
+  });
+
   it('a cross-reference stream with more data than its /Size declares', async () => {
     const t = Buffer.from(invoiceDoc(FACTUR, { xref: 'stream' })).toString('latin1');
     const size = /\/Type \/XRef \/Size (\d+)/.exec(t)!;
