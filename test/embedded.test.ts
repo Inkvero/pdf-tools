@@ -1028,6 +1028,13 @@ describe('readings other readers make: structure that strict readers refuse', ()
     expect(r.files.complete).toBe(false);
   });
 
+  it('a second /ID with a character that is not a hex digit (qpdf refuses the /ID)', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR, { encrypt: { user: '', owner: 'o' } })).toString('latin1');
+    const id = /\/ID \[<([0-9a-f]+)> <([0-9a-f]+)>\]/.exec(t)!;
+    const r = await report(latin1(t.replace(id[0], `/ID [<${id[1]}> <z${id[2]}>]`)));
+    expect(r.files.complete).toBe(false);
+  });
+
   it('an encryption version that does not go with its revision', async () => {
     const r = await report(edit(invoiceDoc(FACTUR, { encrypt: { user: '', owner: 'o' } }), '/V 5 /R 6', '/V 4 /R 6'));
     expect(r.files.complete).toBe(false);
