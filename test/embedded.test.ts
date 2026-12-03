@@ -1149,3 +1149,36 @@ describe('each rule of completeness, on its own (trailers, names, XMP)', () => {
     expect(r.eInvoice).toBeNull();
   });
 });
+
+describe('readings other readers make: syntax qpdf reads otherwise', () => {
+  const edit = (bytes: Uint8Array, from: string, to: string): Uint8Array => {
+    const t = Buffer.from(bytes).toString('latin1');
+    expect(t).toContain(from);
+    return latin1(t.replace(from, to));
+  };
+
+  it('a key that is not a name in a dictionary read (qpdf inserts a key of its own)', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', ef: '<< oF $S 0 R /UF $S 0 R >>' }], xmp: invoiceXmp() }));
+    expect(r.files.files.map((f) => f.name)).toEqual(['factur-x.xml']);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a trailer with an array where a key should be', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const trailer = /trailer\n<< (\/Size \d+) (\/Root 1 0 R) +>>/.exec(t)!;
+    const r = await report(latin1(t.replace(trailer[0], `trailer\n<< ${trailer[1]} [ ${trailer[2]} ] >>`)));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('two cross-reference entries on one line (qpdf rebuilds the table)', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const at = t.indexOf(' n \n', t.lastIndexOf('\nxref\n'));
+    const r = await report(latin1(`${t.slice(0, at)} n  ${t.slice(at + 4)}`));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a cross-reference stream whose /Type is not the name /XRef (qpdf rebuilds the file)', async () => {
+    const r = await report(edit(invoiceDoc(FACTUR, { xref: 'stream' }), '/Type /XRef', '/Type IXRef'));
+    expect(r.files.complete).toBe(false);
+  });
+});
