@@ -1131,6 +1131,12 @@ describe('each rule of completeness, on its own (trailers, names, XMP)', () => {
     expect(r.files.complete).toBe(false);
   });
 
+  it('a trailer /Root with another generation than the catalog (a file without attachments)', async () => {
+    const r = await report(doc({ trailer: '/Root 1 1 R' }));
+    expect(r.files.files).toEqual([]);
+    expect(r.files.complete).toBe(false);
+  });
+
   it('an /ID of one string', async () => {
     const t = encrypted();
     const r = await report(latin1(t.replace(id(t)[0], `/ID [${id(t)[1]}]`)));
