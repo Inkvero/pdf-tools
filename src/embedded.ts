@@ -157,6 +157,36 @@ function* pageTreeLoads(reader: Reader, root: PdfDict, work: Reader['work'], tic
   return pages > 0;
 }
 
+/** Follows references through the definitions in force (at most 8), without counting the objects as read. */
+const peek = (reader: Reader, v: PdfValue | undefined): PdfValue => {
+  let x: PdfValue = v ?? null;
+  for (let hops = 0; x instanceof PdfRef && hops < 8; hops += 1) x = reader.inForce(x.num)?.value ?? null;
+  return x instanceof PdfRef ? null : x;
+};
+
+/** Whether every node of every name tree under the catalog's /Names has a non-empty /Names or /Kids array. */
+function* nameTreesFilled(reader: Reader, names: PdfDict, tick: () => boolean): Generator<void, boolean, void> {
+  const seen = new Set<PdfDict>();
+  for (const [key, root] of names.entries) {
+    // (A /Type /Names entry is no tree.)
+    if (key === 'Type') continue;
+    const stack: PdfValue[] = [root];
+    while (stack.length > 0) {
+      if (tick()) yield;
+      const node = peek(reader, stack.pop());
+      if (!(node instanceof PdfDict)) return false;
+      if (seen.has(node)) continue;
+      seen.add(node);
+      const kids = peek(reader, node.get('Kids'));
+      const items = peek(reader, node.get('Names'));
+      const filled = (Array.isArray(kids) && kids.length > 0) || (Array.isArray(items) && items.length > 0);
+      if (!filled) return false;
+      if (Array.isArray(kids)) for (const k of kids) stack.push(k);
+    }
+  }
+  return true;
+}
+
 /** A value as found: the value after its references were followed, and the definition that holds it. */
 interface Found {
   value: PdfValue;
@@ -193,7 +223,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   // cipher blocks, offsets counted from the file or from the header): such a file is never complete.
   if (reader.security || reader.trailer.Encrypt !== undefined || reader.trailerDicts().some((t) => t.has('Encrypt'))) incomplete('encrypted');
   // The header line in its one form: `%PDF-` and a version of one digit, a point and one digit, then an end of line.
-  if (reader.headerOffset !== 0 || !/^%PDF-\d\.\d(?:\r\n|\n|\r)/.test(Buffer.from(reader.bytes.subarray(0, 16)).toString('latin1'))) incomplete('header-offset');
+  // The versions every reader knows: 1.0 to 1.7 and 2.0 (MuPDF and pdf.js warn about others).
+  if (reader.headerOffset !== 0 || !/^%PDF-(?:1\.[0-7]|2\.0)(?:\r\n|\n|\r)/.test(Buffer.from(reader.bytes.subarray(0, 16)).toString('latin1'))) incomplete('header-offset');
   // The file ends where every reader looks for its last startxref: nothing after %%EOF but one end of line.
   if (!plainEnding(reader.bytes, reader.chainStart())) incomplete('ending');
   if (unresolved !== 0) incomplete('unresolved');
@@ -302,6 +333,17 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   if (reader.objectStreamForm) incomplete('object-stream');
   // An object held by an object stream that an update redefined or freed: readers no longer find it.
   if (!reader.objectStreamsInForce()) incomplete('object-stream-in-force');
+  // A linearization dictionary (the first object of the file) must describe the file: its length /L, and a hint
+  // stream where /H puts it (qpdf checks the linearization data and warns otherwise; the hint tables themselves
+  // are not looked into).
+  let first: Definition | undefined;
+  for (const d of reader.defs) if (!d.container && !d.hidden && !d.alternateOf && (!first || d.offset < first.offset)) first = d;
+  if (first?.value instanceof PdfDict && first.value.has('Linearized')) {
+    const l = first.value.get('L');
+    const h = first.value.get('H');
+    const hint = Array.isArray(h) && (h.length === 2 || h.length === 4) && typeof h[0] === 'number' ? reader.definitionAt(h[0]) : undefined;
+    if (l !== reader.bytes.length || !(hint?.value instanceof PdfDict) || !hint.value.stream) incomplete('linearization');
+  }
   // An offset of the chain that points near its section, not at it: pypdf and others look elsewhere.
   if (reader.chainOffsets) incomplete('xref-offset');
   const xrefDicts = new Set<PdfDict>();
@@ -324,6 +366,9 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   // must be unique (also once decoded), in order, and within the /Limits of every node above them.
   const listed = new Map<PdfDict, string[]>();
   const names = follow(once(catalog, 'Names'), catalogHolder);
+  if (names.value instanceof PdfDict && names.value.stream) incomplete('names-not-dict');
+  // Every name tree under /Names: qpdf warns about a node with neither a non-empty /Names nor /Kids.
+  if (names.value instanceof PdfDict && !(yield* nameTreesFilled(reader, names.value, tick))) incomplete('name-tree-empty');
   if (names.value instanceof PdfDict) {
     const tree = follow(once(names.value, 'EmbeddedFiles'), names.holder);
     if (tree.value !== null) {
@@ -527,10 +572,9 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     if (!used.has(spec.holder.num)) used.set(spec.holder.num, new Set([spec.holder.gen]));
     if (SPEC_OTHER.some((k) => d.has(k))) incomplete('spec-other-keys');
     const type = once(d, 'Type');
-    if (type !== undefined) {
-      const t = follow(type, spec.holder).value;
-      if (!(t instanceof PdfName) || t.name !== 'Filespec') incomplete('spec-type');
-    }
+    // /Type /Filespec: qpdf warns about a file specification without it when it shows the file.
+    const t = type === undefined ? undefined : follow(type, spec.holder).value;
+    if (!(t instanceof PdfName) || t.name !== 'Filespec') incomplete('spec-type');
     const read = (key: string): string | null => {
       const raw = once(d, key);
       if (raw === undefined) return null;

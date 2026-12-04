@@ -682,6 +682,8 @@ export class Lexer {
         this.odd = true;
         return null;
       case NUM:
+        // An integer beyond what every reader holds exactly: qpdf fails to convert it, pdf.js rounds it.
+        if (Number.isInteger(t.v) && !Number.isSafeInteger(t.v)) this.irregular = true;
         if (Number.isInteger(t.v) && this.buf1.k === NUM && Number.isInteger(this.buf1.v) && isCmd(this.buf2, 'R')) {
           const gen = this.buf1.v;
           // Digits only, and plain white space (no comment) between the three tokens: what qpdf and pypdf read as a
@@ -691,6 +693,8 @@ export class Lexer {
           }
           this.shift();
           this.shift();
+          // A reference to object 0: qpdf reads null.
+          if (t.v === 0) this.irregular = true;
           if (t.v < 0 || gen < 0 || !Number.isSafeInteger(t.v) || !Number.isSafeInteger(gen)) {
             this.odd = true;
             return null;
@@ -958,7 +962,8 @@ export class Lexer {
     // An empty object (`1 0 obj endobj`) is null; a header with nothing after it holds nothing to read.
     const none = { nestedStream: false, indirectLength: false, lengthCandidates: 0, values: 0 };
     const objAt = header.after - 3;
-    if (keywordAt(b, start, 'endobj')) return { num: header.num, gen: header.gen, value: null, end: start + 6, endobj: true, odd: false, objAt, ...none };
+    // An empty object: qpdf warns and reads null.
+    if (keywordAt(b, start, 'endobj')) return { num: header.num, gen: header.gen, value: null, end: start + 6, endobj: true, odd: false, objAt, ...none, irregular: true };
     if (start >= b.length) return { num: header.num, gen: header.gen, value: null, end: start, endobj: false, odd: false, objAt, ...none };
     const r = this.valueAt(start, options);
     const after = skipSpace(b, r.end);

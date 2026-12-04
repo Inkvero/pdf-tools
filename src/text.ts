@@ -48,16 +48,17 @@ export function stringBytes(reader: Reader, s: PdfString, holder: Definition | u
  * odd length or with an unpaired surrogate, a UTF-8 byte order mark before bytes that are not UTF-8, or a
  * PDFDocEncoding code that is not defined (0x7F, 0x9F, 0xAD); nor when the text holds a control character
  * (C0, DEL or C1: language escapes and NULs are dropped or cut at by some readers), a backslash (some
- * readers show it as a path separator), or a byte order mark after the first (some readers drop it).
+ * readers show it as a path separator), a slash (pdf.js shows only what follows it), or a byte order mark after
+ * the first (some readers drop it).
  */
 /**
- * The text of `b` when it is printable ASCII without a backslash, which every reader shows as it is (then
+ * The text of `b` when it is printable ASCII without a backslash or a slash, which every reader shows as it is (then
  * `plainText(b)` is true and `textOf(b)` is this text); otherwise null. One pass, for long keys.
  */
 export function printableAscii(b: Uint8Array): string | null {
   for (let i = 0; i < b.length; i += 1) {
     const c = b[i];
-    if (c < 0x20 || c > 0x7e || c === 0x5c) return null;
+    if (c < 0x20 || c > 0x7e || c === 0x5c || c === 0x2f) return null;
   }
   return Buffer.from(b.buffer, b.byteOffset, b.length).toString('latin1');
 }
@@ -85,7 +86,7 @@ export function plainText(b: Uint8Array, known?: string): boolean {
   }
   for (let i = 0; i < text.length; i += 1) {
     const c = text.charCodeAt(i);
-    if (c < 0x20 || (c >= 0x7f && c <= 0x9f) || c === 0x5c || c === 0xfeff) return false;
+    if (c < 0x20 || (c >= 0x7f && c <= 0x9f) || c === 0x5c || c === 0x2f || c === 0xfeff) return false;
   }
   return true;
 }

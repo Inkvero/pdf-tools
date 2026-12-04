@@ -186,7 +186,7 @@ describe('what is attached, reported truthfully', () => {
   });
 
   it('an attachment only on a FileAttachment annotation', async () => {
-    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', inNameTree: false, inAF: false, onAnnotation: true }], xmp: invoiceXmp() }));
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', inNameTree: false, inAF: false, onAnnotation: true }], xmp: invoiceXmp(), noNames: true }));
     expect(r.inspection.active.embeddedFile).toBe(1);
     expect(r.files.files).toEqual([file('factur-x.xml', { inNameTree: false, inAssociatedFiles: false })]);
     expect(r.files.complete).toBe(true);
@@ -199,13 +199,13 @@ describe('what is attached, reported truthfully', () => {
   });
 
   it('an attachment only in /AF', async () => {
-    const r = await report(attachmentDoc({ attachments: [{ name: 'a.xml', inNameTree: false }] }));
+    const r = await report(attachmentDoc({ attachments: [{ name: 'a.xml', inNameTree: false }], noNames: true }));
     expect(r.files.files).toEqual([file('a.xml', { inNameTree: false })]);
     expect(r.files.complete).toBe(true);
   });
 
   it('a file specification no catalog entry leads to is listed too', async () => {
-    const r = await report(attachmentDoc({ attachments: [{ name: 'a.xml', inNameTree: false, inAF: false }] }));
+    const r = await report(attachmentDoc({ attachments: [{ name: 'a.xml', inNameTree: false, inAF: false }], noNames: true }));
     expect(r.files.files).toEqual([file('a.xml', { inNameTree: false, inAssociatedFiles: false })]);
     expect(r.files.complete).toBe(true);
   });
@@ -2070,6 +2070,11 @@ describe('structure qpdf, MuPDF and pdf.js warn about', () => {
     expect(r.files.complete).toBe(false);
   });
 
+  it('an /EmbeddedFiles name tree with no entry (qpdf warns)', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'a.xml', inNameTree: false }] }));
+    expect(r.files.complete).toBe(false);
+  });
+
   it('a name tree under /Names that is not empty: complete', async () => {
     const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], noNames: true, catalog: ' /Names << /EmbeddedFiles 10 0 R /Dests << /Names [(a) [3 0 R /Fit]] >> >>' }));
     expect(r.files.complete).toBe(true);
@@ -2077,7 +2082,7 @@ describe('structure qpdf, MuPDF and pdf.js warn about', () => {
 
   it('a file specification without /Type (qpdf warns when it shows the file)', async () => {
     const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }] })).toString('latin1');
-    const r = await report(swap(latin1(t), '<< /Type /Filespec /F', '<<                /F'));
+    const r = await report(swap(latin1(t), '<< /Type /Filespec /F', '<<                 /F'));
     expect(r.files.complete).toBe(false);
   });
 
@@ -2110,5 +2115,12 @@ describe('structure qpdf, MuPDF and pdf.js warn about', () => {
     // The first object becomes a linearization dictionary with the right /L, but no hint stream.
     const r = await report(rebuildTable(t.slice(0, t.lastIndexOf('\nxref\n') + 1).replace('%\xe2\xe3\xcf\xd3\n', `%\xe2\xe3\xcf\xd3\n50 0 obj\n<< /Linearized 1 /L 0 /H [0 0] /O 3 /E 0 /N 1 /T 0 >>\nendobj\n`)));
     expect(r.files.complete).toBe(false);
+  });
+});
+
+describe('a /Names dictionary with /Type /Names', () => {
+  it('is not taken for a name tree: complete', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], noNames: true, catalog: ' /Names << /Type /Names /EmbeddedFiles 10 0 R >>' }));
+    expect(r.files.complete).toBe(true);
   });
 });

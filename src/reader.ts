@@ -1184,6 +1184,11 @@ export class Reader {
     return true;
   }
 
+  /** The definition read with its header at `offset`, if any. */
+  definitionAt(offset: number): Definition | undefined {
+    return this.defsAt.get(offset);
+  }
+
   /** The offset the last `startxref` gives: where the chain of cross-reference sections starts. */
   chainStart(): number | undefined {
     return this.startxrefs.at(-1);
