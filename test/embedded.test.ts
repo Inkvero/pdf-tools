@@ -2340,6 +2340,13 @@ describe('limits as text, and annotation actions', () => {
     const r = await report(link('/Actiox'));
     expect(r.files.complete).toBe(false);
   });
+
+  it('a link whose action has no /S (pdf.js warns)', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const body = t.slice(0, t.lastIndexOf('\nxref\n') + 1);
+    const r = await report(rebuildTable(body.replace('/Resources << >>', '/Resources << >> /Annots [<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /A << /Type /Action /URI (http://x) >> >>]')));
+    expect(r.files.complete).toBe(false);
+  });
 });
 
 describe('more rules on their own', () => {
