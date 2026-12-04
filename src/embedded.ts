@@ -423,9 +423,13 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
           continue;
         }
         const { node, depth } = frame;
-        // Not a node, a node met twice (a loop, or one shared by two parents), or too deep: not walked. (Such a
-        // tree is not complete by other rules: an empty node, keys out of order, or an unresolved count.)
-        if (!(node.value instanceof PdfDict) || seen.has(node.value) || depth > maxDepth) continue;
+        // A node met twice (a loop, a kid listed twice, or one shared by two parents): pdf.js reports duplicate
+        // entries, qpdf repairs the tree. Not a node, or too deep: not walked (an empty node, or unresolved).
+        if (node.value instanceof PdfDict && seen.has(node.value)) {
+          incomplete('tree-node');
+          continue;
+        }
+        if (!(node.value instanceof PdfDict) || depth > maxDepth) continue;
         seen.add(node.value);
         // /Limits: two strings in order, required below the root; checked when the node's subtree is done.
         const limits = once(node.value, 'Limits');
