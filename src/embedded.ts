@@ -86,6 +86,77 @@ const eolAfter = (data: Uint8Array, n: number): boolean => {
   return tail.length === 0 || (tail.length === 1 && (tail[0] === 0x0a || tail[0] === 0x0d)) || (tail.length === 2 && tail[0] === 0x0d && tail[1] === 0x0a);
 };
 
+/** Annotation types readers know (ISO 32000-2, 12.5.6), for which they make an appearance or show the annotation. */
+const ANNOTATION_TYPES = new Set(['Text', 'Link', 'FreeText', 'Line', 'Square', 'Circle', 'Polygon', 'PolyLine', 'Highlight', 'Underline', 'Squiggly', 'StrikeOut', 'Caret', 'Stamp', 'Ink', 'Popup', 'FileAttachment', 'Sound', 'Movie', 'Screen', 'Widget', 'PrinterMark', 'TrapNet', 'Watermark', '3D', 'Redact', 'Projection', 'RichMedia']);
+
+/**
+ * Whether every reader loads the page tree: dictionaries only, each node once, /Pages nodes with a /Kids array and
+ * a /Count that is the number of pages below, /Page leaves (at least one) with a /MediaBox of four numbers that
+ * encloses an area and /Resources as a dictionary (both may be inherited), and annotations that are dictionaries
+ * of a known /Subtype. Values are followed without being counted as read: the tree is checked, not described.
+ */
+function* pageTreeLoads(reader: Reader, root: PdfDict, work: Reader['work'], tick: () => boolean): Generator<void, boolean, void> {
+  const value = (v: PdfValue | undefined): PdfValue => {
+    let x: PdfValue = v ?? null;
+    for (let hops = 0; x instanceof PdfRef && hops < 8; hops += 1) x = reader.inForce(x.num)?.value ?? null;
+    return x instanceof PdfRef ? null : x;
+  };
+  const isNumber = (x: PdfValue): x is number => typeof x === 'number';
+  const box = (x: PdfValue): boolean => Array.isArray(x) && x.length === 4 && x.every((y) => isNumber(value(y))) && value(x[0]) !== value(x[2]) && value(x[1]) !== value(x[3]);
+  const seen = new Set<PdfDict>();
+  type Node = { node: PdfDict; media: boolean; resources: boolean; depth: number };
+  // Each /Pages node is checked when its kids are done: its /Count against the pages counted below it.
+  let pages = 0;
+  const stack: (Node | { done: PdfDict; before: number })[] = [{ node: root, media: false, resources: false, depth: 0 }];
+  while (stack.length > 0) {
+    if (tick()) yield;
+    const item = stack.pop()!;
+    if ('done' in item) {
+      const count = value(item.done.get('Count'));
+      if (!isNumber(count) || count !== pages - item.before) return false;
+      continue;
+    }
+    const { node, depth } = item;
+    if (node.stream || seen.has(node) || depth > work.limits.maxDepth || node.all('Type').length !== 1) return false;
+    seen.add(node);
+    const mediaBox = node.get('MediaBox');
+    if (mediaBox !== undefined && !box(value(mediaBox))) return false;
+    const resources = node.get('Resources');
+    if (resources !== undefined && !(value(resources) instanceof PdfDict)) return false;
+    const media = item.media || mediaBox !== undefined;
+    const res = item.resources || resources !== undefined;
+    const type = value(node.get('Type'));
+    if (isName(type, 'Pages')) {
+      const kids = value(node.get('Kids'));
+      if (!Array.isArray(kids)) return false;
+      stack.push({ done: node, before: pages });
+      for (let i = kids.length - 1; i >= 0; i -= 1) {
+        if (!(kids[i] instanceof PdfRef)) return false;
+        const kid = value(kids[i]);
+        if (!(kid instanceof PdfDict)) return false;
+        stack.push({ node: kid, media, resources: res, depth: depth + 1 });
+      }
+    } else if (isName(type, 'Page')) {
+      if (!media || !res) return false;
+      pages += 1;
+      const annots = node.get('Annots');
+      if (annots !== undefined) {
+        const list = value(annots);
+        if (!Array.isArray(list)) return false;
+        for (const a of list) {
+          const annot = value(a);
+          if (!(annot instanceof PdfDict)) return false;
+          const subtype = value(annot.get('Subtype'));
+          if (!(subtype instanceof PdfName) || !ANNOTATION_TYPES.has(subtype.name)) return false;
+        }
+      }
+    } else {
+      return false;
+    }
+  }
+  return pages > 0;
+}
+
 /** A value as found: the value after its references were followed, and the definition that holds it. */
 interface Found {
   value: PdfValue;
@@ -213,6 +284,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   // A catalog whose /Pages is not a page tree node: pdf.js and qpdf refuse the file.
   const pages = follow(once(catalog, 'Pages'), catalogHolder).value;
   if (!(pages instanceof PdfDict) || pages.stream || !isName(follow(once(pages, 'Type'), undefined).value, 'Pages')) incomplete('page-tree');
+  // The page tree as readers load it: qpdf checks every page, MuPDF and pdf.js load the first one.
+  if (pages instanceof PdfDict && !(yield* pageTreeLoads(reader, pages, work, tick))) incomplete('page-tree');
   // A catalog without /Type /Catalog: pypdf looks for another object as the catalog.
   if (!isName(follow(once(catalog, 'Type'), catalogHolder).value, 'Catalog')) incomplete('catalog-type');
 
