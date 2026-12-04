@@ -2532,3 +2532,32 @@ describe('cross-reference subsections and object 0', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('how the /EmbeddedFiles name tree is written', () => {
+  const entry = `(a.xml) ${specNum(0)} 0 R`;
+  const tree = (root: string, objects: { num: number; body: string }[] = []): Uint8Array =>
+    attachmentDoc({ attachments: [{ name: 'a.xml', inNameTree: false }], noNames: true, catalog: ` /Names << /EmbeddedFiles ${root} >>`, objects });
+
+  it('a kid given by reference: complete', async () => {
+    const r = await report(tree('<< /Kids [46 0 R] >>', [{ num: 46, body: `<< /Limits [(a.xml) (a.xml)] /Names [${entry}] >>` }]));
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('a kid written as a direct dictionary (qpdf converts it, and warns)', async () => {
+    const r = await report(tree(`<< /Kids [<< /Limits [(a.xml) (a.xml)] /Names [${entry}] >>] >>`));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a file specification written directly in /Names: complete (every reader takes it as it is)', async () => {
+    const r = await report(
+      doc({
+        catalog: '/Names << /EmbeddedFiles 10 0 R >>',
+        objects: [
+          { num: 10, body: '<< /Names [(a.xml) << /Type /Filespec /F (a.xml) /UF (a.xml) /EF << /F 21 0 R >> >>] >>' },
+          { num: 21, dict: '/Type /EmbeddedFile /Subtype /text#2Fxml', stream: '<a/>' },
+        ],
+      }),
+    );
+    expect(r.files.complete).toBe(true);
+  });
+});
