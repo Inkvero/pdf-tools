@@ -114,6 +114,21 @@ export const SHARED_SHAPES: { name: string; make: (uses: number, big: number) =>
       }),
   },
   {
+    name: 'one /Params dictionary by reference, with two long dates written in it, in every stream',
+    uses: 4_000,
+    big: 4_090,
+    make: (uses, big) =>
+      doc({
+        objects: [
+          { num: 7, body: `<< /CreationDate (D:${'2'.repeat(big)}) /ModDate (D:${'2'.repeat(big)}) >>` },
+          ...Array.from({ length: uses }, (_, i) => [
+            { num: 100 + 2 * i, body: `<< /Type /Filespec /F (a) /UF (a) /EF << /F ${101 + 2 * i} 0 R >> >>` },
+            { num: 101 + 2 * i, dict: '/Type /EmbeddedFile /Params 7 0 R', stream: 'x' },
+          ]).flat(),
+        ],
+      }),
+  },
+  {
     name: 'one stream with a large dictionary given by every file specification',
     uses: 4_000,
     big: 40_000,

@@ -669,6 +669,8 @@ function* describeSpecs(w: Walk, specs: Spec[], listed: Map<PdfDict, string[]>, 
     mediaType: string | null;
   }
   const described = new Map<Definition, Described>();
+  /** The /Params dictionaries whose dates were read. */
+  const paramsRead = new Set<PdfDict>();
   /** The bytes of every stream described, decoded. */
   let total = 0;
   const describe = function* (def: Definition, s: PdfDict): Generator<void, Described, void> {
@@ -680,12 +682,14 @@ function* describeSpecs(w: Walk, specs: Spec[], listed: Map<PdfDict, string[]>, 
       if (!(t instanceof PdfName) || t.name !== 'EmbeddedFile') incomplete('stream-type');
     }
     // /Params dates as the format writes them: MuPDF warns about any other, and shows no date.
-    const params = follow(once(s, 'Params'), def).value;
-    if (params instanceof PdfDict) {
+    // (Read once however many streams share it, through the object that holds it.)
+    const params = follow(once(s, 'Params'), def);
+    if (params.value instanceof PdfDict && !paramsRead.has(params.value)) {
+      paramsRead.add(params.value);
       for (const key of ['CreationDate', 'ModDate']) {
-        const date = once(params, key);
+        const date = once(params.value, key);
         if (date === undefined) continue;
-        const t = text(follow(date, def));
+        const t = text(follow(date, params.holder));
         if (t === null || t.long || !plainDate(t.text)) incomplete('params-date');
       }
     }

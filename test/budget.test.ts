@@ -162,3 +162,19 @@ describe('every loop over the file gives the event loop a turn and keeps no obje
     });
   }
 });
+
+describe('a value written once is read once, however many objects use the object that holds it', () => {
+  it('one /Params dictionary by reference in 20 000 streams: long dates cost about what short ones do', async () => {
+    const shape = SHARED_SHAPES.find((x) => x.name.startsWith('one /Params dictionary by reference, with two long dates'))!;
+    const timed = async (big: number): Promise<number> => {
+      const bytes = shape.make(20_000, big);
+      const times: number[] = [];
+      for (let i = 0; i < 3; i += 1) times.push((await measure(bytes)).ms);
+      return times.sort((a, b) => a - b)[1];
+    };
+    const short = await timed(12);
+    const long = await timed(4_090);
+    // 20 000 uses of 8 kB of dates would be 160 MB of text decoded again and again.
+    expect(long).toBeLessThan(1.5 * short + 50);
+  });
+});
