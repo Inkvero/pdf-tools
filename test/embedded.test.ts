@@ -185,10 +185,16 @@ describe('what is attached, reported truthfully', () => {
     expect(acceptsInvoice(r)).toBe(false);
   });
 
-  it('an attachment only on a FileAttachment annotation', async () => {
+  it('an attachment only on a FileAttachment annotation (readers that list the name tree list nothing)', async () => {
     const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', inNameTree: false, inAF: false, onAnnotation: true }], xmp: invoiceXmp(), noNames: true }));
     expect(r.inspection.active.embeddedFile).toBe(1);
     expect(r.files.files).toEqual([file('factur-x.xml', { inNameTree: false, inAssociatedFiles: false })]);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an attachment in the name tree and on a FileAttachment annotation: complete', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', onAnnotation: true }], xmp: invoiceXmp() }));
+    expect(r.files.files).toEqual([file('factur-x.xml')]);
     expect(r.files.complete).toBe(true);
   });
 
@@ -2034,20 +2040,89 @@ describe('the page tree, as readers load it', () => {
   it.each([
     ['no page', '<< /Type /Pages /Kids [] /Count 0 >>', page()],
     ['no /Kids', '<< /Type /Pages /Count 1 >>', page()],
-    ['a wrong /Count', '<< /Type /Pages /Kids [3 0 R] /Count 2 >>', page()],
-    ['no /Count', '<< /Type /Pages /Kids [3 0 R] >>', page()],
     ['a kid without /Type /Page', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>'],
     ['no /MediaBox', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /Resources << >> >>'],
     ['an empty /MediaBox', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 0 0] /Resources << >> >>'],
     ['no /Resources', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>'],
-    ['the page twice', '<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 >>', page()],
-    ['a kid that is not a dictionary', '<< /Type /Pages /Kids [3 0 R 5] /Count 1 >>', page()],
-    ['a kid given with another generation', '<< /Type /Pages /Kids [3 1 R] /Count 1 >>', page()],
+    ['a kid that is not a dictionary, under a /Count of 1', '<< /Type /Pages /Kids [3 0 R 5] /Count 1 >>', page()],
     ['an annotation without /Subtype', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', page('/Annots [<< /Rect [0 0 1 1] >>] ')],
     ['an annotation of an unknown type', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', page('/Annots [<< /Subtype /FileAttxchment /Rect [0 0 1 1] >>] ')],
-  ])('%s (qpdf, MuPDF or pdf.js cannot load the page, or warn)', async (_name, root, leaf) => {
+  ])('%s: complete (pages are not part of what complete says, and pdf.js opens the file without a warning)', async (_name, root, leaf) => {
+    const r = await report(withTree(root, leaf));
+    expect(r.files.complete).toBe(true);
+  });
+
+  it.each([
+    ['no /Count', '<< /Type /Pages /Kids [3 0 R] >>', page()],
+    ['a /Count that is not a number', '<< /Type /Pages /Kids [3 0 R] /Count (1) >>', page()],
+    ['a /Count of 2 over one page', '<< /Type /Pages /Kids [3 0 R] /Count 2 >>', page()],
+    ['the page twice under a /Count of 2', '<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 >>', page()],
+    ['a kid given with another generation', '<< /Type /Pages /Kids [3 1 R] /Count 1 >>', page()],
+  ])('%s (pdf.js fails to open the file, or warns while it opens it)', async (_name, root, leaf) => {
     const r = await report(withTree(root, leaf));
     expect(r.files.complete).toBe(false);
+  });
+
+  it('two pages counted right, the second without /Type: complete', async () => {
+    const r = await report(withTree('<< /Type /Pages /Kids [3 0 R 41 0 R] /Count 2 >>', page(), [{ num: 41, body: '<< /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>' }]));
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('two pages, the second a dictionary pdf.js takes for a node without /Kids (pdf.js warns while it opens the file)', async () => {
+    const r = await report(withTree('<< /Type /Pages /Kids [3 0 R 41 0 R] /Count 2 >>', page(), [{ num: 41, body: '<< /Type /Pages /Kids 5 /Count 1 >>' }]));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it.each([['a stream', ' /Pages 41 0 R', [{ num: 41, dict: '/Type /Pages /Count 1', stream: 'x' }]]])('a catalog /Pages that is %s (pdf.js fails to open the file)', async (_name, pages, objects) => {
+    const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], xmp: invoiceXmp(), objects })).toString('latin1');
+    const r = await report(rebuildTable(t.slice(0, t.lastIndexOf('\nxref\n') + 1).replace(' /Pages 2 0 R', pages)));
+    expect(r.files.complete).toBe(false);
+  });
+});
+
+describe('a linearization dictionary pdf.js accepts', () => {
+  /** The invoice whose first object is a linearization dictionary with /L the file length, and `entries`. */
+  const linearized = (entries: string): Uint8Array => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const body = t.slice(0, t.lastIndexOf('\nxref\n') + 1).replace('%\xe2\xe3\xcf\xd3\n', `%\xe2\xe3\xcf\xd3\n50 0 obj\n<< /Linearized 1 /L 0000000000 /H [0 1] /E 1 /T 1 ${entries} >>\nendobj\n`);
+    const bytes = Buffer.from(rebuildTable(body)).toString('latin1');
+    return latin1(bytes.replace('/L 0000000000', `/L ${String(bytes.length).padStart(10, '0')}`));
+  };
+
+  it('/N the number of pages and /O the page: complete', async () => {
+    expect((await report(linearized('/O 3 /N 1'))).files.complete).toBe(true);
+  });
+
+  it('/N another number of pages (pdf.js looks for a page that is not there)', async () => {
+    expect((await report(linearized('/O 3 /N 2'))).files.complete).toBe(false);
+  });
+
+  it('/O an object that is not a page (pdf.js warns while it opens the file)', async () => {
+    expect((await report(linearized('/O 2 /N 1'))).files.complete).toBe(false);
+  });
+
+  it('/L other than the file length (pdf.js does not take it for linearized): complete', async () => {
+    const t = Buffer.from(linearized('/O 2 /N 7')).toString('latin1');
+    expect((await report(latin1(t.replace(/\/L \d{10}/, '/L 0000000001')))).files.complete).toBe(true);
+  });
+});
+
+describe('file attachment annotations, wherever they are', () => {
+  const withObject = (body: string): Uint8Array => {
+    const t = Buffer.from(invoiceDoc(FACTUR, { objects: [{ num: 40, body }] })).toString('latin1');
+    return rebuildTable(t.slice(0, t.lastIndexOf('\nxref\n') + 1));
+  };
+
+  it('on no page, its /FS a file specification the name tree lists: complete', async () => {
+    expect((await report(withObject(`<< /Type /Annot /Subtype /FileAttachment /Rect [0 0 1 1] /FS ${specNum(0)} 0 R >>`))).files.complete).toBe(true);
+  });
+
+  it.each([
+    ['a file specification the name tree does not list', '<< /Type /Filespec /F (x.xml) /UF (x.xml) /EF << /F 41 0 R >> >>'],
+    ['missing', 'null'],
+  ])('on no page, its /FS %s (a reader that loads it shows a file the list lacks)', async (_name, fs) => {
+    const t = Buffer.from(invoiceDoc(FACTUR, { objects: [{ num: 40, body: `<< /Type /Annot /Subtype /FileAttachment /Rect [0 0 1 1] /FS ${fs} >>` }, { num: 41, dict: '/Type /EmbeddedFile', stream: 'x' }] })).toString('latin1');
+    expect((await report(rebuildTable(t.slice(0, t.lastIndexOf('\nxref\n') + 1)))).files.complete).toBe(false);
   });
 });
 
@@ -2074,8 +2149,13 @@ describe('structure qpdf, MuPDF and pdf.js warn about', () => {
     expect(r.files.complete).toBe(false);
   });
 
-  it('a name tree under /Names with an empty node (qpdf warns)', async () => {
+  it('a name tree other than /EmbeddedFiles with an empty node: complete (only /EmbeddedFiles is part of what complete says)', async () => {
     const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], noNames: true, catalog: ' /Names << /EmbeddedFiles 10 0 R /JavaScript << /Names [] >> >>' }));
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('an /EmbeddedFiles name tree with an empty kid (qpdf warns when it lists the files)', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', inNameTree: false }], noNames: true, catalog: ` /Names << /EmbeddedFiles << /Kids [45 0 R 46 0 R] >> >>`, objects: [{ num: 45, body: `<< /Limits [(factur-x.xml) (factur-x.xml)] /Names [(factur-x.xml) ${specNum(0)} 0 R] >>` }, { num: 46, body: '<< /Limits [(z) (z)] /Names [] >>' }] }));
     expect(r.files.complete).toBe(false);
   });
 
@@ -2119,11 +2199,10 @@ describe('structure qpdf, MuPDF and pdf.js warn about', () => {
     expect(r.files.complete).toBe(false);
   });
 
-  it('a linearization dictionary that does not describe the file (qpdf fails to check it)', async () => {
+  it('a linearization dictionary that does not describe the file: complete (linearization data is not part of what complete says)', async () => {
     const t = Buffer.from(invoiceDoc(FACTUR, { objects: [{ num: 40, body: '<< /A 1 >>' }] })).toString('latin1');
-    // The first object becomes a linearization dictionary with the right /L, but no hint stream.
     const r = await report(rebuildTable(t.slice(0, t.lastIndexOf('\nxref\n') + 1).replace('%\xe2\xe3\xcf\xd3\n', `%\xe2\xe3\xcf\xd3\n50 0 obj\n<< /Linearized 1 /L 0 /H [0 0] /O 3 /E 0 /N 1 /T 0 >>\nendobj\n`)));
-    expect(r.files.complete).toBe(false);
+    expect(r.files.complete).toBe(true);
   });
 });
 
@@ -2157,9 +2236,9 @@ describe('more structure readers warn about', () => {
     expect((await report(edited('/Count 1', '/Count 1'))).files.complete).toBe(true);
   });
 
-  it('a page with /Kids (qpdf takes it for a page tree node)', async () => {
+  it('a page with /Kids (qpdf takes it for a page tree node): complete (out of what complete says)', async () => {
     const r = await report(edited('/Resources << >>', '/Resources << >> /Kids []'));
-    expect(r.files.complete).toBe(false);
+    expect(r.files.complete).toBe(true);
   });
 
   it('a FileAttachment annotation whose /FS is a file specification without /EF (pdf.js shows a nameless file)', async () => {
@@ -2219,14 +2298,14 @@ describe('parents, object 0 and white space in hex strings', () => {
     return rebuildTable(body.replace(from, to));
   };
 
-  it('a page whose /Parent is not its page tree node (MuPDF fixes it)', async () => {
+  it('a page whose /Parent is not its page tree node (MuPDF fixes it): complete (out of what complete says)', async () => {
     const r = await report(edited('/Type /Page /Parent 2 0 R', '/Type /Page /Parent 1 0 R'));
-    expect(r.files.complete).toBe(false);
+    expect(r.files.complete).toBe(true);
   });
 
-  it('a page without /Parent (MuPDF fixes it)', async () => {
+  it('a page without /Parent (MuPDF fixes it): complete (out of what complete says)', async () => {
     const r = await report(edited('/Type /Page /Parent 2 0 R', '/Type /Page'));
-    expect(r.files.complete).toBe(false);
+    expect(r.files.complete).toBe(true);
   });
 
   it('two leaves whose /Limits overlap, though every key lies within its own (qpdf searches the wrong leaf)', async () => {
@@ -2330,7 +2409,7 @@ describe('limits as text, and annotation actions', () => {
     expect(r.files.complete).toBe(false);
   });
 
-  it('a link whose action has a /Type other than /Action (pdf.js warns)', async () => {
+  it('a link whose action has a /Type other than /Action (pdf.js warns): complete (out of what complete says)', async () => {
     const link = (type: string): Uint8Array => {
       const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
       const body = t.slice(0, t.lastIndexOf('\nxref\n') + 1);
@@ -2338,14 +2417,14 @@ describe('limits as text, and annotation actions', () => {
     };
     expect((await report(link('/Action'))).files.complete).toBe(true);
     const r = await report(link('/Actiox'));
-    expect(r.files.complete).toBe(false);
+    expect(r.files.complete).toBe(true);
   });
 
-  it('a link whose action has no /S (pdf.js warns)', async () => {
+  it('a link whose action has no /S (pdf.js warns): complete (out of what complete says)', async () => {
     const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
     const body = t.slice(0, t.lastIndexOf('\nxref\n') + 1);
     const r = await report(rebuildTable(body.replace('/Resources << >>', '/Resources << >> /Annots [<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /A << /Type /Action /URI (http://x) >> >>]')));
-    expect(r.files.complete).toBe(false);
+    expect(r.files.complete).toBe(true);
   });
 });
 
@@ -2386,21 +2465,21 @@ describe('page contents and outlines, as qpdf checks them', () => {
     expect((await report(edited('/Resources << >>', '/Resources << >> /Contents [40 0 R]', [{ num: 40, dict: '/X 1', stream: 'q Q' }]))).files.complete).toBe(true);
   });
 
-  it('page /Contents that is neither a stream nor an array of streams (qpdf warns)', async () => {
+  it('page /Contents that is neither a stream nor an array of streams (qpdf warns): complete (out of what complete says)', async () => {
     const r = await report(edited('/Resources << >>', '/Resources << >> /Contents 40 0 R', [{ num: 40, body: '<< /X 1 >>' }]));
-    expect(r.files.complete).toBe(false);
+    expect(r.files.complete).toBe(true);
   });
 
-  it('an outline whose items loop (qpdf warns)', async () => {
+  it('an outline whose items loop (qpdf warns): complete (out of what complete says)', async () => {
     const items = [
       { num: 40, body: '<< /Type /Outlines /First 41 0 R /Last 41 0 R /Count 1 >>' },
       { num: 41, body: '<< /Title (a) /Parent 40 0 R /Next 41 0 R >>' },
     ];
     const r = await report(edited('/Type /Catalog', '/Type /Catalog /Outlines 40 0 R', items));
-    expect(r.files.complete).toBe(false);
+    expect(r.files.complete).toBe(true);
   });
 
-  it('an outline item that is a stream (qpdf warns)', async () => {
+  it('an outline item that is a stream (qpdf warns): complete (out of what complete says)', async () => {
     const items = [
       { num: 40, body: '<< /Type /Outlines /First 41 0 R /Last 41 0 R /Count 1 >>' },
       { num: 41, body: '<< /Title (a) /Parent 40 0 R /Next 42 0 R >>' },
@@ -2408,7 +2487,7 @@ describe('page contents and outlines, as qpdf checks them', () => {
     const t = Buffer.from(invoiceDoc(FACTUR, { objects: [...items, { num: 42, dict: '/N 3', stream: 'x' }] })).toString('latin1');
     const body = t.slice(0, t.lastIndexOf('\nxref\n') + 1);
     const r = await report(rebuildTable(body.replace('/Type /Catalog', '/Type /Catalog /Outlines 40 0 R')));
-    expect(r.files.complete).toBe(false);
+    expect(r.files.complete).toBe(true);
   });
 
   it('an outline without a loop: complete', async () => {
