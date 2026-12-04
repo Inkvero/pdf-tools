@@ -1060,6 +1060,8 @@ describe('each rule of completeness, on its own', () => {
     ],
     ['an object header with two spaces before obj', () => edit(one({}, { objects: [{ num: 45, body: '<< >>' }] }), '45 0 obj\n<< >>', '45 0  obj<< >>')],
     ['an object header with two spaces between its numbers', () => edit(one({}, { objects: [{ num: 45, body: '<< >>' }] }), '45 0 obj\n<< >>', '45  0 obj<< >>')],
+    ['an object header with a tab before obj', () => edit(one({}, { objects: [{ num: 45, body: '<< >>' }] }), '45 0 obj\n<< >>', '45 0\tobj\n<< >>')],
+    ['an object header with a tab between its numbers', () => edit(one({}, { objects: [{ num: 45, body: '<< >>' }] }), '45 0 obj\n<< >>', '45\t0 obj\n<< >>')],
     [
       'a /Length by reference to an object with more than 64 bytes before endobj',
       () =>
