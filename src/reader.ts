@@ -15,7 +15,7 @@
 import { endsToken, offsetsOf, firstAtLeast, intAt, isDelimiter, isDigit, isWhite, keywordAt, skipSpace } from './bytes.ts';
 import { decryptStream, openSecurity, revisionOf, type SecurityHandler } from './crypt.ts';
 import { damaged, PdfToolsError } from './errors.ts';
-import { decode, filtersOf } from './filters.ts';
+import { decode, filtersOf, flateIsWhole } from './filters.ts';
 import { digitsOnly, Lexer, mergeEnds, pdfNumber, plainGap, spaceOnly, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
 import { isName, PdfDict, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
@@ -1123,6 +1123,9 @@ export class Reader {
     const total = ranges.reduce((n, [, c]) => n + c, 0);
     const { names, parms } = filtersOf(dict, (v) => this.resolve(v));
     const data = decode(raw, names, parms, this.work);
+    // Flate data that is not one whole zlib stream: qpdf warns. (Rows with a predictor take a byte more each.)
+    const flated = names[0] === 'FlateDecode' || names[0] === 'Fl';
+    if (flated && !flateIsWhole(raw, 2 * data.length + 1024)) this.xrefStreamSizes = true;
     const rows = Math.floor(data.length / rowWidth);
     if (rows < total) this.repaired = true;
     // More data than /Index or /Size declares: readers that check the size refuse the section.
@@ -1441,6 +1444,11 @@ export class Reader {
     }
     this.work.announce(n);
     const data = this.streamData(d, dict, raw);
+    // Flate data that is not one whole zlib stream: qpdf warns when it reads the stream. (An encrypted file is
+    // never complete, so its data is not looked at again.)
+    const firstFilter = filtersOf(dict, (v) => this.resolve(v)).names[0];
+    const flated = firstFilter === 'FlateDecode' || firstFilter === 'Fl';
+    if (!this.security && flated && !flateIsWhole(raw, 2 * data.length + 1024)) this.objectStreamForm = true;
     const pairs: [number, number][] = [];
     let at = 0;
     for (let i = 0; i < n; i += 1) {

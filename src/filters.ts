@@ -99,6 +99,20 @@ export function inflateWhole(data: Uint8Array, work: Work): Uint8Array {
   return out.byteOffset === 0 && out.buffer.byteLength === out.length ? new Uint8Array(out.buffer) : new Uint8Array(out);
 }
 
+/**
+ * Whether Flate data is one whole zlib stream (as `inflateWhole` requires), inflating at most `bound` bytes: for a
+ * stream of the file structure already decoded within the budget, so not counted against it again. qpdf warns
+ * about data that ends before its checksum; other readers read it as far as it goes.
+ */
+export function flateIsWhole(data: Uint8Array, bound: number): boolean {
+  try {
+    inflateSync(data, { maxOutputLength: Math.max(1, bound) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function lzw(data: Uint8Array, earlyChange: number, work: Work): Uint8Array {
   const out = new Out(work, data.length * 3);
   // Each code is an earlier output range: where it starts and how long it is (codes 258 and up), so a
