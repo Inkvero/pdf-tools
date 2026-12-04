@@ -2341,3 +2341,27 @@ describe('limits as text, and annotation actions', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('more rules on their own', () => {
+  it('a high limit that reaches over the first key of the next node', async () => {
+    const tree = (hi: string): Uint8Array =>
+      attachmentDoc({
+        attachments: [{ name: 'a.xml', inNameTree: false }, { name: 'b.xml', inNameTree: false }],
+        noNames: true,
+        catalog: ' /Names << /EmbeddedFiles 45 0 R >>',
+        objects: [
+          { num: 45, body: '<< /Kids [46 0 R 47 0 R] >>' },
+          { num: 46, body: `<< /Limits [(a.xml) ${hi}] /Names [(a.xml) ${specNum(0)} 0 R] >>` },
+          { num: 47, body: `<< /Limits [(b.xml) (b.xml)] /Names [(b.xml) ${specNum(1)} 0 R] >>` },
+        ],
+      });
+    expect((await report(tree('(a.xml)'))).files.complete).toBe(true);
+    const r = await report(tree('(c.xml)'));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a file name with a control character, the file listed in /AF only', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'a\u0001.xml', f: '(a\\001.xml)', uf: '(a\\001.xml)', inNameTree: false }], noNames: true }));
+    expect(r.files.complete).toBe(false);
+  });
+});
