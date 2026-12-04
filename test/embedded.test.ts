@@ -1933,6 +1933,7 @@ describe('one form: names, gaps, object streams, the ending and /Size', () => {
   it.each([
     ['a name with #00 (qpdf refuses a NUL in a name)', '<< /A#00 1 >>'],
     ['a name with # before a character that is not a hex digit', '<< /A#zz 1 >>'],
+    ['a name with # before one hex digit and a character that is not one', '<< /A#4z 1 >>'],
     ['a name ending in #', '<< /A# 1 >>'],
   ])('%s, in an object nothing refers to', async (_name, body) => {
     expect((await report(withObject('<< /A#41 1 >>'))).files.complete).toBe(true);
