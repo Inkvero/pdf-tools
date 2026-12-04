@@ -233,6 +233,22 @@ describe('what is attached, reported truthfully', () => {
     expect(r.eInvoice).toEqual(claim(FACTUR));
   });
 
+  it('/Limits of a leaf that reach back to the last key of the leaf before: not complete', async () => {
+    // A reader that searches by /Limits looks in the wrong leaf (qpdf then fails to show one of the files).
+    const tree = (low: string) =>
+      attachmentDoc({
+        attachments: [{ name: 'a.xml', inNameTree: false }, { name: 'b.xml', inNameTree: false }],
+        noNames: true,
+        catalog: '/Names << /EmbeddedFiles << /Kids [30 0 R 31 0 R] >> >>',
+        objects: [
+          { num: 30, body: `<< /Limits [{{a.xml}} {{a.xml}}] /Names [{{a.xml}} ${specNum(0)} 0 R] >>` },
+          { num: 31, body: `<< /Limits [{{${low}}} {{b.xml}}] /Names [{{b.xml}} ${specNum(1)} 0 R] >>` },
+        ],
+      });
+    expect((await report(tree('a.xml0'))).files.complete).toBe(true);
+    expect((await report(tree('a.xml'))).files.complete).toBe(false);
+  });
+
   it('a name tree whose kids loop: read, not complete', async () => {
     const bytes = attachmentDoc({
       attachments: [{ name: 'a.xml', inNameTree: false }],
