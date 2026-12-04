@@ -1161,6 +1161,22 @@ export class Reader {
     return true;
   }
 
+  /**
+   * Whether every object the cross-reference chain gives as held by an object stream is read from the definition
+   * of that stream in force, and that definition is a stream (an update that redefines or frees the stream leaves
+   * readers without the objects it held, though an earlier definition of the stream holds them).
+   */
+  objectStreamsInForce(): boolean {
+    for (const [num, e] of this.entries) {
+      if (e.type !== 2) continue;
+      const container = this.inForce(e.stream);
+      if (!container || !(container.value instanceof PdfDict) || !container.value.stream) return false;
+      const d = this.inForce(num);
+      if (d && d.container !== container) return false;
+    }
+    return true;
+  }
+
   /** The offset the last `startxref` gives: where the chain of cross-reference sections starts. */
   chainStart(): number | undefined {
     return this.startxrefs.at(-1);
