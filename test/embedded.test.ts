@@ -2287,3 +2287,20 @@ describe('cross-reference stream dictionaries, each rule on its own', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('name trees, each rule on its own', () => {
+  it('keys in the order of their text but not of their bytes (PDFDocEncoding 0xA1 before 0x80)', async () => {
+    const tree = `<< /Names [(\\241) ${specNum(0)} 0 R (\\200) ${specNum(1)} 0 R] >>`;
+    const atts = [{ name: '¡', f: '(\\241)', uf: '(\\241)', inNameTree: false }, { name: '•', f: '(\\200)', uf: '(\\200)', inNameTree: false }];
+    const r = await report(attachmentDoc({ attachments: atts, noNames: true, catalog: ' /Names << /EmbeddedFiles 45 0 R >>', objects: [{ num: 45, body: tree }] }));
+    expect(r.files.files.map((f) => f.name)).toEqual(['¡', '•']);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a name tree deeper than maxDepth', async () => {
+    const objects: { num: number; body: string }[] = [{ num: 100, body: `<< /Limits [(a.xml) (a.xml)] /Names [(a.xml) ${specNum(0)} 0 R] >>` }];
+    for (let d = 1; d <= 70; d += 1) objects.push({ num: 100 + d, body: `<< /Limits [(a.xml) (a.xml)] /Kids [${100 + d - 1} 0 R] >>` });
+    const r = await report(attachmentDoc({ attachments: [{ name: 'a.xml', inNameTree: false }], noNames: true, catalog: ' /Names << /EmbeddedFiles << /Kids [170 0 R] >> >>', objects }));
+    expect(r.files.complete).toBe(false);
+  });
+});
