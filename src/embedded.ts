@@ -66,22 +66,22 @@ const isXmlType = (type: string | null): boolean => {
 
 /**
  * Whether the bytes at `at` are `num gen obj` at the start of a line: the numbers in digits, one space between
- * the three, and white space or a delimiter after `obj`.
+ * the three. (What follows `obj` needs no check: the definition was read with `obj` as a keyword there, and white
+ * space or a byte readers read otherwise after it is refused as syntax.)
  */
 function plainHeader(b: Uint8Array, at: number, num: number, gen: number): boolean {
-  if (at > 0 && b[at - 1] !== 0x0a && b[at - 1] !== 0x0d) return false;
+  if (b[at - 1] !== 0x0a && b[at - 1] !== 0x0d) return false;
   const digits = (from: number): { value: number; end: number } | null => {
     let i = from;
     let value = 0;
-    while (i < b.length && i - from < 20 && b[i] >= 0x30 && b[i] <= 0x39) value = value * 10 + b[i++] - 0x30;
+    while (b[i] >= 0x30 && b[i] <= 0x39) value = value * 10 + b[i++] - 0x30;
     return i === from ? null : { value, end: i };
   };
   const n = digits(at);
   if (!n || n.value !== num || b[n.end] !== 0x20) return false;
   const g = digits(n.end + 1);
-  if (!g || g.value !== gen || b[g.end] !== 0x20 || b[g.end + 1] !== 0x6f || b[g.end + 2] !== 0x62 || b[g.end + 3] !== 0x6a) return false;
-  const c = b[g.end + 4];
-  return c === undefined || c === 0x00 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d || c === 0x20 || c === 0x3c || c === 0x5b || c === 0x2f || c === 0x28 || c === 0x25;
+  // `obj` right after the one space (a comment there is read otherwise).
+  return g !== null && g.value === gen && b[g.end] === 0x20 && b[g.end + 1] === 0x6f;
 }
 
 /**
