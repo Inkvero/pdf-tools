@@ -6,7 +6,7 @@
 
 import { open, type EInvoiceClaim, type EmbeddedFile, type EmbeddedFiles, type Inspection, type OpenOptions } from '../src/index.ts';
 import { deflateRawSync, deflateSync, inflateSync } from 'node:zlib';
-import { appendUpdate, doc, flate, latin1 } from './support/build.ts';
+import { appendUpdate, buildPdf, doc, flate, latin1 } from './support/build.ts';
 import {
   attachmentDoc,
   type Attachment,
@@ -2762,5 +2762,40 @@ describe('an /EmbeddedFiles entry or name-tree node that is not a dictionary', (
     ['a kid that leads to nothing (pypdf warns)', '<< /Kids [30 0 R 33 0 R] >>', [{ num: 30, body: '<< /Limits [(a.xml) (a.xml)] /Names [(a.xml) 20 0 R] >>' }]],
   ])('%s', async (_name, tree, objects) => {
     expect((await report(withTree(tree, objects))).files.complete).toBe(false);
+  });
+});
+
+describe('Flate data of the file structure that is not one whole zlib stream', () => {
+  const objectStream = (cut: boolean): Uint8Array =>
+    buildPdf({
+      xref: 'stream',
+      objects: [
+        { num: 3, body: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>' },
+        { num: 21, dict: '/Type /EmbeddedFile /Subtype /text#2Fxml', stream: '<a/>' },
+      ],
+      objectStreams: [
+        {
+          num: 30,
+          cut,
+          members: [
+            { num: 1, body: '<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(a.xml) 20 0 R] >> >> >>' },
+            { num: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
+            { num: 20, body: '<< /Type /Filespec /F (a.xml) /UF (a.xml) /EF << /F 21 0 R >> >>' },
+          ],
+        },
+      ],
+    });
+
+  it('an object stream whose data ends before its checksum (qpdf warns when it lists the files)', async () => {
+    expect((await report(objectStream(false))).files.complete).toBe(true);
+    const r = await report(objectStream(true));
+    expect(r.files.files.map((f) => f.size)).toEqual([4]);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a cross-reference stream whose data ends before its checksum', async () => {
+    const r = await report(doc({ xref: 'stream', cutXref: true, objects: [{ num: 4, body: '[3 0 R]' }] }));
+    expect((await report(doc({ xref: 'stream', objects: [{ num: 4, body: '[3 0 R]' }] }))).files.complete).toBe(true);
+    expect(r.files.complete).toBe(false);
   });
 });
