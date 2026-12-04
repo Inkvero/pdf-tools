@@ -382,7 +382,6 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       const stack: Frame[] = [{ node: tree, depth: 0 }];
       const seen = new Set<PdfDict>();
       const keys: Uint8Array[] = [];
-      const texts = new Set<string>();
       let lastText: Buffer | undefined;
       /** High limits of nodes done, each checked against the next key. */
       const pendingHigh: Uint8Array[] = [];
@@ -401,11 +400,9 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
           continue;
         }
         const { node, depth } = frame;
-        // Not a node, a node met twice (a loop, or one shared by two parents), or too deep: readers differ.
-        if (!(node.value instanceof PdfDict) || seen.has(node.value) || depth > maxDepth) {
-          incomplete('tree-node');
-          continue;
-        }
+        // Not a node, a node met twice (a loop, or one shared by two parents), or too deep: not walked. (Such a
+        // tree is not complete by other rules: an empty node, keys out of order, or an unresolved count.)
+        if (!(node.value instanceof PdfDict) || seen.has(node.value) || depth > maxDepth) continue;
         seen.add(node.value);
         // /Limits: two strings in order, required below the root; checked when the node's subtree is done.
         const limits = once(node.value, 'Limits');
@@ -423,8 +420,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
         if (kids !== undefined && items !== undefined) incomplete('kids-and-names');
         if (kids !== undefined) {
           const list = follow(kids, node.holder);
-          if (!Array.isArray(list.value)) incomplete('kids-not-array');
-          else for (let i = list.value.length - 1; i >= 0; i -= 1) stack.push({ node: follow(list.value[i], list.holder), depth: depth + 1 });
+          // (A /Kids that is no array leaves the node without kids: 'name-tree-empty' or 'kids-and-names'.)
+          if (Array.isArray(list.value)) for (let i = list.value.length - 1; i >= 0; i -= 1) stack.push({ node: follow(list.value[i], list.holder), depth: depth + 1 });
         }
         if (items !== undefined) {
           const list = follow(items, node.holder);
@@ -452,11 +449,9 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
             const textBytes = Buffer.from(key, 'utf8');
             if (lastText !== undefined && Buffer.compare(lastText, textBytes) >= 0) incomplete('tree-order');
             lastText = textBytes;
-            if (texts.has(key)) incomplete('tree-duplicate');
             for (const hi of pendingHigh) if (compareBytes(hi, bytes) >= 0) incomplete('tree-limits');
             pendingHigh.length = 0;
             keys.push(bytes);
-            texts.add(key);
             const listings = listed.get(spec) ?? [];
             listings.push(key);
             listed.set(spec, listings);
