@@ -1547,6 +1547,7 @@ describe('file-wide syntax: every definition, read or not, has one reading', () 
     ['a number with two signs', '[--1]'],
     ['a sign alone', '[- 1]'],
     ['a point alone', '[. 1]'],
+    ['a sign and its digits split by a line end (pdf.js reads one number, others two tokens)', '[-\n5]'],
     ['a number glued to a word', '[65535null 34]'],
     ['a stray closing bracket', '<< /A 1 ] >>'],
     ['a brace', '[{ 1 }]'],
