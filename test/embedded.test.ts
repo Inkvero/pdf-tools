@@ -1312,6 +1312,7 @@ describe('file-wide syntax: every definition, read or not, has one reading', () 
     ['a reference with a real number', '[3.0 0 R]'],
     ['a number with two points', '[1.2.3]'],
     ['a number with two signs', '[--1]'],
+    ['a number glued to a word', '[65535null 34]'],
     ['a stray closing bracket', '<< /A 1 ] >>'],
     ['a brace', '[{ 1 }]'],
   ])('%s, in an object nothing refers to', async (_name, body) => {
