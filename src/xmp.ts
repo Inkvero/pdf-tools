@@ -171,6 +171,8 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
     const resolve = (qname: string, attribute: boolean): { uri: string | null; local: string } | null => {
       const colon = qname.indexOf(':');
       if (colon < 0) return { uri: attribute ? null : lookup('') || null, local: qname };
+      // A name that starts with a colon is no qualified name: the packet is not namespace-well-formed.
+      if (colon === 0) return null;
       const uri = lookup(qname.slice(0, colon));
       return uri ? { uri, local: qname.slice(colon + 1) } : null;
     };
