@@ -2815,3 +2815,14 @@ describe('a file specification /Desc', () => {
     expect((await report(withDesc('40 0 R', [{ num: 40, dict: '/Filter /FlateDecode', stream: '<x/>' }]))).files.complete).toBe(false);
   });
 });
+
+describe('streams where the attachment list needs dictionaries', () => {
+  it.each([
+    ['a name-tree kid', '<< /Kids [30 0 R] >>', [{ num: 30, dict: '/Limits [(a.xml) (a.xml)] /Names [(a.xml) 20 0 R]', stream: 'x' }, { num: 20, body: '<< /Type /Filespec /F (a.xml) /UF (a.xml) /EF << /F 21 0 R >> >>' }]],
+    ['a file specification', '<< /Names [(a.xml) 20 0 R] >>', [{ num: 20, dict: '/Type /Filespec /F (a.xml) /UF (a.xml) /EF << /F 21 0 R >>', stream: 'x' }]],
+    ['an /EF dictionary', '<< /Names [(a.xml) 20 0 R] >>', [{ num: 20, body: '<< /Type /Filespec /F (a.xml) /UF (a.xml) /EF 22 0 R >>' }, { num: 22, dict: '/F 21 0 R', stream: 'x' }]],
+  ])('%s that is a stream (pdf.js takes no stream for a dictionary)', async (_name, tree, objects) => {
+    const r = await report(doc({ catalog: `/Names << /EmbeddedFiles ${tree} >>`, objects: [{ num: 21, dict: '/Type /EmbeddedFile', stream: '<a/>' }, ...objects] }));
+    expect(r.files.complete).toBe(false);
+  });
+});
