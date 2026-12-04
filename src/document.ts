@@ -79,7 +79,7 @@ function* readPages(reader: Reader, catalog: PdfDict): Generator<void, PageSize[
       for (let i = kids.length - 1; i >= 0; i -= 1) {
         const kid = reader.resolve(kids[i]);
         if (kid instanceof PdfDict) stack.push({ node: kid, box, rotate });
-        else reader.repaired = true;
+        else reader.pagesRepaired = true;
       }
       continue;
     }
@@ -230,7 +230,7 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
       linearized,
       shadowedObjects: reader.shadowedCount(),
       hiddenObjects: reader.defs.filter((d) => d.hidden && !d.container && !d.alternateOf).length,
-      repaired: reader.repaired,
+      repaired: reader.repaired || reader.pagesRepaired,
     },
     metadata: { infoFields: info.fields, customInfoFields: info.custom, xmp: xmp !== null },
     active,

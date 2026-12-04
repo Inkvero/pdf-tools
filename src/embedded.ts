@@ -76,92 +76,6 @@ const compareBytes = (a: Uint8Array, b: Uint8Array): number => Buffer.compare(a,
 /** A date as the format writes it: D:YYYY, then optionally MM, DD, HH, mm, SS, and Z or an offset HH'mm. */
 const PDF_DATE = /^D:\d{4}(?:\d{2}(?:\d{2}(?:\d{2}(?:\d{2}(?:\d{2}(?:Z|[+-]\d{2}(?:'\d{2}'?)?)?)?)?)?)?)?$/;
 
-/** Annotation types readers know (ISO 32000-2, 12.5.6), for which they make an appearance or show the annotation. */
-const ANNOTATION_TYPES = new Set(['Text', 'Link', 'FreeText', 'Line', 'Square', 'Circle', 'Polygon', 'PolyLine', 'Highlight', 'Underline', 'Squiggly', 'StrikeOut', 'Caret', 'Stamp', 'Ink', 'Popup', 'FileAttachment', 'Sound', 'Movie', 'Screen', 'Widget', 'PrinterMark', 'TrapNet', 'Watermark', '3D', 'Redact', 'Projection', 'RichMedia']);
-
-/**
- * Whether every reader loads the page tree: dictionaries only, each node once, /Pages nodes with a /Kids array and
- * a /Count that is the number of pages below, /Page leaves (at least one) with a /MediaBox of four numbers that
- * encloses an area and /Resources as a dictionary (both may be inherited), and annotations that are dictionaries
- * of a known /Subtype. Values are followed without being counted as read: the tree is checked, not described.
- */
-function* pageTreeLoads(reader: Reader, root: PdfDict, work: Reader['work'], tick: () => boolean, attached: PdfDict[]): Generator<void, boolean, void> {
-  const value = (v: PdfValue | undefined): PdfValue => peek(reader, v);
-  const isNumber = (x: PdfValue): x is number => typeof x === 'number';
-  const box = (x: PdfValue): boolean => Array.isArray(x) && x.length === 4 && x.every((y) => isNumber(value(y))) && value(x[0]) !== value(x[2]) && value(x[1]) !== value(x[3]);
-  const seen = new Set<PdfDict>();
-  type Node = { node: PdfDict; media: boolean; resources: boolean; depth: number };
-  // Each /Pages node is checked when its kids are done: its /Count against the pages counted below it.
-  let pages = 0;
-  const stack: (Node | { done: PdfDict; before: number })[] = [{ node: root, media: false, resources: false, depth: 0 }];
-  while (stack.length > 0) {
-    if (tick()) yield;
-    const item = stack.pop()!;
-    if ('done' in item) {
-      const count = value(item.done.get('Count'));
-      if (!isNumber(count) || count !== pages - item.before) return false;
-      continue;
-    }
-    const { node, depth } = item;
-    if (node.stream || seen.has(node) || depth > work.limits.maxDepth || node.all('Type').length !== 1) return false;
-    seen.add(node);
-    const mediaBox = node.get('MediaBox');
-    if (mediaBox !== undefined && !box(value(mediaBox))) return false;
-    const resources = node.get('Resources');
-    if (resources !== undefined && !(value(resources) instanceof PdfDict)) return false;
-    const media = item.media || mediaBox !== undefined;
-    const res = item.resources || resources !== undefined;
-    const type = value(node.get('Type'));
-    if (isName(type, 'Pages')) {
-      const kids = value(node.get('Kids'));
-      if (!Array.isArray(kids)) return false;
-      stack.push({ done: node, before: pages });
-      for (let i = kids.length - 1; i >= 0; i -= 1) {
-        if (!(kids[i] instanceof PdfRef)) return false;
-        const kid = value(kids[i]);
-        if (!(kid instanceof PdfDict)) return false;
-        // Each kid names this node as its /Parent: MuPDF fixes any other.
-        if (value(kid.get('Parent')) !== node) return false;
-        stack.push({ node: kid, media, resources: res, depth: depth + 1 });
-      }
-    } else if (isName(type, 'Page')) {
-      // A page with /Kids: qpdf takes it for a page tree node.
-      if (!media || !res || node.has('Kids')) return false;
-      // /Contents, if any: a stream or an array of streams (qpdf warns otherwise; the content is not read).
-      const contents = node.get('Contents');
-      if (contents !== undefined) {
-        const c = value(contents);
-        const isStream = (x: PdfValue): boolean => x instanceof PdfDict && x.stream !== undefined;
-        if (!(isStream(c) || (Array.isArray(c) && c.every((x) => x instanceof PdfRef && isStream(value(x)))))) return false;
-      }
-      pages += 1;
-      const annots = node.get('Annots');
-      if (annots !== undefined) {
-        const list = value(annots);
-        if (!Array.isArray(list)) return false;
-        for (const a of list) {
-          const annot = value(a);
-          if (!(annot instanceof PdfDict)) return false;
-          const subtype = value(annot.get('Subtype'));
-          if (!(subtype instanceof PdfName) || !ANNOTATION_TYPES.has(subtype.name)) return false;
-          // An action without the name of its type in /S, or whose /Type is not /Action: pdf.js warns.
-          const action = value(annot.get('A'));
-          if (annot.has('A') && (!(action instanceof PdfDict) || !(value(action.get('S')) instanceof PdfName) || (action.has('Type') && !isName(value(action.get('Type')), 'Action')))) return false;
-          // A file attachment shows a file: its /FS must be a file specification with /EF (described here).
-          if (subtype.name === 'FileAttachment') {
-            const fs = value(annot.get('FS'));
-            if (!(fs instanceof PdfDict) || !(value(fs.get('EF')) instanceof PdfDict)) return false;
-            attached.push(fs);
-          }
-        }
-      }
-    } else {
-      return false;
-    }
-  }
-  return pages > 0;
-}
-
 /**
  * Follows references through the definitions in force (at most 8), without counting the objects as read. A
  * reference to an object the chain does not list as in use, or under another generation, is null, as readers
@@ -176,46 +90,58 @@ const peek = (reader: Reader, v: PdfValue | undefined): PdfValue => {
   return x instanceof PdfRef ? null : x;
 };
 
-/** Whether the outline, if any, has items that are dictionaries (not streams), each reached once along /First and /Next. */
-function* outlineLoops(reader: Reader, catalog: PdfDict, tick: () => boolean): Generator<void, boolean, void> {
-  if (!catalog.has('Outlines')) return true;
-  const root = peek(reader, catalog.get('Outlines'));
-  if (!(root instanceof PdfDict)) return false;
-  const seen = new Set<PdfDict>([root]);
-  const stack: (PdfValue | undefined)[] = [root.get('First')];
+/**
+ * Whether pdf.js opens the file without a warning about its pages. When it opens a file it takes the number of
+ * pages from the top /Pages node's /Count (or from the linearization dictionary, when it accepts one) and, for
+ * more than one page, loads the last page by walking the tree; any failure there is a warning, and a top node
+ * that is no dictionary, or a /Count that is no integer, fails the opening. So: /Pages a dictionary with an
+ * integer /Count; for more than one page, a tree whose nodes are reached once by reference, each node with
+ * /Kids an array and a /Count that is the number of pages below it; for an accepted linearization dictionary,
+ * /N that /Count and /O a page. Nothing else about pages is checked: pages are not part of what `complete` says.
+ */
+function* pagesOpen(reader: Reader, catalog: PdfDict, first: PdfDict | undefined, tick: () => boolean): Generator<void, boolean, void> {
+  const value = (v: PdfValue | undefined): PdfValue => peek(reader, v);
+  const root = value(catalog.get('Pages'));
+  if (!(root instanceof PdfDict) || root.stream) return false;
+  const total = value(root.get('Count'));
+  if (typeof total !== 'number' || !Number.isInteger(total)) return false;
+  // A linearization dictionary pdf.js accepts: the first object, /Linearized a positive number, /L the length.
+  if (first?.has('Linearized') && first.get('L') === reader.bytes.length) {
+    if (first.get('N') !== total) return false;
+    const o = first.get('O');
+    const page = typeof o === 'number' ? value(new PdfRef(o, 0)) : null;
+    // A page as pdf.js takes it: /Type /Page, or no /Type and no /Kids but /Contents.
+    if (!(page instanceof PdfDict) || !(isName(value(page.get('Type')), 'Page') || (!page.has('Type') && !page.has('Kids') && page.has('Contents')))) return false;
+  }
+  if (total <= 1) return true;
+  // pdf.js takes a node with /Type /Page, or without /Kids, for a page.
+  const leaf = (n: PdfDict): boolean => isName(value(n.get('Type')), 'Page') || !n.has('Kids');
+  const seen = new Set<PdfDict>();
+  let pages = 0;
+  const stack: (PdfDict | { done: PdfDict; before: number })[] = [root];
   while (stack.length > 0) {
     if (tick()) yield;
-    const v = stack.pop();
-    if (v === undefined) continue;
-    const item = peek(reader, v);
-    if (!(item instanceof PdfDict) || item.stream || seen.has(item)) return false;
+    const item = stack.pop()!;
+    if (!(item instanceof PdfDict)) {
+      if (value(item.done.get('Count')) !== pages - item.before) return false;
+      continue;
+    }
+    if (item.stream || seen.has(item) || seen.size > reader.work.limits.maxObjects) return false;
     seen.add(item);
-    stack.push(item.get('Next'), item.get('First'));
-  }
-  return true;
-}
-
-/** Whether every node of every name tree under the catalog's /Names has a non-empty /Names or /Kids array. */
-function* nameTreesFilled(reader: Reader, names: PdfDict, tick: () => boolean): Generator<void, boolean, void> {
-  const seen = new Set<PdfDict>();
-  for (const [key, root] of names.entries) {
-    // (A /Type /Names entry is no tree.)
-    if (key === 'Type') continue;
-    const stack: PdfValue[] = [root];
-    while (stack.length > 0) {
-      if (tick()) yield;
-      const node = peek(reader, stack.pop());
-      if (!(node instanceof PdfDict)) return false;
-      if (seen.has(node)) continue;
-      seen.add(node);
-      const kids = peek(reader, node.get('Kids'));
-      const items = peek(reader, node.get('Names'));
-      const filled = (Array.isArray(kids) && kids.length > 0) || (Array.isArray(items) && items.length > 0);
-      if (!filled) return false;
-      if (Array.isArray(kids)) for (const k of kids) stack.push(k);
+    if (leaf(item)) {
+      pages += 1;
+      continue;
+    }
+    const kids = value(item.get('Kids'));
+    if (!Array.isArray(kids)) return false;
+    stack.push({ done: item, before: pages });
+    for (let i = kids.length - 1; i >= 0; i -= 1) {
+      const kid = value(kids[i]);
+      if (!(kids[i] instanceof PdfRef) || !(kid instanceof PdfDict)) return false;
+      stack.push(kid);
     }
   }
-  return true;
+  return pages === total;
 }
 
 /** A value as found: the value after its references were followed, and the definition that holds it. */
@@ -334,15 +260,10 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   // (Older trailers may leave it out, as the main trailer of a linearized file does.)
   if (reader.newestTrailer?.all('Root').length !== 1) incomplete('trailer-roots');
   const catalogHolder = root.holder;
-  // A catalog whose /Pages is not a page tree node: pdf.js and qpdf refuse the file.
-  const pages = follow(once(catalog, 'Pages'), catalogHolder).value;
-  if (!(pages instanceof PdfDict) || pages.stream || !isName(follow(once(pages, 'Type'), undefined).value, 'Pages')) incomplete('page-tree');
-  // The page tree as readers load it: qpdf checks every page, MuPDF and pdf.js load the first one.
-  /** The file specifications of file attachment annotations: each a file the description lists (checked below). */
-  const attached: PdfDict[] = [];
-  if (pages instanceof PdfDict && !(yield* pageTreeLoads(reader, pages, work, tick, attached))) incomplete('page-tree');
-  // The outline: its items, along /First and /Next, each met once (qpdf reports a loop).
-  if (!(yield* outlineLoops(reader, catalog, tick))) incomplete('outlines');
+  // The pages as far as pdf.js reads them when it opens the file (see pagesOpen).
+  let first: Definition | undefined;
+  for (const d of reader.defs) if (!d.container && !d.hidden && !d.alternateOf && (!first || d.offset < first.offset)) first = d;
+  if (!(yield* pagesOpen(reader, catalog, first?.value instanceof PdfDict ? first.value : undefined, tick))) incomplete('pages-open');
   // A catalog without /Type /Catalog: pypdf looks for another object as the catalog.
   if (!isName(follow(once(catalog, 'Type'), catalogHolder).value, 'Catalog')) incomplete('catalog-type');
 
@@ -359,17 +280,6 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   if (reader.objectStreamForm) incomplete('object-stream');
   // An object held by an object stream that an update redefined or freed: readers no longer find it.
   if (!reader.objectStreamsInForce()) incomplete('object-stream-in-force');
-  // A linearization dictionary (the first object of the file) must describe the file: its length /L, and a hint
-  // stream where /H puts it (qpdf checks the linearization data and warns otherwise; the hint tables themselves
-  // are not looked into).
-  let first: Definition | undefined;
-  for (const d of reader.defs) if (!d.container && !d.hidden && !d.alternateOf && (!first || d.offset < first.offset)) first = d;
-  if (first?.value instanceof PdfDict && first.value.has('Linearized')) {
-    const l = first.value.get('L');
-    const h = first.value.get('H');
-    const hint = Array.isArray(h) && (h.length === 2 || h.length === 4) && typeof h[0] === 'number' ? reader.definitionAt(h[0]) : undefined;
-    if (l !== reader.bytes.length || !(hint?.value instanceof PdfDict) || !hint.value.stream) incomplete('linearization');
-  }
   // An offset of the chain that points near its section, not at it: pypdf and others look elsewhere.
   if (reader.chainOffsets) incomplete('xref-offset');
   for (const t of reader.trailerDicts()) {
@@ -386,8 +296,6 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   const listed = new Map<PdfDict, string[]>();
   const names = follow(once(catalog, 'Names'), catalogHolder);
   if (names.value instanceof PdfDict && names.value.stream) incomplete('names-not-dict');
-  // Every name tree under /Names: qpdf warns about a node with neither a non-empty /Names nor /Kids.
-  if (names.value instanceof PdfDict && !names.value.stream && !(yield* nameTreesFilled(reader, names.value, tick))) incomplete('name-tree-empty');
   if (names.value instanceof PdfDict) {
     const tree = follow(once(names.value, 'EmbeddedFiles'), names.holder);
     if (tree.value !== null) {
@@ -447,6 +355,12 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
         const kids = once(node.value, 'Kids');
         const items = once(node.value, 'Names');
         if (kids !== undefined && items !== undefined) incomplete('kids-and-names');
+        // A node with neither a non-empty /Names nor a non-empty /Kids: qpdf warns when it lists the files.
+        const filled = (x: PdfValue | undefined): boolean => {
+          const v = follow(x, node.holder).value;
+          return Array.isArray(v) && v.length > 0;
+        };
+        if (!filled(kids) && !filled(items)) incomplete('name-tree-empty');
         if (kids !== undefined) {
           const list = follow(kids, node.holder);
           // (A /Kids that is no array leaves the node without kids: 'name-tree-empty' or 'kids-and-names'.)
@@ -524,6 +438,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   // ---- every definition in the file, read or not; every dictionary with /EF in the definitions in force ----
   const specs: Spec[] = [];
   const specSeen = new Set<PdfDict>();
+  /** The /FS of every file attachment annotation in the definitions in force, with its holder. */
+  const attached: Found[] = [];
   // The one form is checked in every file, also one without embedded files (a reader may refuse that file).
   for (const def of reader.defs) {
     if (tick()) yield;
@@ -558,6 +474,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       } else if (Array.isArray(v)) {
         for (const x of v) if (x !== null && typeof x === 'object') stack.push(x);
       } else if (v instanceof PdfDict) {
+        // A file attachment annotation, wherever it is: a reader that loads the page it is on shows its file.
+        if (inForce && isName(peek(reader, v.get('Subtype')), 'FileAttachment')) attached.push({ value: v.get('FS') ?? null, holder: def });
         if (v.has('EF')) {
           if (!inForce || specSeen.has(v)) incomplete('ef-elsewhere');
           else {
@@ -746,10 +664,13 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     }
   }
 
-  // ---- every file a file attachment annotation shows is a file described above ----
-  // (pdf.js shows the file of such an annotation, with no data when its /EF holds no stream.)
-  const describedSpecs = new Set(entries.map((e) => e.spec.dict));
-  for (const fs of attached) if (!describedSpecs.has(fs)) incomplete('annotation-file');
+  // ---- every file a file attachment annotation shows is a file the name tree lists ----
+  // Readers find these annotations on the pages they load (pdf.js shows the file, with no data when its /EF
+  // holds no stream); so whichever pages a reader loads, it shows no file the list lacks.
+  for (const fs of attached) {
+    const spec = follow(fs.value, fs.holder).value;
+    if (!(spec instanceof PdfDict) || !listed.has(spec)) incomplete('annotation-file');
+  }
 
   // ---- every listing leads to a file specification described above ----
   for (const spec of listed.keys()) if (!specSeen.has(spec)) incomplete('tree-not-described');

@@ -221,6 +221,11 @@ export class Reader {
   /** Object numbers that have a definition which could not be parsed. */
   readonly undecodable = new Set<number>();
   repaired = false;
+  /**
+   * Set when the page tree has a kid that is not a dictionary: the inspection reports the file repaired, as it
+   * did, but this is about pages, not about the file's structure.
+   */
+  pagesRepaired = false;
   /** Whether a cross-reference stream's data is not exactly as long as its entries declare. */
   xrefStreamSizes = false;
   /** Whether a trailer's syntax is read differently by pdf.js and qpdf. */
