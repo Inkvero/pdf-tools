@@ -1937,3 +1937,20 @@ describe('a /Length given by reference to a member of an object stream', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('names and /EF entries that are present but empty or null', () => {
+  it.each([
+    ['/UF empty next to /F', { uf: '()' }],
+    ['/UF a byte order mark only next to /F', { uf: '<FEFF>' }],
+    ['/UF null next to /F', { uf: 'null' }],
+    ['/F null next to /UF', { f: 'null' }],
+  ])('%s (readers test the key, and show an empty name)', async (_name, more) => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', ...more }] }));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('/EF with /UF null', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', ef: '<< /F $S 0 R /UF null >>' }] }));
+    expect(r.files.complete).toBe(false);
+  });
+});
