@@ -2462,3 +2462,17 @@ describe('the entry for a cross-reference stream itself', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('an entry of an older section with another generation', () => {
+  it('for an object an update defines again (qpdf reads every section and rebuilds the file)', async () => {
+    const base = Buffer.from(invoiceDoc(FACTUR, { objects: [{ num: 40, body: '<< /A 1 >>' }] })).toString('latin1');
+    const at = base.indexOf('\n40 0 obj') + 1;
+    const entry = `${String(at).padStart(10, '0')} 00000 n `;
+    expect(base).toContain(entry);
+    const good = appendUpdate(latin1(base), { objects: [{ num: 40, body: '<< /A 2 >>' }] });
+    expect((await report(good)).files.complete).toBe(true);
+    const older = latin1(base.replace(entry, `${String(at).padStart(10, '0')} 00009 n `));
+    const r = await report(appendUpdate(older, { objects: [{ num: 40, body: '<< /A 2 >>' }] }));
+    expect(r.files.complete).toBe(false);
+  });
+});
