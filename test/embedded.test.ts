@@ -1976,3 +1976,18 @@ describe('generation numbers readers treat specially', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('object numbers large for the size of the file', () => {
+  it('an object numbered above a third of the file length (qpdf ignores it)', async () => {
+    // A compressed cross-reference stream keeps the file short however high the number.
+    const bytes = invoiceDoc(FACTUR, { xref: 'stream', objects: [{ num: 9000, body: '<< /A 1 >>' }] });
+    expect(9000).toBeGreaterThan(bytes.length / 3);
+    const r = await report(bytes);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an object numbered well below a third of the file length: complete', async () => {
+    const r = await report(invoiceDoc(FACTUR, { objects: [{ num: 300, body: '<< /A 1 >>' }] }));
+    expect(r.files.complete).toBe(true);
+  });
+});
