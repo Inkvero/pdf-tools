@@ -541,11 +541,23 @@ describe('the XMP declaration', () => {
     ['properties in the default namespace', `<rdf:Description rdf:about="">${Object.entries(FACTUR.props).map(([n, v]) => `<${n} xmlns="${FACTUR_X}">${v}</${n}>`).join('')}</rdf:Description>`],
     ['an unqualified nodeID (an ordinary attribute)', props(' nodeID="n"')],
     ['properties with xml:lang', props('', (n, v) => `<fx:${n} xml:lang="x-default">${v}</fx:${n}>`)],
+    ['another description about an absolute URI', `${props()}<rdf:Description rdf:about="uuid:3e8c" xmlns:fx="${FACTUR_X}"><fx:Note>x</fx:Note></rdf:Description>`],
+    ['an xmpMM history entry about the document, as some producers write it', props('', (n, v) => (n === 'Version' ? `<fx:Other><rdf:Seq><rdf:li><rdf:Description rdf:about=""><fx:Note>x</fx:Note></rdf:Description></rdf:li></rdf:Seq></fx:Other><fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
+    ['a typed node about another resource', `${props()}<fx:Thing rdf:about="uuid:1" xmlns:fx="${FACTUR_X}"><fx:DocumentType>ORDER</fx:DocumentType></fx:Thing>`],
+    ['a nested blank description', props('', (n, v) => (n === 'Version' ? `<fx:Other><rdf:Description><fx:Note>x</fx:Note></rdf:Description></fx:Other><fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
   ])('%s: the declaration is read', async (_name, description) => {
     expect((await report(xmpDoc(packetWith(description)))).eInvoice).toEqual(claim(FACTUR));
   });
 
   it.each([
+    ['a typed node about the document with another value', `${props()}<fx:Thing rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>ORDER</fx:DocumentType></fx:Thing>`],
+    ['xml:base on the description', props(' xml:base="http://example.com/x"')],
+    ['xml:base on rdf:RDF', `</rdf:RDF><rdf:RDF xml:base="http://example.com/x" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">${props()}`],
+    ['an rdf:about of white space only', `${props()}<rdf:Description rdf:about=" " xmlns:fx="${FACTUR_X}"><fx:DocumentType>ORDER</fx:DocumentType></rdf:Description>`],
+    ['an rdf:about that is a relative reference', `${props()}<rdf:Description rdf:about="#d" xmlns:fx="${FACTUR_X}"><fx:DocumentType>ORDER</fx:DocumentType></rdf:Description>`],
+    ['a description about the document nested in a property', props('', (n, v) => (n === 'Version' ? `<fx:Other><rdf:Description rdf:about=""><fx:DocumentType>ORDER</fx:DocumentType></rdf:Description></fx:Other><fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
+    ['one property twice with one value, in two languages', props('', (n, v) => `<fx:${n}>${v}</fx:${n}><fx:${n} xml:lang="de">${v}</fx:${n}>`)],
+    ['a description without rdf:about (a blank node, not the document)', `<rdf:Description xmlns:fx="${FACTUR_X}">${Object.entries(FACTUR.props).map(([n, v]) => `<fx:${n}>${v}</fx:${n}>`).join('')}</rdf:Description>`],
     ['a description with rdf:ID', props(' rdf:ID="d"')],
     ['a description with rdf:nodeID', props(' rdf:nodeID="d"')],
     ['a property with another attribute in the XML namespace', props('', (n, v) => `<fx:${n} xml:space="preserve">${v}</fx:${n}>`)],

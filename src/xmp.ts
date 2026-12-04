@@ -133,6 +133,14 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
     bound: string[];
     /** An rdf:Description about the document, directly under rdf:RDF. */
     about: boolean;
+    /**
+     * Where the element stands in RDF/XML: rdf:RDF, a node element, a property element whose content is a node
+     * (or text), a property element of parseType Resource (its content is property elements), content that is no
+     * RDF (a literal, or outside rdf:RDF).
+     */
+    role: 'rdf' | 'node' | 'property' | 'resource' | 'other';
+    /** The xml:lang in scope. */
+    lang: string;
   }
   const scope = new Map<string, string[]>([['xml', [XML_NAMESPACE]]]);
   const lookup = (prefix: string): string | undefined => scope.get(prefix)?.at(-1);
@@ -140,15 +148,17 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
     for (const p of bound) scope.get(p)!.pop();
   };
   const stack: Open[] = [];
-  const values = new Map<EInvoiceClaim['schema'], Map<Property, Set<string>>>();
-  const add = (schema: EInvoiceClaim['schema'], prop: string, value: string | null): boolean => {
+  const values = new Map<EInvoiceClaim['schema'], Map<Property, Map<string, string>>>();
+  const add = (schema: EInvoiceClaim['schema'], prop: string, value: string | null, lang: string): boolean => {
     if (!(PROPERTIES as readonly string[]).includes(prop)) return true;
     if (value === null) return false;
     let props = values.get(schema);
     if (!props) values.set(schema, (props = new Map()));
     let set = props.get(prop as Property);
-    if (!set) props.set(prop as Property, (set = new Set()));
-    set.add(value);
+    if (!set) props.set(prop as Property, (set = new Map()));
+    // One value in two languages is two statements for an RDF reader: not one value.
+    if (set.has(value) && set.get(value) !== lang) return false;
+    set.set(value, lang);
     return true;
   };
   let rdfRoots = 0;
@@ -198,16 +208,38 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
     }
     const isRdf = (x: { uri: string | null; local: string }, local: string): boolean => x.uri === RDF && x.local === local;
     if (isRdf(el, 'RDF')) rdfRoots += 1;
+    // xml:base anywhere moves relative references, rdf:about="" among them, to another resource.
+    if (attrs.some((a) => a.uri === XML_NAMESPACE && a.local === 'base')) return null;
+    const lang = attrs.find((a) => a.uri === XML_NAMESPACE && a.local === 'lang')?.value ?? parent?.lang ?? '';
+    const parseType = attrs.find((a) => a.uri === RDF && a.local === 'parseType')?.value;
+    const role: Open['role'] = isRdf(el, 'RDF')
+      ? 'rdf'
+      : parent === undefined || parent.role === 'other'
+        ? 'other'
+        : parent.role === 'rdf' || parent.role === 'property'
+          ? 'node'
+          : parseType === 'Resource'
+            ? 'resource'
+            : parseType === undefined
+              ? 'property'
+              : 'other';
+    if (role === 'node') {
+      // Any subject other than the document an absolute URI, so that it is never the document whatever the base.
+      for (const a of attrs) {
+        if (a.local === 'about' && (a.uri === RDF || a.uri === null) && a.value !== '' && !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(a.value)) return null;
+      }
+    }
+    // A node about the document: an rdf:Description or a typed node, wherever it stands, with rdf:about="" (RDF/XML
+    // still reads the unqualified about and ID of older writers as rdf:about and rdf:ID). Without an about it is
+    // a blank node, not the document.
     const about =
-      parent !== undefined &&
-      isRdf(parent, 'RDF') &&
-      isRdf(el, 'Description') &&
-      // RDF/XML still reads the unqualified about and ID of older writers as rdf:about and rdf:ID.
-      attrs.every((a) => !((a.uri === RDF || (a.uri === null && (a.local === 'about' || a.local === 'ID'))) && (a.local === 'ID' || a.local === 'nodeID' || (a.local === 'about' && a.value !== ''))));
+      role === 'node' &&
+      attrs.every((a) => !((a.uri === RDF || (a.uri === null && (a.local === 'about' || a.local === 'ID'))) && (a.local === 'ID' || a.local === 'nodeID' || (a.local === 'about' && a.value !== '')))) &&
+      attrs.some((a) => (a.uri === RDF || a.uri === null) && a.local === 'about');
     if (about) {
       for (const a of attrs) {
         const schema = a.uri === null ? undefined : SCHEMAS.get(a.uri);
-        if (schema && !add(schema, a.local, xmlValue(a.value, true))) return null;
+        if (schema && !add(schema, a.local, xmlValue(a.value, true), lang)) return null;
       }
     }
     if (parent?.about) {
@@ -215,18 +247,18 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
       if (schema && (PROPERTIES as readonly string[]).includes(el.local)) {
         // A plain value: the text up to the matching end tag, nothing in between, no attribute but xml:lang.
         const plain = !tag.selfClosing && following?.tag.name === `/${tag.name}` && attrs.every((a) => a.uri === XML_NAMESPACE && a.local === 'lang');
-        if (!plain || !add(schema, el.local, xmlValue(text, false))) return null;
+        if (!plain || !add(schema, el.local, xmlValue(text, false), lang)) return null;
       }
     }
     if (tag.selfClosing) unbind(bound);
-    else stack.push({ ...el, bound, about });
+    else stack.push({ ...el, bound, about, role, lang });
   }
   if (rdfRoots > 1 || values.size !== 1) return null;
   const [[schema, props]] = values;
   const one = (prop: Property): string | null | undefined => {
     const set = props.get(prop);
     if (!set) return null;
-    return set.size === 1 ? [...set][0] : undefined;
+    return set.size === 1 ? [...set.keys()][0] : undefined;
   };
   const claim: EInvoiceClaim = { schema, documentType: null, documentFileName: null, version: null, conformanceLevel: null };
   const fields: [Property, 'documentType' | 'documentFileName' | 'version' | 'conformanceLevel'][] = [
