@@ -754,7 +754,7 @@ describe('reader limits', () => {
         at += m.body.length + 1;
       }
       const pad = n - (header.length + 1) - at;
-      members[1].body = 'null' + ' '.repeat(pad);
+      members[1].body = `(${'x'.repeat(pad + 2)})`;
       return doc({ catalog: '/X 41 0 R', objectStreams: [{ num: 60, members }] });
     };
     expect((await report(sized(75_000_000), { limits })).files.complete).toBe(true);
@@ -1119,6 +1119,27 @@ describe('the canonical form of everything read on the way to the files', () => 
 
   it('an object header with leading zeros, of a file specification (pypdf warns at 64, fails at 70)', async () => {
     for (const zeros of [1, 64, 70]) expect((await report(edited(`\n${S} 0 obj\n`, `\n${'0'.repeat(zeros)}${S} 0 obj\n`))).files.complete).toBe(false);
+  });
+
+  it.each([
+    ['a reference with 16 spaces in the page tree (pypdf cannot open the file)', '/Kids [3 0 R]', `/Kids [3${sp(16)}0 R]`],
+    ['a count with 70 leading zeros in the page tree', '/Count 1', `/Count ${'0'.repeat(70)}1`],
+    ['a reference with a 41-digit generation in a page', '/Parent 2 0 R', `/Parent 2 ${'0'.repeat(41)} R`],
+    ['a page header with 70 leading zeros', '\n3 0 obj\n', `\n${'0'.repeat(70)}3 0 obj\n`],
+    ['a page tree header with 64 leading zeros', '\n2 0 obj\n', `\n${'0'.repeat(64)}2 0 obj\n`],
+  ])('%s: not complete, though the objects lead to no file', async (_name, from, to) => {
+    const r = await report(edited(from, to));
+    expect(r.files.files.length).toBeGreaterThan(0);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('the same in an object stream: not complete', async () => {
+    const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'a.xml' }] })).toString('latin1');
+    expect(t).toContain('/Kids [3 0 R]');
+    const plain = attachmentDoc({ attachments: [{ name: 'a.xml' }], objectStream: true });
+    expect((await report(plain)).files.complete).toBe(true);
+    const objects = [{ num: 2, body: `<< /Type /Pages /Kids [3${sp(16)}0 R] /Count 1 >>` }];
+    expect((await report(attachmentDoc({ attachments: [{ name: 'a.xml' }], objectStream: true, objects }))).files.complete).toBe(false);
   });
 
   it('a reference to an object found only inside a string, which no cross-reference entry lists: read, not complete', async () => {
@@ -1850,8 +1871,13 @@ describe('file-wide syntax: every definition, read or not, has one reading', () 
   const withObject = (body: string): Uint8Array => invoiceDoc(FACTUR, { objects: [{ num: 40, body }] });
 
   it('a further object written plainly: complete', async () => {
-    const r = await report(withObject('<< /A (text \\(x\\) \\101\\n) /B <41 42> /C [1 -2 +3 .5 4. -.5 3 0 R] /D true /E null >>'));
+    const r = await report(withObject('<< /A (text \\(x\\) \\101\\n) /B <41 42> /C [1 -2 3 .5 4.5 -.5 3 0 R] /D true /E null >>'));
     expect(r.files.complete).toBe(true);
+  });
+
+  it('a further object with a number written with a plus sign or ending in a point: not complete', async () => {
+    expect((await report(withObject('[+3]'))).files.complete).toBe(false);
+    expect((await report(withObject('[4.]'))).files.complete).toBe(false);
   });
 
   it('every escape the format defines: complete', async () => {
@@ -2725,7 +2751,7 @@ describe('a linearization dictionary pdf.js accepts', () => {
     const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
     const body = t.slice(0, t.lastIndexOf('\nxref\n') + 1).replace('%\xe2\xe3\xcf\xd3\n', `%\xe2\xe3\xcf\xd3\n50 0 obj\n<< /Linearized 1 /L 0000000000 /H [0 1] /E 1 /T 1 ${entries} >>\nendobj\n`);
     const bytes = Buffer.from(rebuildTable(body)).toString('latin1');
-    return latin1(bytes.replace('/L 0000000000', `/L ${String(bytes.length).padStart(10, '0')}`));
+    return latin1(bytes.replace('/L 0000000000', `/L ${String(bytes.length).padEnd(10, ' ')}`));
   };
 
   it('/N the number of pages and /O the page: complete', async () => {
@@ -2753,7 +2779,7 @@ describe('a linearization dictionary pdf.js accepts', () => {
 
   it('/L other than the file length (pdf.js does not take it for linearized): complete', async () => {
     const t = Buffer.from(linearized('/O 2 /N 7')).toString('latin1');
-    expect((await report(latin1(t.replace(/\/L \d{10}/, '/L 0000000001')))).files.complete).toBe(true);
+    expect((await report(latin1(t.replace(/\/L [\d ]{10}/, '/L 9999999999')))).files.complete).toBe(true);
   });
 });
 

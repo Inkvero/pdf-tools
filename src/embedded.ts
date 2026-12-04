@@ -299,13 +299,23 @@ const newestSizeOf = (reader: Reader): number => (typeof reader.trailer.Size ===
 function canonicalDefinition(reader: Reader, d: Definition): boolean {
   if (d.container) {
     const slot = reader.memberSlot(d);
-    return slot !== undefined && canonicalText(slot.data, 0, slot.first) && canonicalText(slot.data, slot.from, slot.to) && canonicalDefinition(reader, d.container);
+    if (slot === undefined || !canonicalText(slot.data, slot.from, slot.to)) return false;
+    // The object stream itself and its header of numbers, once for all its objects.
+    let container = canonicalContainers.get(d.container);
+    if (container === undefined) {
+      container = canonicalText(slot.data, 0, slot.first) && canonicalDefinition(reader, d.container);
+      canonicalContainers.set(d.container, container);
+    }
+    return container;
   }
   const b = reader.bytes;
   if (!canonicalHeader(b, d.offset)) return false;
   const obj = Buffer.from(b.buffer, b.byteOffset + d.offset, Math.min(32, b.length - d.offset)).indexOf('obj', 0, 'latin1');
   return obj >= 0 && canonicalText(b, d.offset + obj + 3, b.length);
 }
+
+/** Whether each object stream read is in the canonical form, with the header of numbers it begins with. */
+const canonicalContainers = new WeakMap<Definition, boolean>();
 
 /** The container: the profile, the cross-reference chain, the trailers, and object numbers. */
 function checkContainer(w: Walk, unresolved: number): void {
@@ -665,6 +675,9 @@ function* scanDefinitions(w: Walk, values: Values): Generator<void, { specs: Spe
     // A header written as every reader reads it: the numbers, then `obj`, with only spaces, tabs and ends of
     // line between them (pdf.js takes a vertical tab or a form feed as part of a token).
     if (!def.container && !plainHeader(reader.bytes, def.offset, def.num, def.gen)) incomplete('header');
+    // Every object in force in the canonical form, also one that leads to no file: a reader opening the file reads
+    // the page tree and the objects of an object stream it parses, and may refuse the file over any of them.
+    if (reader.inForce(def.num) === def && !canonicalDefinition(reader, def)) incomplete('form');
   }
   return { specs, specSeen, attached };
 }
