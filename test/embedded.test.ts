@@ -2744,3 +2744,23 @@ describe('a file specification the name tree lists, with no stream', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('an /EmbeddedFiles entry or name-tree node that is not a dictionary', () => {
+  const withTree = (tree: string, objects: { num: number; body: string }[] = []): Uint8Array =>
+    doc({
+      catalog: `/Names << /EmbeddedFiles ${tree} >>`,
+      objects: [{ num: 20, body: '<< /Type /Filespec /F (a.xml) /UF (a.xml) /EF << /F 21 0 R >> >>' }, { num: 21, dict: '/Type /EmbeddedFile', stream: '<a/>' }, ...objects],
+    });
+
+  it('/EmbeddedFiles null: complete (no reader lists anything)', async () => {
+    expect((await report(withTree('null'))).files.complete).toBe(true);
+  });
+
+  it.each([
+    ['/EmbeddedFiles an integer (pypdf warns)', '5', []],
+    ['a kid that is an integer (pypdf warns)', '<< /Kids [30 0 R 31 0 R] >>', [{ num: 30, body: '<< /Limits [(a.xml) (a.xml)] /Names [(a.xml) 20 0 R] >>' }, { num: 31, body: '7' }]],
+    ['a kid that leads to nothing (pypdf warns)', '<< /Kids [30 0 R 33 0 R] >>', [{ num: 30, body: '<< /Limits [(a.xml) (a.xml)] /Names [(a.xml) 20 0 R] >>' }]],
+  ])('%s', async (_name, tree, objects) => {
+    expect((await report(withTree(tree, objects))).files.complete).toBe(false);
+  });
+});
