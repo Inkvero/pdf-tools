@@ -180,7 +180,7 @@ const peek = (reader: Reader, v: PdfValue | undefined): PdfValue => {
   return x instanceof PdfRef ? null : x;
 };
 
-/** Whether the outline, if any, has items that are dictionaries, each reached once along /First and /Next. */
+/** Whether the outline, if any, has items that are dictionaries (not streams), each reached once along /First and /Next. */
 function* outlineLoops(reader: Reader, catalog: PdfDict, tick: () => boolean): Generator<void, boolean, void> {
   if (!catalog.has('Outlines')) return true;
   const root = peek(reader, catalog.get('Outlines'));
@@ -192,7 +192,7 @@ function* outlineLoops(reader: Reader, catalog: PdfDict, tick: () => boolean): G
     const v = stack.pop();
     if (v === undefined) continue;
     const item = peek(reader, v);
-    if (!(item instanceof PdfDict) || seen.has(item)) return false;
+    if (!(item instanceof PdfDict) || item.stream || seen.has(item)) return false;
     seen.add(item);
     stack.push(item.get('Next'), item.get('First'));
   }
