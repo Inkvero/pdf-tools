@@ -551,6 +551,7 @@ describe('the XMP declaration', () => {
     ['a property with another attribute in the XML namespace', props('', (n, v) => `<fx:${n} xml:space="preserve">${v}</fx:${n}>`)],
     ['a property with a lang attribute of another namespace', props(' xmlns:o="urn:o"', (n, v) => `<fx:${n} o:lang="en">${v}</fx:${n}>`)],
     ['a property written as an empty element', props('', (n) => `<fx:${n}/>`)],
+    ['one property name that starts with a colon, among the others', `<rdf:Description rdf:about="" xmlns="${FACTUR_X}" xmlns:fx="${FACTUR_X}">${Object.entries(FACTUR.props).map(([n, v], i) => (i === 0 ? `<:${n}>${v}</:${n}>` : `<fx:${n}>${v}</fx:${n}>`)).join('')}</rdf:Description>`],
     ['a property name that starts with a colon (not a qualified name)', `<rdf:Description rdf:about="">${Object.entries(FACTUR.props).map(([n, v]) => `<:${n} xmlns="${FACTUR_X}">${v}</:${n}>`).join('')}</rdf:Description>`],
   ])('%s: no declaration', async (_name, description) => {
     expect((await report(xmpDoc(packetWith(description)))).eInvoice).toBeNull();
