@@ -997,6 +997,50 @@ describe('structure rules, each on its own', () => {
   });
 });
 
+describe('names as every reader shows them, byte by byte', () => {
+  const named = (text: string) => attachmentDoc({ attachments: [{ name: text, mediaType: null, content: 'x', plain: true }], noAF: true });
+  const written = (str: string) => attachmentDoc({ attachments: [{ name: 'n', f: str, uf: str, key: str, mediaType: null, content: 'x', plain: true }], noAF: true });
+
+  it.each([
+    ['PDFDocEncoding codes', 'x\u0018\u001f\u0080\u009e ¬.xml', 'x˘˜•ž€¬.xml'],
+    ['a first byte FE that is no byte order mark', 'þab.xml', 'þab.xml'],
+    ['a first byte FF that is no byte order mark', 'ÿab.xml', 'ÿab.xml'],
+    ['a first byte EF that is no byte order mark', 'ïab.xml', 'ïab.xml'],
+    ['a third byte BF', 'ab¿.xml', 'ab¿.xml'],
+    ['a space', 'a b.xml', 'a b.xml'],
+    ['a tilde', 'a~b.xml', 'a~b.xml'],
+    ['the PDFDocEncoding code 18 alone', 'x\u0018.xml', 'x˘.xml'],
+    ['the PDFDocEncoding code 1F alone', 'x\u001f.xml', 'x˜.xml'],
+    ['bytes BB BF after another first byte', 'x\u00bb\u00bf.xml', 'x»¿.xml'],
+    ['EF, then a byte other than BB, then BF', '\u00efa\u00bf.xml', 'ïa¿.xml'],
+    ['EF BB, then a byte other than BF', '\u00ef\u00bbx.xml', 'ï»x.xml'],
+  ])('%s: shown as it is, complete', async (_name, text, shown) => {
+    const r = await report(named(text));
+    expect(r.files.files[0].name).toBe(shown);
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('a space in a name of UTF-16BE: complete', async () => {
+    const r = await report(written(utf16Hex('ä b.xml')));
+    expect(r.files.files[0].name).toBe('ä b.xml');
+    expect(r.files.complete).toBe(true);
+  });
+
+  it.each([
+    ['a backslash', '(a\\\\b.xml)'],
+    ['a slash', '(a/b.xml)'],
+    ['a backslash alone', '(\\\\)'],
+    ['a slash alone', '(/)'],
+    ['DEL in UTF-16BE', utf16Hex('a\u007fb.xml')],
+    ['a C1 control in UTF-16BE', utf16Hex('a\u009fb.xml')],
+    ['a UTF-16LE byte order mark before bytes that are no NUL', '<FFFE4142>'],
+  ])('%s: not complete', async (_name, str) => {
+    const r = await report(written(str));
+    expect(r.files.files).toHaveLength(1);
+    expect(r.files.complete).toBe(false);
+  });
+});
+
 describe('readEmbeddedFiles', () => {
   it('returns a fresh copy each call', async () => {
     const pdf = await open(invoiceDoc(FACTUR));
