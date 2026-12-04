@@ -16,7 +16,7 @@ import { endsToken, offsetsOf, firstAtLeast, intAt, isDelimiter, isDigit, isWhit
 import { decryptStream, openSecurity, revisionOf, type SecurityHandler } from './crypt.ts';
 import { damaged, PdfToolsError } from './errors.ts';
 import { decode, filtersOf } from './filters.ts';
-import { Lexer, mergeEnds, pdfNumber, plainGap, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
+import { Lexer, mergeEnds, pdfNumber, plainGap, spaceOnly, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
 import { isName, PdfDict, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
@@ -1420,6 +1420,9 @@ export class Reader {
         // it, or holds a nested stream, is one pdf.js gives up on.
         const slotEnd = i + 1 < pairs.length ? first + pairs[i + 1][1] : data.length;
         odd = r.odd || r.nestedStream || r.valueEnd > slotEnd;
+        // Anything but white space after the value in its slot: pdf.js ignores it, MuPDF fails on the stream (a
+        // top-level object would lack its `endobj`).
+        if (r.valueEnd <= slotEnd && !spaceOnly(data, r.valueEnd, slotEnd)) irregular = true;
       } catch (error) {
         if (error instanceof PdfToolsError) throw error;
         throw damaged('an object in an object stream cannot be read', d.offset);
