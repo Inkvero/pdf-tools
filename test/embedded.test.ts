@@ -506,6 +506,15 @@ describe('when the report is not complete', () => {
     expect(r.files.complete).toBe(false);
   });
 
+  it('a negative stream /Length: the data is measured up to endstream', async () => {
+    const bytes = attachmentDoc({ attachments: [{ name: 'factur-x.xml', plain: true }], xmp: invoiceXmp() });
+    const text = Buffer.from(bytes).toString('latin1');
+    const r = await report(latin1(text.replace(`/Length ${XML_SIZE} >>`, '/Length -1 >>')));
+    // Up to endstream, with the end of line before it, as a reader that looks for endstream reads it.
+    expect(r.files.files[0].size).toBe(XML_SIZE + 1);
+    expect(r.files.complete).toBe(false);
+  });
+
   it('a catalog with a repeated /Names', async () => {
     const r = await report(invoiceDoc(FACTUR, { catalog: '/Names << >>' }));
     expect(r.files.complete).toBe(false);
@@ -1081,6 +1090,12 @@ describe('each rule of completeness, on its own', () => {
     ['an object nothing refers to whose header gives another generation than its entry', () => edit(one({}, { objects: [{ num: 45, body: '<< >>' }] }), '\n45 0 obj', '\n45 1 obj')],
     ['an object read with an earlier definition (an update rewrites /AF as it was)', () => appendUpdate(one(), { objects: [{ num: 11, body: `[${S0}]` }] })],
     ['a /UF of more than 4 096 bytes next to a short /F', () => one({ uf: `(${'u'.repeat(4097)})` })],
+    ['a name of exactly 4 096 bytes as written, a hex string with a character that is not a hex digit', () => one({ f: `<${'41'.repeat(2047)}4G>`, uf: `<${'41'.repeat(2047)}4G>`, key: `<${'41'.repeat(2047)}4G>` })],
+    [
+      '/Limits whose low end is not a string',
+      () => one({ inNameTree: false }, { noNames: true, catalog: `/Names << /EmbeddedFiles << /Kids [40 0 R] >> >>`, objects: [{ num: 40, body: `<< /Limits [1 {{factur-x.xml}}] /Names [{{factur-x.xml}} ${S0}] >>` }] }),
+    ],
+    ['a /Params date that is not a string', () => one({ streamExtra: '/Params << /ModDate 5 >>' })],
     [
       '/Limits of three strings',
       () => one({ inNameTree: false }, { noNames: true, catalog: `/Names << /EmbeddedFiles << /Kids [40 0 R] >> >>`, objects: [{ num: 40, body: `<< /Limits [{{factur-x.xml}} {{factur-x.xml}} {{z}}] /Names [{{factur-x.xml}} ${S0}] >>` }] }),
@@ -1570,6 +1585,7 @@ describe('file-wide syntax: every definition, read or not, has one reading', () 
     ['a key that is not a name', '<< 1 2 /A 3 >>'],
     ['R glued to the generation', '[3 0R]'],
     ['a reference with a real number', '[3.0 0 R]'],
+    ['a reference with a sign', '[+3 0 R]'],
     ['a number with two points', '[1.2.3]'],
     ['a number with two signs', '[--1]'],
     ['a sign alone', '[- 1]'],
