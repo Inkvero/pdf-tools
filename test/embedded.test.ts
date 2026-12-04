@@ -2561,3 +2561,21 @@ describe('how the /EmbeddedFiles name tree is written', () => {
     expect(r.files.complete).toBe(true);
   });
 });
+
+describe('a file attachment annotation shows a file every reader must agree on', () => {
+  const withAnnot = (fs: string): Uint8Array => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const body = t.slice(0, t.lastIndexOf('\nxref\n') + 1);
+    return rebuildTable(body.replace('/Resources << >>', `/Resources << >> /Annots [<< /Type /Annot /Subtype /FileAttachment /Rect [0 0 1 1] /FS ${fs} >>]`));
+  };
+
+  it('its /FS is the invoice file specification: complete', async () => {
+    const r = await report(withAnnot(`${specNum(0)} 0 R`));
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('its /FS has an empty /EF (pdf.js shows a file with no data, the library lists none)', async () => {
+    const r = await report(withAnnot('<< /Type /Filespec /F (x) /UF (x) /EF << >> >>'));
+    expect(r.files.complete).toBe(false);
+  });
+});
