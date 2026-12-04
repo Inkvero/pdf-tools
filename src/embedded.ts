@@ -18,6 +18,7 @@
 // Every such rule is conservative: when in doubt the report is not complete.
 
 import { PdfToolsError } from './errors.ts';
+import { canonicalHeader, canonicalText } from './canonical.ts';
 import { inflateWhole } from './filters.ts';
 import { plainIntegers, type Definition, type Reader } from './reader.ts';
 import { plainText, printableAscii, stringBytes, textOf } from './text.ts';
@@ -291,6 +292,21 @@ class StringText implements Text {
 /** The newest trailer's /Size, or -1. */
 const newestSizeOf = (reader: Reader): number => (typeof reader.trailer.Size === 'number' ? reader.trailer.Size : -1);
 
+/**
+ * Whether a definition is written in the canonical form (see canonical.ts): its header and its text, or for a
+ * member of an object stream its slot and the header of the stream.
+ */
+function canonicalDefinition(reader: Reader, d: Definition): boolean {
+  if (d.container) {
+    const slot = reader.memberSlot(d);
+    return slot !== undefined && canonicalText(slot.data, 0, slot.first) && canonicalText(slot.data, slot.from, slot.to) && canonicalDefinition(reader, d.container);
+  }
+  const b = reader.bytes;
+  if (!canonicalHeader(b, d.offset)) return false;
+  const obj = Buffer.from(b.buffer, b.byteOffset + d.offset, Math.min(32, b.length - d.offset)).indexOf('obj', 0, 'latin1');
+  return obj >= 0 && canonicalText(b, d.offset + obj + 3, b.length);
+}
+
 /** The container: the profile, the cross-reference chain, the trailers, and object numbers. */
 function checkContainer(w: Walk, unresolved: number): void {
   const { reader, incomplete } = w;
@@ -353,6 +369,9 @@ function checkContainer(w: Walk, unresolved: number): void {
   if (!reader.entriesExact()) incomplete('xref-offset');
   // A cross-reference stream the entries in force do not list: qpdf warns.
   if (!reader.xrefStreamsListed()) incomplete('xref-stream');
+  // The trailers and cross-reference streams of the chain in the canonical form.
+  const chain = reader.chainTexts();
+  if (chain.trailers.some((at) => !canonicalText(reader.bytes, at, reader.bytes.length, true)) || chain.streams.some((d) => !canonicalDefinition(reader, d))) incomplete('form');
 }
 
 /** The catalog the trailers name, and the pages as pdf.js reads them when it opens the file. Returns the catalog's holder. */
@@ -890,6 +909,8 @@ function* checkAgreement(
       continue;
     }
     // (An undecodable definition is counted as unresolved: 'unresolved'.)
+    // Written in the canonical form, within the windows and limits of every reader's tokenizer.
+    if (!canonicalDefinition(reader, primary[0])) incomplete('form');
     // The object stream that holds it: its data said to be in another file is not read by pdf.js.
     const container = primary[0].container?.value;
     // (A /Length that does not fit the data, or is not written in digits, is refused for every stream above.)

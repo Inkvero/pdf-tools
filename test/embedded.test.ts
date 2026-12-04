@@ -1081,6 +1081,66 @@ describe('names as every reader shows them, byte by byte', () => {
   });
 });
 
+describe('the canonical form of everything read on the way to the files', () => {
+  const sp = (n: number) => ' '.repeat(n);
+  /** The invoice with `from` replaced by `to` in its text (offsets after it rebuilt). */
+  const edited = (from: string, to: string, more: Partial<Parameters<typeof attachmentDoc>[0]> = {}): Uint8Array => {
+    const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'a.xml' }], ...more })).toString('latin1');
+    expect(t).toContain(from);
+    return rebuildTable(t.slice(0, t.lastIndexOf('\nxref\n') + 1).replace(from, to));
+  };
+  const S = specNum(0);
+  const T = streamNum(0);
+
+  it('as producers write it, with up to 8 bytes of white space between tokens, reals and one comment: complete', async () => {
+    expect((await report(edited(`/Names [(a.xml) ${S} 0 R]`, `/Names [(a.xml)${sp(8)}${S} 0 R]`))).files.complete).toBe(true);
+    expect((await report(edited('/Type /Filespec', '/Type /Filespec /X [.5 -3.25 0 0.0 1234567890.123456789] %c\n'))).files.complete).toBe(true);
+  });
+
+  it.each([
+    ['a reference with 16 spaces between its parts, in the name tree (pypdf reads references within 20 bytes)', `/Names [(a.xml) ${S} 0 R]`, `/Names [(a.xml) ${S}${sp(16)}0 R]`],
+    ['a reference with two spaces between its parts', `/Names [(a.xml) ${S} 0 R]`, `/Names [(a.xml) ${S}  0 R]`],
+    ['a reference split by line ends, in /EF', `/F ${T} 0 R`, `/F ${T}\n\n\n\n0\r\n\r\nR`],
+    ['a reference whose generation has 41 digits', `/F ${T} 0 R`, `/F ${T} ${'0'.repeat(41)} R`],
+    ['a number of 48 characters in the file specification (pypdf refuses it)', '/Type /Filespec', `/Type /Filespec /X ${'0'.repeat(47)}1`],
+    ['a real number of 50 characters', '/Type /Filespec', `/Type /Filespec /X 0.${'0'.repeat(47)}1`],
+    ['a number with a leading zero', '/Type /Filespec', '/Type /Filespec /X 007'],
+    ['a number with a plus sign', '/Type /Filespec', '/Type /Filespec /X +7'],
+    ['a number ending in a point', '/Type /Filespec', '/Type /Filespec /X 7.'],
+    ['a run of 9 spaces', '/Type /Filespec', `/Type${sp(9)}/Filespec`],
+    ['a tab between tokens', '/Type /Filespec', '/Type\t/Filespec'],
+    ['three comments in one object', '/Type /Filespec', '/Type %a\n%b\n%c\n/Filespec'],
+    ['1 001 comments before one value (pypdf stops at 1 000)', '/Type /Filespec', `/Type ${'%c\n'.repeat(1001)}/Filespec`],
+  ])('%s: not complete', async (_name, from, to) => {
+    const r = await report(edited(from, to));
+    expect(r.files.files.length).toBeGreaterThan(0);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an object header with leading zeros, of a file specification (pypdf warns at 64, fails at 70)', async () => {
+    for (const zeros of [1, 64, 70]) expect((await report(edited(`\n${S} 0 obj\n`, `\n${'0'.repeat(zeros)}${S} 0 obj\n`))).files.complete).toBe(false);
+  });
+
+  it('a reference with 16 spaces between its parts, in an object stream', async () => {
+    const plain = attachmentDoc({ attachments: [{ name: 'a.xml', ef: `<< /F $S${sp(1)}0 R >>` }], objectStream: true });
+    const spread = attachmentDoc({ attachments: [{ name: 'a.xml', ef: `<< /F $S${sp(16)}0 R >>` }], objectStream: true });
+    expect((await report(plain)).files.complete).toBe(true);
+    expect((await report(spread)).files.complete).toBe(false);
+  });
+
+  it('a trailer /Root with 16 spaces between its parts (pypdf warns and looks for the catalog)', async () => {
+    const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'a.xml' }] })).toString('latin1');
+    const at = t.lastIndexOf('trailer');
+    expect((await report(latin1(t.slice(0, at) + t.slice(at).replace('/Root 1 0 R', `/Root 1${sp(16)}0 R`)))).files.complete).toBe(false);
+  });
+
+  it('every reference form the syntax rules list as refused, in a file specification', async () => {
+    for (const ref of [`${T} 0.0 R`, `${T} +0 R`, `+${T} 0 R`, `${T}.0 0 R`, `${T} 00 R`, `0${T} 0 R`]) {
+      expect((await report(edited(`/F ${T} 0 R`, `/F ${ref}`))).files.complete).toBe(false);
+    }
+  });
+});
+
 describe('readEmbeddedFiles', () => {
   it('returns a fresh copy each call', async () => {
     const pdf = await open(invoiceDoc(FACTUR));
@@ -1970,7 +2030,6 @@ describe('the trailer /Size', () => {
 
   it.each([
     ['without spaces', (n: string) => `<</Root 1 0 R/Size ${n}>>`],
-    ['with a tab before the value', (n: string) => `<< /Size\t${n} /Root 1 0 R >>`],
     ['with CR LF before the value', (n: string) => `<< /Size\r\n${n} /Root 1 0 R >>`],
     ['with a comment after the value', (n: string) => `<< /Size ${n}%c\n/Root 1 0 R >>`],
     ['before a string, an array and a dictionary', (n: string) => `<< /Size ${n}/ID[<00><00>]/Root 1 0 R/X(a)/Y${n}<<>> >>`],
@@ -2301,7 +2360,7 @@ describe('the newest trailer names the catalog', () => {
   it('an older trailer without /Root, as in the main trailer of a linearized file: complete', async () => {
     const page = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>';
     const base = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
-    const older = latin1(base.replace('/Root 1 0 R', ' '.repeat(11)));
+    const older = latin1(base.slice(0, base.lastIndexOf('trailer')) + base.slice(base.lastIndexOf('trailer')).replace('/Root 1 0 R', ''));
     const r = await report(appendUpdate(older, { objects: [{ num: 3, body: page }] }));
     expect(r.files.complete).toBe(true);
   });

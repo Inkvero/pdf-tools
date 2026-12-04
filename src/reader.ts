@@ -119,6 +119,8 @@ interface Section {
   offset: number;
   entries: Map<number, Entry>;
   trailer: PdfDict | undefined;
+  /** For a table: where its `trailer` keyword is. */
+  trailerAt?: number;
   /** For a table: the cross-reference stream its /XRefStm names (a hybrid-reference file). */
   hybrid?: Section;
 }
@@ -683,7 +685,10 @@ export class Reader {
       if (value instanceof PdfDict && (!value.has('Size') || !plainIntegers(value, this.bytes.subarray(at, valueEnd), ['Size', 'Prev', 'XRefStm']))) this.trailerSize = true;
       if (value instanceof PdfDict) {
         const table = this.sections.at(-1);
-        if (!standalone && table && table.kind === 'table' && !table.trailer && table.offset < at) table.trailer = value;
+        if (!standalone && table && table.kind === 'table' && !table.trailer && table.offset < at) {
+          table.trailer = value;
+          table.trailerAt = at;
+        }
         else this.standaloneTrailers.push({ offset: at, dict: value });
         this.addTargets(value);
         return end;
@@ -1229,6 +1234,59 @@ export class Reader {
       if (d && d.container !== container) return false;
     }
     return true;
+  }
+
+  /**
+   * The texts of the cross-reference chain the description reads: where each table's trailer starts (after its
+   * keyword), and each cross-reference stream's definition.
+   */
+  chainTexts(): { trailers: number[]; streams: Definition[] } {
+    const trailers: number[] = [];
+    const streams: Definition[] = [];
+    for (const sec of this.chainSections) {
+      if (sec.kind === 'table' && sec.trailerAt !== undefined) trailers.push(sec.trailerAt + 7);
+      const d = sec.kind === 'stream' ? this.defsAt.get(sec.offset) : undefined;
+      if (d) streams.push(d);
+    }
+    return { trailers, streams };
+  }
+
+  private readonly decodedContainers = new Map<Definition, { data: Uint8Array; first: number; starts: number[] } | null>();
+
+  /**
+   * For a member of an object stream: the decoded data of the stream, where its header ends, and where the member's
+   * slot starts and ends (decoded again, once per stream, for the few members the description reads).
+   */
+  memberSlot(d: Definition): { data: Uint8Array; first: number; from: number; to: number } | undefined {
+    const c = d.container;
+    if (!c || d.index === undefined || !(c.value instanceof PdfDict) || !c.value.stream) return undefined;
+    let known = this.decodedContainers.get(c);
+    if (known === undefined) {
+      known = null;
+      try {
+        const data = this.streamData(c, c.value);
+        const first = this.resolve(c.value.get('First'));
+        const n = this.resolve(c.value.get('N'));
+        if (typeof first === 'number' && typeof n === 'number') {
+          const starts: number[] = [];
+          let at = 0;
+          for (let i = 0; i < n; i += 1) {
+            const num = intAt(data, skipSpace(data, at), 10);
+            const off = num && intAt(data, skipSpace(data, num.end), 10);
+            if (!num || !off) break;
+            starts.push(first + off.value);
+            at = off.end;
+          }
+          known = { data, first, starts };
+        }
+      } catch (error) {
+        if (!(error instanceof PdfToolsError)) throw error;
+      }
+      this.decodedContainers.set(c, known);
+    }
+    if (!known || d.index >= known.starts.length) return undefined;
+    const to = d.index + 1 < known.starts.length ? known.starts[d.index + 1] : known.data.length;
+    return { data: known.data, first: known.first, from: known.starts[d.index], to };
   }
 
   /** The definition read with its header at `offset`, if any. */
