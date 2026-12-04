@@ -1805,3 +1805,30 @@ describe('/Size and names, further', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('an object whose whole value is a reference', () => {
+  /** An invoice whose object stream holds the name tree, the file specification and one more member. */
+  const streamDoc = (member: string): Uint8Array =>
+    doc({
+      catalog: ' /Names << /EmbeddedFiles 10 0 R >>',
+      objects: [{ num: 21, dict: '/Type /EmbeddedFile /Subtype /text#2Fxml', stream: 'abc' }],
+      objectStreams: [{ num: 60, members: [{ num: 10, body: '<< /Names [(a.xml) 20 0 R] >>' }, { num: 20, body: '<< /Type /Filespec /F (a.xml) /UF (a.xml) /EF << /F 21 0 R >> >>' }, { num: 22, body: member }] }],
+    });
+
+  it('nothing refers to it (qpdf expects endobj after the number)', async () => {
+    const r = await report(invoiceDoc(FACTUR, { objects: [{ num: 40, body: '3 0 R' }] }));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a member of an object stream (pypdf cannot open the file)', async () => {
+    expect((await report(streamDoc('[3 0 R]'))).files.complete).toBe(true);
+    const r = await report(streamDoc('3 0 R'));
+    expect(r.files.files.map((f) => f.name)).toEqual(['a.xml']);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('on the way to the file: the name tree given through such an object', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], catalog: ' /Names 45 0 R', noNames: true, objects: [{ num: 45, body: '46 0 R' }, { num: 46, body: '<< /EmbeddedFiles 10 0 R >>' }] }));
+    expect(r.files.complete).toBe(false);
+  });
+});
