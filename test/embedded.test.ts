@@ -1726,6 +1726,14 @@ describe('the trailer /Size', () => {
     expect(r.files.complete).toBe(false);
   });
 
+  it('a comment between /Size and its value in the newest trailer', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const size = sizeOf(t);
+    const at = t.lastIndexOf('trailer');
+    const r = await report(latin1(t.slice(0, at) + t.slice(at).replace(size[0], `/Size%c\n${size[1]}`)));
+    expect(r.files.complete).toBe(false);
+  });
+
   it('an update whose /Prev has a plus sign', async () => {
     const base = invoiceDoc(FACTUR);
     const text = Buffer.from(base).toString('latin1');
@@ -1985,7 +1993,7 @@ describe('one form: names, gaps, object streams, the ending and /Size', () => {
     ['a name with # before one hex digit and a character that is not one', '<< /A#4z 1 >>'],
     ['a name ending in #', '<< /A# 1 >>'],
   ])('%s, in an object nothing refers to', async (_name, body) => {
-    expect((await report(withObject('<< /A#41 1 >>'))).files.complete).toBe(true);
+    expect((await report(withObject('<< /A#41 1 /B#30 2 /C#0F 3 >>'))).files.complete).toBe(true);
     const r = await report(withObject(body));
     expect(r.files.complete).toBe(false);
   });
@@ -2600,6 +2608,14 @@ describe('more structure readers warn about', () => {
   it('a reference to an object number above 8388607 (MuPDF warns when it parses the object, as it parses a whole object stream)', async () => {
     expect((await report(invoiceDoc(FACTUR, { xref: 'stream', objects: [{ num: 40, body: '[3 0 R]' }] }))).files.complete).toBe(true);
     expect((await report(invoiceDoc(FACTUR, { xref: 'stream', objects: [{ num: 40, body: '[3 0 R 8388610 0 R]' }] }))).files.complete).toBe(false);
+    // The boundary: 8388607 is the highest number MuPDF takes.
+    expect((await report(invoiceDoc(FACTUR, { xref: 'stream', objects: [{ num: 40, body: '[3 0 R 8388607 0 R]' }] }))).files.complete).toBe(true);
+    expect((await report(invoiceDoc(FACTUR, { xref: 'stream', objects: [{ num: 40, body: '[3 0 R 8388608 0 R]' }] }))).files.complete).toBe(false);
+  });
+
+  it('a reference with the generation 65535 (it marks a free entry)', async () => {
+    expect((await report(doc({ objects: [{ num: 4, body: '[99 65534 R]' }] }))).files.complete).toBe(true);
+    expect((await report(doc({ objects: [{ num: 4, body: '[99 65535 R]' }] }))).files.complete).toBe(false);
   });
 
   it('a reference with a generation above 65535, in a file without embedded files', async () => {
