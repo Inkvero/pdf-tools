@@ -855,6 +855,148 @@ describe('long and shared values', () => {
   });
 });
 
+describe('structure rules, each on its own', () => {
+  /** The invoice as text, and its last cross-reference table and trailer. */
+  const base = (): string => Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+  const lastTable = (t: string): number => t.lastIndexOf('\nxref\n') + 1;
+  const complete = async (bytes: Uint8Array | string): Promise<boolean> => (await report(typeof bytes === 'string' ? latin1(bytes) : bytes)).files.complete;
+
+  it('the highest object number at a third of the file length is not complete; just below it, complete (qpdf)', async () => {
+    // Object n is the highest: the file is padded so that a third of its length is n, then n + 1.
+    const make = (n: number, pad: number): string => Buffer.from(invoiceDoc(FACTUR, { objects: [{ num: 40, body: `(${'x'.repeat(pad)})` }, { num: n, body: 'null' }] })).toString('latin1');
+    const n = Math.floor(make(1000, 0).length / 3) + 50;
+    const sized = (third: number): string => {
+      for (let pad = 0; ; pad += 1) {
+        const t = make(n, pad);
+        if (Math.floor(t.length / 3) === third) return t;
+      }
+    };
+    expect(await complete(sized(n + 1))).toBe(true);
+    expect(await complete(sized(n))).toBe(false);
+  });
+
+  it('/Limits whose high end is not a string', async () => {
+    const bytes = attachmentDoc({
+      attachments: [{ name: 'a.xml', inNameTree: false }],
+      noNames: true,
+      catalog: '/Names << /EmbeddedFiles << /Kids [30 0 R] >> >>',
+      objects: [{ num: 30, body: `<< /Limits [{{a.xml}} 1] /Names [{{a.xml}} ${specNum(0)} 0 R] >>` }],
+    });
+    expect(await complete(bytes)).toBe(false);
+  });
+
+  it('Flate data without its checksum: measured as far as it goes, not complete', async () => {
+    const z = flate(INVOICE_XML);
+    const r = await report(attachmentDoc({ attachments: [{ name: 'a.xml', raw: z.subarray(0, z.length - 4) }] }));
+    expect(r.files.files[0].size).toBe(XML_SIZE);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a control byte inside a literal string, in an object nothing refers to: complete', async () => {
+    expect(await complete(invoiceDoc(FACTUR, { objects: [{ num: 40, body: '<< /A (a\u0001b\u007fc) >>' }] }))).toBe(true);
+  });
+
+  it('streams whose keyword is followed by CR LF: complete', async () => {
+    const t = base();
+    const body = t.slice(0, lastTable(t)).replaceAll('>>\nstream\n', '>>\nstream\r\n');
+    expect(await complete(rebuildTable(body))).toBe(true);
+  });
+
+  it('a /Prev given by reference', async () => {
+    const t = base();
+    const prev = Number(/startxref\n(\d+)/.exec(t.slice(t.lastIndexOf('startxref')))![1]);
+    const size = Number(/\/Size (\d+)/.exec(t.slice(t.lastIndexOf('trailer')))![1]);
+    const obj = `${size} 0 obj\n${prev}\nendobj\n`;
+    const update = (p: string) => `${t}${obj}xref\n${size} 1\n${String(t.length).padStart(10, '0')} 00000 n \ntrailer\n<< /Size ${size + 1} /Root 1 0 R /Prev ${p} >>\nstartxref\n${t.length + obj.length}\n%%EOF\n`;
+    expect(await complete(update(String(prev)))).toBe(true);
+    expect(await complete(update(`${size} 0 R`))).toBe(false);
+  });
+
+  it('a cross-reference stream whose number an update gives to another object (qpdf warns)', async () => {
+    const bytes = invoiceDoc(FACTUR, { xref: 'stream' });
+    const t = Buffer.from(bytes).toString('latin1');
+    const num = Number(/(\d+) 0 obj\n<< \/Type \/XRef/.exec(t)![1]);
+    expect(await complete(appendUpdate(bytes, { objects: [{ num: num + 1, body: 'null' }] }))).toBe(true);
+    expect(await complete(appendUpdate(bytes, { objects: [{ num, body: 'null' }] }))).toBe(false);
+  });
+
+  it.each([
+    ['CR LF', ' n\r\n', true],
+    ['tab LF', ' n\t\n', false],
+    ['CR CR', ' n\r\r', false],
+    ['LF LF', ' n\n\n', false],
+  ])('cross-reference entries ended by %s', async (_name, end, expected) => {
+    const t = base();
+    const at = lastTable(t);
+    const trailer = t.indexOf('trailer', at);
+    expect(await complete(t.slice(0, at) + t.slice(at, trailer).replaceAll(' n \n', end) + t.slice(trailer))).toBe(expected);
+  });
+
+  it('a tab between the offset and the generation of an entry', async () => {
+    const t = base();
+    const at = lastTable(t);
+    const m = /\n(\d{10}) (00000 n)/.exec(t.slice(at))!;
+    const i = at + m.index;
+    expect(await complete(`${t.slice(0, i)}\n${m[1]}\t${m[2]}${t.slice(i + m[0].length)}`)).toBe(false);
+  });
+
+  it('a comment line before trailer, in the cross-reference table', async () => {
+    const t = base();
+    const at = t.indexOf('trailer', lastTable(t));
+    expect(await complete(`${t.slice(0, at)}%c\n${t.slice(at)}`)).toBe(false);
+  });
+
+  it('a trailer with a key without a value (pdf.js and qpdf read it differently)', async () => {
+    const t = base();
+    const at = t.lastIndexOf('trailer');
+    expect(await complete(t.slice(0, at) + t.slice(at).replace('/Root 1 0 R', '/Root 1 0 R /X'))).toBe(false);
+  });
+
+  it('an older cross-reference stream without /Size', async () => {
+    const bytes = invoiceDoc(FACTUR, { xref: 'stream' });
+    const plain = Buffer.from(appendUpdate(bytes, { objects: [{ num: 3, body: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>' }] })).toString('latin1');
+    expect(await complete(plain)).toBe(true);
+    expect(await complete(plain.replace(/(<< \/Type \/XRef )\/Size/, '$1/Xize'))).toBe(false);
+  });
+
+  it.each([
+    ['below the numbers its table lists', -2],
+    ['equal to the highest number its table lists', -1],
+  ])('an older trailer whose /Size is %s, under a newest /Size that covers them', async (_name, by) => {
+    const t = base();
+    const size = Number(/\/Size (\d+)/.exec(t.slice(t.lastIndexOf('trailer')))![1]);
+    const prev = Number(/startxref\n(\d+)/.exec(t.slice(t.lastIndexOf('startxref')))![1]);
+    const older = (s: number) => t.slice(0, t.lastIndexOf('trailer')) + t.slice(t.lastIndexOf('trailer')).replace(`/Size ${size}`, `/Size ${String(s).padStart(String(size).length, ' ')}`);
+    const update = (s: number) => {
+      const o = older(s);
+      return `${o}xref\n0 0\ntrailer\n<< /Size ${size} /Root 1 0 R /Prev ${prev} >>\nstartxref\n${o.length}\n%%EOF\n`;
+    };
+    expect(await complete(update(size))).toBe(true);
+    expect(await complete(update(size + by))).toBe(false);
+  });
+
+  it('an /XRefStm that points at a blank line before its stream', async () => {
+    const hybrid = (shift: number): string => {
+      const t = base();
+      const prev = Number(/startxref\n(\d+)/.exec(t.slice(t.lastIndexOf('startxref')))![1]);
+      const num = Number(/\/Size (\d+)/.exec(t.slice(t.lastIndexOf('trailer')))![1]);
+      const before = `${t}\n`;
+      const at = before.length;
+      const row = String.fromCharCode(1, (at >>> 24) & 255, (at >>> 16) & 255, (at >>> 8) & 255, at & 255, 0, 0);
+      const stream = `${num} 0 obj\n<< /Type /XRef /Size ${num + 1} /W [1 4 2] /Index [${num} 1] /Length 7 >>\nstream\n${row}\nendstream\nendobj\n`;
+      return `${before}${stream}xref\n0 0\ntrailer\n<< /Size ${num + 1} /Root 1 0 R /Prev ${prev} /XRefStm ${at + shift} >>\nstartxref\n${at + stream.length}\n%%EOF\n`;
+    };
+    expect(await complete(hybrid(0))).toBe(true);
+    expect(await complete(hybrid(-1))).toBe(false);
+  });
+
+  it('an object stream of another /Type (pypdf does not read it)', async () => {
+    const members = [{ num: 41, body: '<< >>' }];
+    expect(await complete(doc({ catalog: '/X 41 0 R', objectStreams: [{ num: 60, members }] }))).toBe(true);
+    expect(await complete(doc({ catalog: '/X 41 0 R', objectStreams: [{ num: 60, members, untyped: true, extra: '/Type /XObject' }] }))).toBe(false);
+  });
+});
+
 describe('readEmbeddedFiles', () => {
   it('returns a fresh copy each call', async () => {
     const pdf = await open(invoiceDoc(FACTUR));
