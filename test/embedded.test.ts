@@ -2245,3 +2245,20 @@ describe('parents, object 0 and white space in hex strings', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('rules reached on their own', () => {
+  const page = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>';
+
+  it('an older trailer whose /Root names another object', async () => {
+    const base = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const older = latin1(base.replace('/Root 1 0 R', '/Root 2 0 R'));
+    const r = await report(appendUpdate(older, { objects: [{ num: 3, body: page }] }));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a catalog /AF that lists an object defined nowhere (the detection counts it as unresolved)', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], noAF: true, catalog: ' /AF [20 0 R 39 0 R]' }));
+    expect(r.inspection.active.unresolved).toBeGreaterThan(0);
+    expect(r.files.complete).toBe(false);
+  });
+});
