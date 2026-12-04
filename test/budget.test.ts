@@ -5,9 +5,9 @@
 // limits, and an abort must take effect within a bounded time. The time bounds are those of the reference
 // machine; a slower machine (see support/pace.ts) gets proportionally more, up to a ceiling.
 
-import { inspect, PdfToolsError, type OpenOptions } from '../src/index.ts';
+import { inspect, open, PdfToolsError, type OpenOptions } from '../src/index.ts';
 import { allowance, sample, slowdown } from './support/pace.ts';
-import { REPRODUCERS } from './support/reproducers.ts';
+import { REPRODUCERS, SHARED_SHAPES } from './support/reproducers.ts';
 import { expectCode } from './support/tools.ts';
 
 /** Settles the call and returns the time it took and when it ended. */
@@ -86,4 +86,49 @@ describe('expensive small files, default limits', () => {
     const error = await expectCode(inspect(REPRODUCERS[2].make()), 'LIMIT_EXCEEDED');
     expect(error.details.limit).toBe('maxObjectValues');
   });
+});
+
+/**
+ * Opens `bytes` and returns how long it took, the longest the event loop waited for a turn meanwhile, and how
+ * much the resident memory grew at most.
+ */
+async function measure(bytes: Uint8Array): Promise<{ ms: number; gap: number; grew: number; complete: boolean | undefined }> {
+  const base = process.memoryUsage().rss;
+  let peak = base;
+  let gap = 0;
+  let last = performance.now();
+  const timer = setInterval(() => {
+    const now = performance.now();
+    gap = Math.max(gap, now - last);
+    last = now;
+    peak = Math.max(peak, process.memoryUsage().rss);
+  }, 1);
+  const start = performance.now();
+  let complete: boolean | undefined;
+  try {
+    complete = (await open(bytes)).readEmbeddedFiles().complete;
+  } finally {
+    clearInterval(timer);
+  }
+  const end = performance.now();
+  return { ms: end - start, gap: Math.max(gap, end - last), grew: Math.max(0, peak - base), complete };
+}
+
+describe('a value shared by reference costs once, whatever the number of uses', () => {
+  for (const shape of SHARED_SHAPES) {
+    it(`${shape.name}: time and memory in proportion to the file, the event loop never held long`, async () => {
+      const bytes = shape.make(shape.uses, shape.big);
+      const mb = bytes.length / 1e6;
+      const before = sample();
+      const r = await measure(bytes);
+      const factor = slowdown([...before, ...sample()]);
+      // A linear bound: 150 ms and 150 ms per MB of file on the reference machine (0.1.0 opens these in a tenth of that).
+      expect(r.ms).toBeLessThan(allowance(150 + 150 * mb, factor, 2_000));
+      expect(r.gap).toBeLessThan(allowance(100, factor, 300));
+      expect(r.grew).toBeLessThan(150e6 + 40 * bytes.length);
+      // Twice the uses: about twice the time, not four times.
+      const twice = await measure(shape.make(2 * shape.uses, shape.big));
+      expect(twice.ms).toBeLessThan(3 * r.ms + allowance(100, factor, 300));
+    });
+  }
 });

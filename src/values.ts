@@ -16,9 +16,12 @@ export class PdfName {
 export class PdfString {
   private readonly decode: () => Uint8Array;
   private readonly check: (() => boolean) | undefined;
-  constructor(decode: () => Uint8Array, irregular?: () => boolean) {
+  /** How many bytes it is written in, between its delimiters: at least as many as it decodes to. */
+  readonly written: number;
+  constructor(decode: () => Uint8Array, irregular?: () => boolean, written = 0) {
     this.decode = decode;
     this.check = irregular;
+    this.written = written;
   }
   bytes(): Uint8Array {
     return this.decode();

@@ -42,7 +42,12 @@ class OpenedDoc implements PdfDoc {
     return structuredClone(this.#analysis.metadata);
   }
   readEmbeddedFiles(): EmbeddedFiles {
-    return structuredClone(this.#analysis.embeddedFiles);
+    // A copy of every object; the strings are shared, so that a name used by many files costs once.
+    const { files, complete } = this.#analysis.embeddedFiles;
+    return {
+      files: files.map((f) => ({ ...f, xml: f.xml && { ...f.xml, root: f.xml.root && { ...f.xml.root } } })),
+      complete,
+    };
   }
 }
 

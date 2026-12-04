@@ -33,6 +33,15 @@ const SPEC_OTHER = ['DOS', 'Mac', 'Unix', 'RF', 'FS'];
 /** Keys of a stream dictionary that put its data in another file. */
 const EXTERNAL_DATA = ['F', 'FFilter', 'FDecodeParms'];
 
+/**
+ * The longest name, name-tree key, `/Limits` string or date read, in bytes as written. No file name comes near it;
+ * a longer string is not complete, and is compared with nothing.
+ */
+const MAX_TEXT = 4096;
+
+/** The text a report may carry however small the file, in characters (see describeSpecs). */
+const MIN_REPORT_TEXT = 1 << 20;
+
 /** Whether a media type is XML: `text/xml`, `application/xml`, or a type with the `+xml` suffix. */
 const isXmlType = (type: string | null): boolean => {
   if (type === null) return false;
@@ -178,8 +187,77 @@ interface Walk {
   follow: (v: PdfValue | undefined, holder: Definition | undefined) => Found;
   /** The value of a key (written once: a repeated key is refused as syntax). */
   once: (d: PdfDict, key: string) => PdfValue | undefined;
-  /** The bytes of a string found, decrypted; null for anything else. */
-  keyBytes: (f: Found) => Uint8Array | null;
+  /** Whether a dictionary has a key. */
+  has: (d: PdfDict, key: string) => boolean;
+  /** A string found, decoded once however often it is used; null for anything else. */
+  text: (f: Found) => Text | null;
+  /** The order of two keys, each pair compared once (see Key). */
+  cmp: (a: Key, b: Key) => number;
+}
+
+/**
+ * A name-tree key or limit, compared by its bytes (the format) and by its text (as qpdf compares them): `a` comes
+ * before `b` only when it does in both orders.
+ */
+interface Key {
+  bytes: Uint8Array;
+  text: Buffer;
+}
+
+/** A string as read: its bytes (decrypted), its text, and what the rules ask of it, each worked out once. */
+interface Text {
+  holder: Definition | undefined;
+  readonly bytes: Uint8Array;
+  /** Longer than MAX_TEXT as written. */
+  long: boolean;
+  /** A hex string with characters that are not hex digits. */
+  irregular: boolean;
+  /** The text, as `textOf` gives it. */
+  readonly text: string;
+  /** Whether every reader shows it as `text` (see plainText). */
+  readonly plain: boolean;
+  /** The text when it is printable ASCII without a backslash or a slash, else null (see printableAscii). */
+  readonly ascii: string | null;
+  readonly key: Key;
+}
+
+class StringText implements Text {
+  readonly holder: Definition | undefined;
+  readonly long: boolean;
+  readonly irregular: boolean;
+  readonly #decode: () => Uint8Array;
+  #bytes: Uint8Array | undefined;
+  #ascii: string | null | undefined;
+  #text: string | undefined;
+  #plain: boolean | undefined;
+  #key: Key | undefined;
+  constructor(holder: Definition | undefined, decode: () => Uint8Array, long: boolean, irregular: boolean) {
+    this.holder = holder;
+    this.#decode = decode;
+    this.long = long;
+    this.irregular = irregular;
+  }
+  /** Decoded when first asked for: a string too long to be compared is never decoded for a comparison. */
+  get bytes(): Uint8Array {
+    this.#bytes ??= this.#decode();
+    return this.#bytes;
+  }
+  get ascii(): string | null {
+    if (this.#ascii === undefined) this.#ascii = printableAscii(this.bytes);
+    return this.#ascii;
+  }
+  get text(): string {
+    this.#text ??= this.ascii ?? textOf(this.bytes);
+    return this.#text;
+  }
+  get plain(): boolean {
+    this.#plain ??= this.ascii !== null || plainText(this.bytes, this.text);
+    return this.#plain;
+  }
+  get key(): Key {
+    this.#key ??= { bytes: this.bytes, text: Buffer.from(this.text, 'utf8') };
+    return this.#key;
+  }
 }
 
 /** The newest trailer's /Size, or -1. */
@@ -262,7 +340,7 @@ function* checkCatalog(w: Walk, catalog: PdfDict): Generator<void, Definition | 
 
 /** The /EmbeddedFiles name tree: each file specification it lists, with the keys it is listed under. */
 function* readNameTree(w: Walk, catalog: PdfDict, catalogHolder: Definition | undefined): Generator<void, Map<PdfDict, string[]>, void> {
-  const { maxDepth, incomplete, tick, follow, once, keyBytes } = w;
+  const { maxDepth, incomplete, tick, follow, once, text, cmp } = w;
   // Readers list the tree in order (pdf.js keeps one entry per key), or search it by /Limits; so the keys
   // must be unique (also once decoded), in order, and within the /Limits of every node above them.
   const listed = new Map<PdfDict, string[]>();
@@ -271,14 +349,19 @@ function* readNameTree(w: Walk, catalog: PdfDict, catalogHolder: Definition | un
   if (names.value instanceof PdfDict) {
     const tree = follow(once(names.value, 'EmbeddedFiles'), names.holder);
     if (tree.value !== null) {
-      // Keys and limits are compared by their bytes (the format) and by their text (as qpdf compares them): a
-      // key is a pair of both, and `a` comes before `b` only when it does in both orders.
-      type Key = { bytes: Uint8Array; text: Buffer };
-      const keyOf = (bytes: Uint8Array, text: string): Key => ({ bytes, text: Buffer.from(text, 'utf8') });
-      const cmp = (a: Key, b: Key): number => Math.max(compareBytes(a.bytes, b.bytes), Buffer.compare(a.text, b.text));
       type Frame = { node: Found; depth: number } | { limits: [Key, Key]; from: number };
       const stack: Frame[] = [{ node: tree, depth: 0 }];
       const seen = new Set<PdfDict>();
+      /** The /Kids and /Names arrays walked: one met again (shared by two nodes) is not walked again. */
+      const arrays = new Set<PdfValue[]>();
+      const fresh = (a: PdfValue[]): boolean => {
+        if (arrays.has(a)) {
+          incomplete('tree-node');
+          return false;
+        }
+        arrays.add(a);
+        return true;
+      };
       const keys: Key[] = [];
       /** High limits of nodes done, each checked against the next key. */
       const pendingHigh: Key[] = [];
@@ -316,11 +399,8 @@ function* readNameTree(w: Walk, catalog: PdfDict, catalogHolder: Definition | un
           const l = follow(limits, node.holder);
           // Each limit a string every reader decodes to the same text, as a key must be.
           const limit = (v: PdfValue): Key | null => {
-            const found = follow(v, l.holder);
-            const b = keyBytes(found);
-            if (b === null) return null;
-            const text = textOf(b);
-            return plainText(b, text) && !(found.value instanceof PdfString && found.value.irregular()) ? keyOf(b, text) : null;
+            const t = text(follow(v, l.holder));
+            return t !== null && !t.long && t.plain && !t.irregular ? t.key : null;
           };
           const lo = Array.isArray(l.value) && l.value.length === 2 ? limit(l.value[0]) : null;
           const hi = Array.isArray(l.value) && l.value.length === 2 ? limit(l.value[1]) : null;
@@ -341,7 +421,7 @@ function* readNameTree(w: Walk, catalog: PdfDict, catalogHolder: Definition | un
         if (kids !== undefined) {
           const list = follow(kids, node.holder);
           // (A /Kids that is no array leaves the node without kids: 'name-tree-empty' or 'kids-and-names'.)
-          if (Array.isArray(list.value)) {
+          if (Array.isArray(list.value) && fresh(list.value)) {
             // Kids by reference: qpdf converts a kid written as a direct dictionary, and warns.
             if (list.value.some((k) => !(k instanceof PdfRef))) incomplete('tree-node');
             for (let i = list.value.length - 1; i >= 0; i -= 1) stack.push({ node: follow(list.value[i], list.holder), depth: depth + 1 });
@@ -353,31 +433,36 @@ function* readNameTree(w: Walk, catalog: PdfDict, catalogHolder: Definition | un
             incomplete('names-not-pairs');
             continue;
           }
+          if (!fresh(list.value)) continue;
           for (let i = 0; i + 1 < list.value.length; i += 2) {
             if (tick()) yield;
-            const keyFound = follow(list.value[i], list.holder);
-            const bytes = keyBytes(keyFound);
             const spec = follow(list.value[i + 1], list.holder).value;
             // A key given by reference: pypdf takes the reference for a value and pairs the items otherwise.
-            if (bytes === null || !(spec instanceof PdfDict) || !(list.value[i] instanceof PdfString)) {
+            const t = list.value[i] instanceof PdfString ? text(follow(list.value[i], list.holder)) : null;
+            if (t === null || !(spec instanceof PdfDict)) {
               incomplete('tree-entry');
               continue;
             }
-            const ascii = printableAscii(bytes);
-            const key = ascii ?? textOf(bytes);
+            // A key too long to be a name is not read, nor compared.
+            const listings = listed.get(spec) ?? [];
+            listed.set(spec, listings);
+            if (t.long) {
+              incomplete('key-encoding');
+              listings.push('');
+              continue;
+            }
+            const key = t.text;
             // Covered by the key having to be the file name, whose text is checked the same way; kept so that
             // a key is never trusted on its own.
-            if ((ascii === null && !plainText(bytes, key)) || (keyFound.value instanceof PdfString && keyFound.value.irregular())) incomplete('key-encoding');
+            if (!t.plain || t.irregular) incomplete('key-encoding');
             // In order by the bytes and by the text (qpdf compares keys as text).
-            const k = keyOf(bytes, key);
-            if (keys.length > 0 && compareBytes(keys[keys.length - 1].bytes, bytes) >= 0) incomplete('tree-order');
+            const k = t.key;
+            if (keys.length > 0 && compareBytes(keys[keys.length - 1].bytes, k.bytes) >= 0) incomplete('tree-order');
             if (keys.length > 0 && Buffer.compare(keys[keys.length - 1].text, k.text) >= 0) incomplete('tree-order');
             for (const hi of pendingHigh) if (cmp(hi, k) >= 0) incomplete('tree-limits');
             pendingHigh.length = 0;
             keys.push(k);
-            const listings = listed.get(spec) ?? [];
             listings.push(key);
-            listed.set(spec, listings);
           }
         }
       }
@@ -490,7 +575,7 @@ function* scanDefinitions(w: Walk): Generator<void, { specs: Spec[]; specSeen: S
 
 /** Each file specification, and each stream its /EF gives: the files described. */
 function* describeSpecs(w: Walk, specs: Spec[], listed: Map<PdfDict, string[]>, associated: Map<PdfDict, number>): Generator<void, { entries: Entry[]; owners: Map<number, number> }, void> {
-  const { reader, work, incomplete, used, follow, once, keyBytes } = w;
+  const { reader, work, incomplete, used, follow, once, has, text } = w;
   const entries: Entry[] = [];
   const owners = new Map<number, number>();
   let decoding = true;
@@ -500,7 +585,6 @@ function* describeSpecs(w: Walk, specs: Spec[], listed: Map<PdfDict, string[]>, 
     /** Flate data that is not one whole zlib stream: readers extract different bytes from it. */
     flateDiffers: boolean;
   }
-  const measuredStreams = new Map<Definition, Measured>();
   /**
    * The size of a stream's data once decoded, and the XML check of it. In a file that may be complete, Flate
    * data is read as one whole zlib stream; data readers read differently is measured as this library reads it.
@@ -531,11 +615,72 @@ function* describeSpecs(w: Walk, specs: Spec[], listed: Map<PdfDict, string[]>, 
     }
     return result;
   };
+  /** What is read from one stream: its rules and its measure, once however many file specifications give it. */
+  interface Described extends Measured {
+    mediaType: string | null;
+  }
+  const described = new Map<Definition, Described>();
+  const describe = function* (def: Definition, s: PdfDict): Generator<void, Described, void> {
+    if (EXTERNAL_DATA.some((k) => has(s, k))) incomplete('external-data');
+    if (has(s, 'DecodeParms') && has(s, 'DP')) incomplete('dp-and-decodeparms');
+    const sType = once(s, 'Type');
+    if (sType !== undefined) {
+      const t = follow(sType, def).value;
+      if (!(t instanceof PdfName) || t.name !== 'EmbeddedFile') incomplete('stream-type');
+    }
+    // /Params dates as the format writes them: MuPDF warns about any other, and shows no date.
+    const params = follow(once(s, 'Params'), def).value;
+    if (params instanceof PdfDict) {
+      for (const key of ['CreationDate', 'ModDate']) {
+        const date = once(params, key);
+        if (date === undefined) continue;
+        const t = text(follow(date, def));
+        if (t === null || t.long || !PDF_DATE.test(t.text)) incomplete('params-date');
+      }
+    }
+    let mediaType: string | null = null;
+    const sub = once(s, 'Subtype');
+    if (sub !== undefined) {
+      const m = follow(sub, def).value;
+      if (m instanceof PdfName) mediaType = m.name;
+      else if (m !== null) incomplete('subtype-not-name');
+    }
+    // The extent of the data: readers that trust /Length and readers that look for `endstream` must agree.
+    const length = follow(once(s, 'Length'), def).value;
+    // (A /Length not written as a whole number in digits is refused for every stream above, this one too.)
+    const data = s.stream!.data;
+    // The data cut to /Length when it is shorter (a first reading may hold the end of line before `endstream`).
+    const extent = typeof length === 'number' && Number.isSafeInteger(length) && length >= 0 && length < data.length;
+    // (Data whose /Length does not reach `endstream`, or with more than one end of line before it, is syntax
+    // readers read otherwise: 'syntax'; a /Length that does not match the data needed repair: 'repaired'.)
+    // The profile: no filter, or one whole /FlateDecode stream, written directly (not /Fl, which is meant for
+    // inline images). Every other filter or chain was seen, or can be expected, to be read differently.
+    const filter = once(s, 'Filter');
+    const flate = isName(filter, 'FlateDecode') || (Array.isArray(filter) && filter.length === 1 && isName(filter[0], 'FlateDecode'));
+    if (filter !== undefined && !flate) incomplete('filter');
+    // Decode parameters: readers apply them differently (partial rows, a shape that is not /Filter's, indirect
+    // or non-integer values, /DP), and an embedded file never needs them. Only null, or an array of nulls.
+    for (const key of ['DecodeParms', 'DP']) {
+      const parms = once(s, key);
+      if (parms !== undefined && parms !== null && !(Array.isArray(parms) && parms.every((x) => x === null))) incomplete('decode-parms');
+    }
+    // Decoded and checked once per stream, however many file specifications or /EF entries give it: the work
+    // is then bounded by maxInflateBytes for compressed data and by the size of the input for the rest.
+    const measured = yield* measure(def, s, extent ? data.subarray(0, length as number) : data, flate, mediaType);
+    if (measured.flateDiffers) incomplete('flate');
+    if (measured.size === null) incomplete('not-decoded');
+    return { ...measured, mediaType };
+  };
+  /** The /EF dictionaries read: whether each has keys other than /F and /UF. */
+  const efRead = new Map<PdfDict, boolean>();
+  // The text the report carries (names, media types, relationships, XML root names): a string used by many
+  // file specifications is repeated in each entry, so all of it together is bounded by the size of the file.
+  let room = Math.max(reader.bytes.length, MIN_REPORT_TEXT);
   for (const spec of specs) {
     yield;
     const d = spec.dict;
     if (!used.has(spec.holder.num)) used.set(spec.holder.num, new Set([spec.holder.gen]));
-    if (SPEC_OTHER.some((k) => d.has(k))) incomplete('spec-other-keys');
+    if (SPEC_OTHER.some((k) => has(d, k))) incomplete('spec-other-keys');
     // A stream is no file specification for pdf.js and qpdf.
     if (d.stream) incomplete('spec-stream');
     const type = once(d, 'Type');
@@ -549,18 +694,22 @@ function* describeSpecs(w: Walk, specs: Spec[], listed: Map<PdfDict, string[]>, 
       const raw = once(d, key);
       if (raw === undefined) return null;
       const found = follow(raw, spec.holder);
-      const bytes = keyBytes(found);
-      if (bytes === null) {
+      const name = text(found);
+      if (name === null) {
         // A null name: readers test the key and show an empty name, or take the other one.
         incomplete(found.value === null ? 'empty-name' : 'name-not-string');
         return null;
       }
-      if (!plainText(bytes) || (found.value instanceof PdfString && found.value.irregular())) incomplete('name-encoding');
+      // A name too long to be a file name is not read.
+      if (name.long) {
+        incomplete('name-encoding');
+        return null;
+      }
+      if (!name.plain || name.irregular) incomplete('name-encoding');
       // An empty name, or a byte order mark alone, is no name: readers show nothing, or the stream's number, or
       // the other name.
-      const text = textOf(bytes);
-      if (text === '') incomplete('empty-name');
-      return text === '' ? null : text;
+      if (name.text === '') incomplete('empty-name');
+      return name.text === '' ? null : name.text;
     };
     const uf = read('UF');
     const f = read('F');
@@ -583,10 +732,15 @@ function* describeSpecs(w: Walk, specs: Spec[], listed: Map<PdfDict, string[]>, 
       incomplete('ef-not-dict');
       continue;
     }
-    const nums: number[] = [];
-    for (const [k] of ef.value.entries) if (k !== 'F' && k !== 'UF') incomplete('ef-other-keys');
+    let otherKeys = efRead.get(ef.value);
+    if (otherKeys === undefined) {
+      otherKeys = ef.value.entries.some(([k]) => k !== 'F' && k !== 'UF');
+      efRead.set(ef.value, otherKeys);
+    }
+    if (otherKeys) incomplete('ef-other-keys');
     // MuPDF takes /EF /UF only along with the specification's /UF name: without that name it shows no data.
-    if (ef.value.has('UF') && !d.has('UF')) incomplete('ef-uf');
+    if (has(ef.value, 'UF') && !has(d, 'UF')) incomplete('ef-uf');
+    const nums: number[] = [];
     for (const key of ['UF', 'F']) {
       const v = once(ef.value, key);
       if (v === undefined) continue;
@@ -605,69 +759,21 @@ function* describeSpecs(w: Walk, specs: Spec[], listed: Map<PdfDict, string[]>, 
       // /F and /UF leading to different streams: a reader shows one of them (pdf.js /UF), another the other.
       if (nums.length > 0) incomplete('f-uf-streams');
       nums.push(target.holder.num);
-      const s = target.value;
       const def = target.holder;
       owners.set(def.num, (owners.get(def.num) ?? 0) + 1);
-
-      if (EXTERNAL_DATA.some((k) => s.has(k))) incomplete('external-data');
-      if (s.has('DecodeParms') && s.has('DP')) incomplete('dp-and-decodeparms');
-      const sType = once(s, 'Type');
-      if (sType !== undefined) {
-        const t = follow(sType, def).value;
-        if (!(t instanceof PdfName) || t.name !== 'EmbeddedFile') incomplete('stream-type');
+      let stream = described.get(def);
+      if (!stream) {
+        stream = yield* describe(def, target.value);
+        described.set(def, stream);
       }
-      // /Params dates as the format writes them: MuPDF warns about any other, and shows no date.
-      const params = follow(once(s, 'Params'), def).value;
-      if (params instanceof PdfDict) {
-        for (const key of ['CreationDate', 'ModDate']) {
-          const date = params.get(key);
-          if (date === undefined) continue;
-          const found = follow(date, def);
-          const bytes = keyBytes(found);
-          if (bytes === null || !PDF_DATE.test(textOf(bytes))) incomplete('params-date');
-        }
+      const { size, xml, mediaType } = stream;
+      const file: EmbeddedFile = { name, mediaType, relationship, size, inNameTree: keys !== undefined, inAssociatedFiles: timesAssociated > 0, xml };
+      room -= (name?.length ?? 0) + (mediaType?.length ?? 0) + (relationship?.length ?? 0) + (xml?.root ? xml.root.name.length + (xml.root.namespace?.length ?? 0) : 0);
+      if (room < 0) {
+        incomplete('report-text');
+        file.name = file.mediaType = file.relationship = file.xml = null;
       }
-      let mediaType: string | null = null;
-      const sub = once(s, 'Subtype');
-      if (sub !== undefined) {
-        const m = follow(sub, def).value;
-        if (m instanceof PdfName) mediaType = m.name;
-        else if (m !== null) incomplete('subtype-not-name');
-      }
-      // The extent of the data: readers that trust /Length and readers that look for `endstream` must agree.
-      const length = follow(once(s, 'Length'), def).value;
-      // (A /Length not written as a whole number in digits is refused for every stream above, this one too.)
-      const data = s.stream!.data;
-      // The data cut to /Length when it is shorter (a first reading may hold the end of line before `endstream`).
-      const extent = typeof length === 'number' && Number.isSafeInteger(length) && length >= 0 && length < data.length;
-      // (Data whose /Length does not reach `endstream`, or with more than one end of line before it, is syntax
-      // readers read otherwise: 'syntax'; a /Length that does not match the data needed repair: 'repaired'.)
-      // The profile: no filter, or one whole /FlateDecode stream, written directly (not /Fl, which is meant for
-      // inline images). Every other filter or chain was seen, or can be expected, to be read differently.
-      const filter = once(s, 'Filter');
-      const flate = isName(filter, 'FlateDecode') || (Array.isArray(filter) && filter.length === 1 && isName(filter[0], 'FlateDecode'));
-      if (filter !== undefined && !flate) incomplete('filter');
-      // Decode parameters: readers apply them differently (partial rows, a shape that is not /Filter's, indirect
-      // or non-integer values, /DP), and an embedded file never needs them. Only null, or an array of nulls.
-      for (const key of ['DecodeParms', 'DP']) {
-        const parms = once(s, key);
-        if (parms !== undefined && parms !== null && !(Array.isArray(parms) && parms.every((x) => x === null))) incomplete('decode-parms');
-      }
-      // Decoded and checked once per stream, however many file specifications or /EF entries give it: the work
-      // is then bounded by maxInflateBytes for compressed data and by the size of the input for the rest.
-      let measured = measuredStreams.get(def);
-      if (!measured) {
-        measured = yield* measure(def, s, extent ? data.subarray(0, length as number) : data, flate, mediaType);
-        measuredStreams.set(def, measured);
-      }
-      const { size, xml } = measured;
-      if (measured.flateDiffers) incomplete('flate');
-      if (size === null) incomplete('not-decoded');
-      entries.push({
-        spec,
-        num: def.num,
-        file: { name, mediaType, relationship, size, inNameTree: keys !== undefined, inAssociatedFiles: timesAssociated > 0, xml },
-      });
+      entries.push({ spec, num: def.num, file });
     }
   }
   return { entries, owners };
@@ -681,7 +787,7 @@ function* checkAgreement(
   w: Walk,
   r: { entries: Entry[]; owners: Map<number, number>; listed: Map<PdfDict, string[]>; associated: Map<PdfDict, number>; specSeen: Set<PdfDict>; attached: Found[]; counted: ReadonlySet<string> },
 ): Generator<void, void, void> {
-  const { reader, incomplete, tick, used, follow } = w;
+  const { reader, incomplete, tick, used, follow, has } = w;
   const { entries, owners, listed, associated, specSeen, attached, counted } = r;
   // ---- every file a file attachment annotation shows is a file the name tree lists ----
   // Readers find these annotations on the pages they load (pdf.js shows the file, with no data when its /EF
@@ -727,7 +833,7 @@ function* checkAgreement(
     // The object stream that holds it: its data said to be in another file is not read by pdf.js.
     const container = primary[0].container?.value;
     // (A /Length that does not fit the data, or is not written in digits, is refused for every stream above.)
-    if (container instanceof PdfDict && EXTERNAL_DATA.some((k) => container.has(k))) incomplete('object-stream');
+    if (container instanceof PdfDict && EXTERNAL_DATA.some((k) => has(container, k))) incomplete('object-stream');
   }
 }
 
@@ -771,15 +877,46 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     }
     return { value, holder: h };
   };
-  /** The value of `key`, which must not be repeated (readers keep the first or the last). */
-  const once = (d: PdfDict, key: string): PdfValue | undefined => {
-    const all = d.all(key);
-    // (A key written twice in any dictionary of the file is syntax readers read otherwise: 'syntax'.)
-    return all.at(-1);
+  // A dictionary or a string may be used many times by reference: each is read once, so that the work stays in
+  // proportion to the file however often a large value is used.
+  const indexes = new Map<PdfDict, Map<string, PdfValue>>();
+  const indexOf = (d: PdfDict): Map<string, PdfValue> => {
+    let index = indexes.get(d);
+    if (!index) {
+      index = new Map();
+      for (const [k, v] of d.entries) index.set(k, v);
+      indexes.set(d, index);
+    }
+    return index;
   };
-  /** The bytes of a string found, decrypted; null for anything else. */
-  const keyBytes = (f: Found): Uint8Array | null => (f.value instanceof PdfString ? stringBytes(reader, f.value, f.holder) : null);
-  const w: Walk = { reader, work, maxDepth, incomplete, tick, used, follow, once, keyBytes };
+  /** The value of `key`, which must not be repeated (readers keep the first or the last). */
+  // (A key written twice in any dictionary of the file is syntax readers read otherwise: 'syntax'.)
+  const once = (d: PdfDict, key: string): PdfValue | undefined => indexOf(d).get(key);
+  const has = (d: PdfDict, key: string): boolean => indexOf(d).has(key);
+  const texts = new Map<PdfString, Text>();
+  const text = (f: Found): Text | null => {
+    if (!(f.value instanceof PdfString)) return null;
+    let t = texts.get(f.value);
+    if (!t || t.holder !== f.holder) {
+      const s = f.value;
+      const holder = f.holder;
+      t = new StringText(holder, () => stringBytes(reader, s, holder), s.written > MAX_TEXT, s.written <= MAX_TEXT && s.irregular());
+      texts.set(f.value, t);
+    }
+    return t;
+  };
+  const orders = new Map<Key, Map<Key, number>>();
+  const cmp = (a: Key, b: Key): number => {
+    let known = orders.get(a);
+    if (!known) orders.set(a, (known = new Map()));
+    let order = known.get(b);
+    if (order === undefined) {
+      order = Math.max(compareBytes(a.bytes, b.bytes), Buffer.compare(a.text, b.text));
+      known.set(b, order);
+    }
+    return order;
+  };
+  const w: Walk = { reader, work, maxDepth, incomplete, tick, used, follow, once, has, text, cmp };
 
   checkContainer(w, unresolved);
   const catalogHolder = yield* checkCatalog(w, catalog);

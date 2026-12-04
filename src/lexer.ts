@@ -709,11 +709,11 @@ export class Lexer {
         return new PdfName(t.v);
       case STR: {
         const raw = this.bytes.subarray(t.a, t.b);
-        return new PdfString(() => decodeString(raw));
+        return new PdfString(() => decodeString(raw), undefined, raw.length);
       }
       case HEX: {
         const raw = this.bytes.subarray(t.a, t.b);
-        return new PdfString(() => decodeHex(raw), () => hexIrregular(raw));
+        return new PdfString(() => decodeHex(raw), () => hexIrregular(raw), raw.length);
       }
       case LIT:
         return t.v;

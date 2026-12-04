@@ -626,6 +626,77 @@ describe('bounds', () => {
   });
 });
 
+describe('long and shared values', () => {
+  const name4096 = 'n'.repeat(4092) + '.xml';
+  it('a name of 4 096 bytes is read; one of 4 097 bytes is not, and the report is not complete', async () => {
+    const ok = await report(attachmentDoc({ attachments: [{ name: name4096 }] }));
+    expect(ok.files).toEqual({ files: [file(name4096)], complete: true });
+    const long = 'n' + name4096;
+    const r = await report(attachmentDoc({ attachments: [{ name: long, key: '{{a.xml}}' }] }));
+    expect(r.files.files[0].name).toBeNull();
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a name-tree key or a /Limits string longer than 4 096 bytes: not complete, the file still listed', async () => {
+    const long = 'k'.repeat(4097);
+    const key = await report(attachmentDoc({ attachments: [{ name: 'a.xml', key: `(${long})` }] }));
+    expect(key.files.files[0].inNameTree).toBe(true);
+    expect(key.files.complete).toBe(false);
+    const limits = (lo: string) =>
+      attachmentDoc({
+        attachments: [{ name: 'a.xml', inNameTree: false }],
+        catalog: '/Names << /EmbeddedFiles << /Kids [30 0 R] >> >>',
+        noNames: true,
+        objects: [{ num: 30, body: `<< /Limits [(${lo}) (a.xml)] /Names [(a.xml) ${specNum(0)} 0 R] >>` }],
+      });
+    expect((await report(limits('0'.repeat(4096)))).files.complete).toBe(true);
+    const r = await report(limits('0'.repeat(4097)));
+    expect(r.files.files[0].inNameTree).toBe(true);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a /Kids or /Names array shared by two nodes of the name tree: not complete', async () => {
+    const tree = (kids: string, a: string, b: string) =>
+      attachmentDoc({
+        attachments: [{ name: 'a.xml', inNameTree: false }, { name: 'b.xml', inNameTree: false }],
+        catalog: `/Names << /EmbeddedFiles << /Kids ${kids} >> >>`,
+        noNames: true,
+        objects: [
+          { num: 30, body: `<< /Limits [(a.xml) (a.xml)] /Names ${a} >>` },
+          { num: 31, body: `<< /Limits [(b.xml) (b.xml)] /Names ${b} >>` },
+          { num: 32, body: `[(a.xml) ${specNum(0)} 0 R]` },
+          { num: 33, body: `[30 0 R 31 0 R]` },
+          { num: 34, body: `<< /Limits [(a.xml) (b.xml)] /Kids 33 0 R >>` },
+        ],
+      });
+    const ok = await report(tree('[30 0 R 31 0 R]', '32 0 R', `[(b.xml) ${specNum(1)} 0 R]`));
+    expect(ok.files.complete).toBe(true);
+    expect((await report(tree('[30 0 R 31 0 R]', '32 0 R', '32 0 R'))).files.complete).toBe(false);
+    // The same /Kids array in the root and in a kid: the kid's walk is not repeated.
+    expect((await report(tree('33 0 R', '32 0 R', `[(b.xml) ${specNum(1)} 0 R]`))).files.complete).toBe(true);
+    expect((await report(tree('[34 0 R 34 0 R]', '32 0 R', `[(b.xml) ${specNum(1)} 0 R]`))).files.complete).toBe(false);
+  });
+
+  it('the text of the report is bounded by the size of the file: past it, entries carry no text, and the report is not complete', async () => {
+    // 300 file specifications, each naming the file by one string of 4 000 bytes given by reference: 1.2 million
+    // characters of names from a file of about 30 kB.
+    const name = 'n'.repeat(3996) + '.bin';
+    const bytes = doc({
+      objects: [
+        { num: 5, dict: '/Type /EmbeddedFile', stream: 'x' },
+        { num: 6, body: `(${name})` },
+        ...Array.from({ length: 300 }, (_, i) => ({ num: 100 + i, body: '<< /Type /Filespec /F 6 0 R /UF 6 0 R /EF << /F 5 0 R >> >>' })),
+      ],
+    });
+    const r = await report(bytes);
+    expect(r.files.files).toHaveLength(300);
+    const named = r.files.files.filter((f) => f.name === name).length;
+    expect(named).toBe(Math.floor((1 << 20) / name.length));
+    expect(r.files.files.slice(named).every((f) => f.name === null && f.mediaType === null && f.relationship === null && f.xml === null)).toBe(true);
+    expect(r.files.complete).toBe(false);
+  });
+});
+
 describe('readEmbeddedFiles', () => {
   it('returns a fresh copy each call', async () => {
     const pdf = await open(invoiceDoc(FACTUR));

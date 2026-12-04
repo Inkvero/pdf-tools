@@ -44,6 +44,174 @@ const XMP_SHAPES: [string, () => string][] = [
   ['300 000 descriptions with an invoice property', () => packet('', `<rdf:Description rdf:about="" fx:DocumentType="INVOICE"/>`.repeat(300_000))],
 ];
 
+/**
+ * Shapes of the embedded-file description that cost a careless reader work in proportion to the product of two
+ * numbers: one large value (a string, a dictionary, an array) and the many places that use it by reference. Each
+ * takes the number of uses; `big` is the size of the shared value. The description must cost time and memory in
+ * proportion to the file, whatever the shape.
+ */
+export const SHARED_SHAPES: { name: string; make: (uses: number, big: number) => Uint8Array; uses: number; big: number }[] = [
+  {
+    name: 'one long string by reference as every name-tree key',
+    uses: 4_000,
+    big: 100_000,
+    make: (uses, big) =>
+      doc({
+        catalog: `/Names << /EmbeddedFiles 7 0 R >>`,
+        objects: [
+          { num: 4, body: '<< /Type /Filespec /F (a) /UF (a) /EF << /F 5 0 R >> >>' },
+          { num: 5, dict: '/Type /EmbeddedFile', stream: 'x' },
+          { num: 6, body: `(${'a'.repeat(big)})` },
+          { num: 7, body: `<< /Names [${'6 0 R 4 0 R '.repeat(uses)}] >>` },
+        ],
+      }),
+  },
+  {
+    name: 'one long string by reference as both /Limits of every leaf',
+    uses: 4_000,
+    big: 100_000,
+    make: (uses, big) =>
+      doc({
+        catalog: `/Names << /EmbeddedFiles 7 0 R >>`,
+        objects: [
+          { num: 4, body: '<< /Type /Filespec /F (a) /UF (a) /EF << /F 5 0 R >> >>' },
+          { num: 5, dict: '/Type /EmbeddedFile', stream: 'x' },
+          { num: 6, body: `(${'a'.repeat(big)})` },
+          { num: 7, body: `<< /Kids [${Array.from({ length: uses }, (_, i) => `${100 + i} 0 R`).join(' ')}] >>` },
+          ...Array.from({ length: uses }, (_, i) => ({ num: 100 + i, body: '<< /Limits [6 0 R 6 0 R] /Names [(a) 4 0 R] >>' })),
+        ],
+      }),
+  },
+  {
+    name: 'one long string by reference as /F and /UF of every file specification',
+    uses: 4_000,
+    big: 100_000,
+    make: (uses, big) =>
+      doc({
+        objects: [
+          { num: 5, dict: '/Type /EmbeddedFile', stream: 'x' },
+          { num: 6, body: `(${'a'.repeat(big)})` },
+          ...Array.from({ length: uses }, (_, i) => ({ num: 100 + i, body: '<< /Type /Filespec /F 6 0 R /UF 6 0 R /EF << /F 5 0 R >> >>' })),
+        ],
+      }),
+  },
+  {
+    name: 'one long date by reference in the /Params of every stream',
+    uses: 4_000,
+    big: 100_000,
+    make: (uses, big) =>
+      doc({
+        objects: [
+          { num: 6, body: `(D:${'2'.repeat(big)})` },
+          { num: 7, body: '<< /CreationDate 6 0 R /ModDate 6 0 R >>' },
+          ...Array.from({ length: uses }, (_, i) => [
+            { num: 100 + 2 * i, body: `<< /Type /Filespec /F (a) /UF (a) /EF << /F ${101 + 2 * i} 0 R >> >>` },
+            { num: 101 + 2 * i, dict: '/Type /EmbeddedFile /Params 7 0 R', stream: 'x' },
+          ]).flat(),
+        ],
+      }),
+  },
+  {
+    name: 'one stream with a large dictionary given by every file specification',
+    uses: 4_000,
+    big: 40_000,
+    make: (uses, big) =>
+      doc({
+        objects: [
+          { num: 5, dict: `/Type /EmbeddedFile ${Array.from({ length: big }, (_, i) => `/K${i} 0`).join(' ')}`, stream: 'x' },
+          ...Array.from({ length: uses }, (_, i) => ({ num: 100 + i, body: '<< /Type /Filespec /F (a) /UF (a) /EF << /F 5 0 R >> >>' })),
+        ],
+      }),
+  },
+  {
+    name: 'one large /EF dictionary by reference in every file specification',
+    uses: 4_000,
+    big: 40_000,
+    make: (uses, big) =>
+      doc({
+        objects: [
+          { num: 5, dict: '/Type /EmbeddedFile', stream: 'x' },
+          { num: 6, body: `<< ${Array.from({ length: big }, (_, i) => `/K${i} 0`).join(' ')} /F 5 0 R >>` },
+          ...Array.from({ length: uses }, (_, i) => ({ num: 100 + i, body: '<< /Type /Filespec /F (a) /UF (a) /EF 6 0 R >>' })),
+        ],
+      }),
+  },
+  {
+    name: 'one large /Kids array by reference in every node of the name tree',
+    uses: 4_000,
+    big: 1,
+    make: (uses) =>
+      doc({
+        catalog: `/Names << /EmbeddedFiles << /Kids 6 0 R >> >>`,
+        objects: [
+          { num: 6, body: `[${Array.from({ length: uses }, (_, i) => `${100 + i} 0 R`).join(' ')}]` },
+          ...Array.from({ length: uses }, (_, i) => ({ num: 100 + i, body: '<< /Limits [(a) (a)] /Kids 6 0 R >>' })),
+        ],
+      }),
+  },
+  {
+    name: 'one large /Names array by reference in every leaf of the name tree',
+    uses: 2_000,
+    big: 20_000,
+    make: (uses, big) =>
+      doc({
+        catalog: `/Names << /EmbeddedFiles << /Kids [${Array.from({ length: uses }, (_, i) => `${100 + i} 0 R`).join(' ')}] >> >>`,
+        objects: [
+          { num: 4, body: '<< /Type /Filespec /F (a) /UF (a) /EF << /F 5 0 R >> >>' },
+          { num: 5, dict: '/Type /EmbeddedFile', stream: 'x' },
+          { num: 6, body: `[${'(a) 4 0 R '.repeat(big)}]` },
+          ...Array.from({ length: uses }, (_, i) => ({ num: 100 + i, body: '<< /Limits [(a) (a)] /Names 6 0 R >>' })),
+        ],
+      }),
+  },
+  {
+    name: 'one large /AF array by reference, and many file attachment annotations',
+    uses: 15_000,
+    big: 1,
+    make: (uses) =>
+      doc({
+        catalog: '/AF 6 0 R',
+        page: `/Annots [${'<< /Subtype /FileAttachment /FS 4 0 R >> '.repeat(uses)}]`,
+        objects: [
+          { num: 4, body: '<< /Type /Filespec /F (a) /UF (a) /EF << /F 5 0 R >> >>' },
+          { num: 5, dict: '/Type /EmbeddedFile', stream: 'x' },
+          { num: 6, body: `[${'4 0 R '.repeat(uses)}]` },
+        ],
+      }),
+  },
+  {
+    name: 'a name tree as deep as maxDepth, every node with one long string by reference as its /Limits',
+    uses: 4_000,
+    big: 100_000,
+    make: (uses, big) => {
+      const depth = 60;
+      const objects: { num: number; body?: string; dict?: string; stream?: string }[] = [
+        { num: 4, body: '<< /Type /Filespec /F (a) /UF (a) /EF << /F 5 0 R >> >>' },
+        { num: 5, dict: '/Type /EmbeddedFile', stream: 'x' },
+        { num: 6, body: `(${'a'.repeat(big)})` },
+      ];
+      const tops: number[] = [];
+      let next = 100;
+      for (let leaf = 0; leaf < Math.max(1, Math.floor(uses / depth)); leaf += 1) {
+        let child = next++;
+        objects.push({ num: child, body: '<< /Limits [6 0 R 6 0 R] /Names [(a) 4 0 R] >>' });
+        for (let d = 1; d < depth; d += 1) {
+          const node = next++;
+          objects.push({ num: node, body: `<< /Limits [6 0 R 6 0 R] /Kids [${child} 0 R] >>` });
+          child = node;
+        }
+        tops.push(child);
+      }
+      return doc({ catalog: `/Names << /EmbeddedFiles << /Kids [${tops.map((t) => `${t} 0 R`).join(' ')}] >> >>`, objects });
+    },
+  },
+];
+
+/** Each shared shape at its size, as a file. */
+function sharedCases(): { name: string; make: () => Uint8Array }[] {
+  return SHARED_SHAPES.map((s) => ({ name: `${s.name} (${s.uses} uses)`, make: () => s.make(s.uses, s.big) }));
+}
+
 /** The files: each small, each expensive for a careless reader. */
 export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
   {
@@ -324,5 +492,7 @@ export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
       return doc({ catalog: `/Names << /EmbeddedFiles << /Kids [${kids[0]} 0 R] >> >>`, objects });
     },
   },
+  ...sharedCases(),
 ];
+
 
