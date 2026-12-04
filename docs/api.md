@@ -222,12 +222,14 @@ file, or reads an object stream whole), or one that makes a reader refuse the fi
   missing or does not reach `endstream` that way is read differently (MuPDF reads unfiltered data on to `endstream`
   when more than one end of line, or other white space, lies between);
 - every cross-reference table is `xref` at the start of a line, then an end of line; it has at least one
-  subsection header (`0 0` counts); each subsection header is the first number and the count with one space between
-  them, then an end of line right after the count; each entry is 20 bytes: ten digits,
-  a space, five digits, a space, `n` or `f`, then SP CR, SP LF or CR LF; then `trailer`, with no comment anywhere
-  in the table;
+  subsection header and no subsection without entries, except a lone `0 0` (which some producers write in an update
+  whose objects are in its `/XRefStm`; MuPDF reports any other empty subsection broken); each subsection header is
+  the first number and the count with one space between them, then an end of line right after the count; each entry
+  is 20 bytes: ten digits, a space, five digits, a space, `n` or `f`, then SP CR, SP LF or CR LF; object 0, when
+  listed, is free (MuPDF warns, and pdf.js rebuilds the file, when it is in use); then `trailer`, after at most one
+  empty line (LF or CR LF, as pdf-lib writes it), with no comment anywhere in the table;
 - every cross-reference stream has entries of types 0, 1 and 2 only (pdf.js drops another type, other readers refuse
-  the section), no data said to be in another file (`/F`, `/FFilter`, `/FDecodeParms`), `/Type /XRef`, a `/Length`
+  the section), object 0 free, no `/Index` subsection without entries (qpdf reports damage and rebuilds the file), no data said to be in another file (`/F`, `/FFilter`, `/FDecodeParms`), `/Type /XRef`, a `/Length`
   that fits its data and exactly as much data as its entries declare; every object stream has `/Type /ObjStm`
   (pypdf does not read one without it), no object stream holds an object of its own number, and no entry gives an
   object as held by the stream of its own number;
@@ -256,7 +258,8 @@ file, or reads an object stream whole), or one that makes a reader refuse the fi
   numbers that encloses an area and `/Resources` as a dictionary (both may be inherited) and no `/Kids`; there is
   at least one page; the `/Contents` of a page, if any, is a stream or an array of streams; and every annotation of
   a page is a dictionary of a known `/Subtype` whose action, if any, names its type in `/S` (and, if it has a
-  `/Type`, it is `/Action`), a file attachment with a file specification that has `/EF`. Page content is not read;
+  `/Type`, it is `/Action`), a file attachment with a file specification that has `/EF` and is one of the file
+  specifications described here (pdf.js shows the file of such an annotation, with no data when `/EF` holds none). Page content is not read;
 - the outline, if any, has items that are dictionaries, each reached once along `/First` and `/Next` (qpdf reports
   a loop);
 - every name tree under `/Names` (not only `/EmbeddedFiles`) has no node without a non-empty `/Names` or `/Kids`
@@ -285,7 +288,8 @@ catalog's `/Names` is a dictionary and its `/AF` an array of dictionaries, if pr
 The name tree:
 
 - is made of dictionaries, without loops or shared nodes, no deeper than `maxDepth`; no node has both `/Kids` and
-  `/Names`; `/Kids` is an array and `/Names` an array of pairs of a string written directly (not a reference: pypdf
+  `/Names`; `/Kids` is an array of references (qpdf converts a kid written as a dictionary, and warns; a file
+  specification written directly in `/Names` is read alike by every reader) and `/Names` an array of pairs of a string written directly (not a reference: pypdf
   then pairs the items otherwise) and a dictionary;
 - every node below the root has `/Limits`, and every `/Limits` is two strings in order, with every key below the
   node within them;
