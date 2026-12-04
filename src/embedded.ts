@@ -540,6 +540,9 @@ function* describeSpecs(w: Walk, specs: Spec[], listed: Map<PdfDict, string[]>, 
     // /Type /Filespec: qpdf warns about a file specification without it when it shows the file.
     const t = type === undefined ? undefined : follow(type, spec.holder).value;
     if (!(t instanceof PdfName) || t.name !== 'Filespec') incomplete('spec-type');
+    // /Desc, if any, a string: pdf.js reads it as it lists the files (and parses a stream it leads to).
+    const desc = once(d, 'Desc');
+    if (desc !== undefined && !(follow(desc, spec.holder).value instanceof PdfString)) incomplete('spec-desc');
     const read = (key: string): string | null => {
       const raw = once(d, key);
       if (raw === undefined) return null;
