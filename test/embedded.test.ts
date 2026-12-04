@@ -2135,3 +2135,70 @@ describe('references to objects that are not in use', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('more structure readers warn about', () => {
+  /** The invoice with `from` replaced by `to` in the text before the cross-reference table, the table rebuilt. */
+  const edited = (from: string, to: string): Uint8Array => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const body = t.slice(0, t.lastIndexOf('\nxref\n') + 1);
+    expect(body).toContain(from);
+    return rebuildTable(body.replace(from, to));
+  };
+
+  it('the invoice with its table rebuilt: complete', async () => {
+    expect((await report(edited('/Count 1', '/Count 1'))).files.complete).toBe(true);
+  });
+
+  it('a page with /Kids (qpdf takes it for a page tree node)', async () => {
+    const r = await report(edited('/Resources << >>', '/Resources << >> /Kids []'));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a FileAttachment annotation whose /FS is a file specification without /EF (pdf.js shows a nameless file)', async () => {
+    const r = await report(edited('/Resources << >>', '/Resources << >> /Annots [<< /Type /Annot /Subtype /FileAttachment /Rect [0 0 1 1] /FS << /Type /Filespec /F (x) >> >>]'));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it.each([
+    ['garbage at the end', '(D:20260507202906<)'],
+    ['no year', '(D:)'],
+    ['not a date', '(yesterday)'],
+  ])('an embedded file /Params date with %s (MuPDF warns)', async (_name, date) => {
+    const r = await report(edited(`/Params << /Size ${XML_SIZE} >>`, `/Params << /Size ${XML_SIZE} /ModDate ${date} >>`));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('embedded file /Params dates written in full and in part: complete', async () => {
+    const r = await report(edited(`/Params << /Size ${XML_SIZE} >>`, `/Params << /Size ${XML_SIZE} /ModDate (D:20260507202906+01'00') /CreationDate (D:2026) >>`));
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('a cross-reference subsection header with spaces before its end of line (MuPDF reports a broken subsection)', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const m = /\nxref\n0 (\d+)\n/.exec(t)!;
+    const r = await report(latin1(t.replace(m[0], `\nxref\n0 ${m[1]}  \n`)));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a cross-reference stream /Index with a number left over (qpdf reports damage, pdf.js ignores it)', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR, { xref: 'stream' })).toString('latin1');
+    const size = /\/Type \/XRef \/Size (\d+)/.exec(t)![1];
+    expect((await report(latin1(t.replace('/Type /XRef', `/Index [0 ${size}] /Type /XRef`)))).files.complete).toBe(true);
+    const r = await report(latin1(t.replace('/Type /XRef', `/Index [0 ${size} 99] /Type /XRef`)));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a reference with a generation above 65535, in a file without embedded files', async () => {
+    expect((await report(doc({ objects: [{ num: 4, body: '[3 0 R]' }] }))).files.complete).toBe(true);
+    const r = await report(doc({ objects: [{ num: 4, body: '[3 8388608 R]' }] }));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('name-tree keys in byte order but not in the order of their text (qpdf compares the text)', async () => {
+    const tree = `<< /Names [(b) ${specNum(0)} 0 R ${utf16Hex('a.xml')} ${specNum(1)} 0 R] >>`;
+    const atts = [{ name: 'b', inNameTree: false }, { name: 'a.xml', f: utf16Hex('a.xml'), uf: utf16Hex('a.xml'), inNameTree: false }];
+    const r = await report(attachmentDoc({ attachments: atts, noNames: true, catalog: ' /Names << /EmbeddedFiles 45 0 R >>', objects: [{ num: 45, body: tree }] }));
+    expect(r.files.files.map((f) => f.name)).toEqual(['b', 'a.xml']);
+    expect(r.files.complete).toBe(false);
+  });
+});
