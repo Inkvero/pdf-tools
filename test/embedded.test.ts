@@ -2312,3 +2312,32 @@ describe('name trees, each rule on its own', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('limits as text, and annotation actions', () => {
+  it('a /Limits string with a control byte (qpdf compares the text and searches the wrong node)', async () => {
+    const tree = (lo: string): Uint8Array =>
+      attachmentDoc({
+        attachments: [{ name: 'a.xml', inNameTree: false }],
+        noNames: true,
+        catalog: ' /Names << /EmbeddedFiles 45 0 R >>',
+        objects: [
+          { num: 45, body: '<< /Kids [46 0 R] >>' },
+          { num: 46, body: `<< /Limits [${lo} (a.xml)] /Names [(a.xml) ${specNum(0)} 0 R] >>` },
+        ],
+      });
+    expect((await report(tree('(a.x)'))).files.complete).toBe(true);
+    const r = await report(tree('(a.x\\033)'));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a link whose action has a /Type other than /Action (pdf.js warns)', async () => {
+    const link = (type: string): Uint8Array => {
+      const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+      const body = t.slice(0, t.lastIndexOf('\nxref\n') + 1);
+      return rebuildTable(body.replace('/Resources << >>', `/Resources << >> /Annots [<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /A << /Type ${type} /S /URI /URI (http://x) >> >>]`));
+    };
+    expect((await report(link('/Action'))).files.complete).toBe(true);
+    const r = await report(link('/Actiox'));
+    expect(r.files.complete).toBe(false);
+  });
+});
