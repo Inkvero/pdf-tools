@@ -93,20 +93,23 @@ The properties of an invoice extension schema in the XMP packet. Declared, not v
 | `version` | `string \| null`: `Version` |
 | `conformanceLevel` | `string \| null`: `ConformanceLevel`, the profile, for example `'EN 16931'`, `'BASIC'` or `'XRECHNUNG'` |
 
-The properties are read as an RDF reading gives them to the document: those of an `rdf:Description` directly under
-`rdf:RDF` (the rdf namespace recognised by its URI, under any prefix) that is about the document (`rdf:about`
-absent or empty, no `rdf:ID` or `rdf:nodeID`), written as its attributes or as its child elements with a plain text
-value (no child elements or comments, no attribute but `xml:lang`). Prefixes are resolved in scope: a binding on the
-element or one of its ancestors. A property nested in the value of another property, one about another resource,
-and a typed node are not the document's. The namespaces are compared exactly (a namespace in another case is
-another namespace). Values are the text as an XML parser reports it: the five predefined entities and character
-references decoded, white space kept (not trimmed). Order-X (`urn:factur-x:pdfa:CrossIndustryDocument:1p0#`)
-declares an order, not an invoice, and is not read.
+The properties are read as an RDF reading gives them to the document: those of every node element about the
+document (an `rdf:Description` or a typed node, wherever it stands, with `rdf:about=""`; the rdf namespace recognised
+by its URI, under any prefix; no `rdf:ID` or `rdf:nodeID`), written as its attributes or as its child elements with
+a plain text value (no child elements or comments, no attribute but `xml:lang`). A description without `rdf:about`
+is a blank node, not the document. Prefixes are resolved in scope: a binding on the element or one of its ancestors.
+A property nested in the value of another property, or one about another resource, is not the document's. The
+namespaces are compared exactly (a namespace in another case is another namespace). Values are the text as an XML
+parser reports it: the five predefined entities and character references decoded, white space kept (not trimmed).
+Order-X (`urn:factur-x:pdfa:CrossIndustryDocument:1p0#`) declares an order, not an invoice, and is not read.
 
 `eInvoice` is `null` when the packet declares no invoice, and also when it does not say one thing for sure:
-properties in more than one of the namespaces, one property given twice with different values, a packet that is not
-well-formed XML (the check of embedded XML files, which reads no DTD) or that holds a CDATA section, an unbound
-prefix or more than one `rdf:RDF`, or a property element that is not a plain text value.
+properties in more than one of the namespaces; a property with two values, or one value in two languages; an
+`xml:base` anywhere; a subject (`rdf:about`) that is neither empty nor an absolute URI (white space, or a relative
+reference, may name the document); a packet that is not well-formed XML (the check of embedded XML files, which
+reads no DTD) or that holds a CDATA section, an unbound prefix, a name that starts with a colon, or more than one
+`rdf:RDF`; or a property element that is not a plain text value. Each of these cases was checked against an RDF
+parser: where the library reports a declaration, the parser gives the document exactly those values.
 
 ## `EmbeddedFiles`
 
