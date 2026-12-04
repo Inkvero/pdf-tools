@@ -2288,6 +2288,14 @@ describe('cross-reference stream dictionaries, each rule on its own', () => {
   });
 });
 
+describe('a reference with another generation than its object', () => {
+  it('in an object nothing refers to (pdf.js reads null, pypdf warns)', async () => {
+    expect((await report(invoiceDoc(FACTUR, { objects: [{ num: 40, body: '[3 0 R]' }] }))).files.complete).toBe(true);
+    const r = await report(invoiceDoc(FACTUR, { objects: [{ num: 40, body: '[3 1 R]' }] }));
+    expect(r.files.complete).toBe(false);
+  });
+});
+
 describe('name trees, each rule on its own', () => {
   it('keys in the order of their text but not of their bytes (PDFDocEncoding 0xA1 before 0x80)', async () => {
     const tree = `<< /Names [(\\241) ${specNum(0)} 0 R (\\200) ${specNum(1)} 0 R] >>`;
