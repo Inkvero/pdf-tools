@@ -461,12 +461,15 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       const found = follow(raw, spec.holder);
       const bytes = keyBytes(found);
       if (bytes === null) {
-        if (found.value !== null) incomplete('name-not-string');
+        // A null name: readers test the key and show an empty name, or take the other one.
+        incomplete(found.value === null ? 'empty-name' : 'name-not-string');
         return null;
       }
       if (!plainText(bytes) || (found.value instanceof PdfString && found.value.irregular())) incomplete('name-encoding');
-      // An empty name, or a byte order mark alone, is no name: readers show nothing, or the stream's number.
+      // An empty name, or a byte order mark alone, is no name: readers show nothing, or the stream's number, or
+      // the other name.
       const text = textOf(bytes);
+      if (text === '') incomplete('empty-name');
       return text === '' ? null : text;
     };
     const uf = read('UF');
@@ -496,7 +499,12 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     if (ef.value.has('UF') && !d.has('UF')) incomplete('ef-uf');
     for (const key of ['UF', 'F']) {
       const v = once(ef.value, key);
-      if (v === undefined || v === null) continue;
+      if (v === undefined) continue;
+      // A null entry: readers that test the key take no stream.
+      if (v === null) {
+        incomplete('ef-null');
+        continue;
+      }
       // Covered by 'counted' (detection counts a direct value as a file of its own); kept as the reason.
       if (!(v instanceof PdfRef)) {
         incomplete('ef-direct');
