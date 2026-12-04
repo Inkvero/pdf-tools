@@ -544,9 +544,6 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     // A header written as every reader reads it: the numbers, then `obj`, with only spaces, tabs and ends of
     // line between them (pdf.js takes a vertical tab or a form feed as part of a token).
     if (!def.container && !plainHeader(reader.bytes, def.offset, def.num, def.gen)) incomplete('header');
-    // Without a file counted there is no stream to describe, and no walk for /EF is needed: a name tree or /AF
-    // that lists something is then not complete (below).
-    if (counted.size === 0) continue;
     const inForce = reader.inForce(def.num) === def;
     const stack: PdfValue[] = [def.value];
     while (stack.length > 0) {
