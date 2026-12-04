@@ -286,6 +286,24 @@ file, or reads an object stream whole), or one that makes a reader refuse the fi
   in a definition in force has another generation than its object; when a file is counted, no dictionary with
   `/EF` is found in a definition that is not in force (another revision, a hidden or a free object).
 
+**The canonical token form.** Everything read on the way to the files (the trailers and cross-reference streams of
+the chain, the catalog, `/Names`, the name-tree nodes, the file specifications, `/EF`, the stream dictionaries,
+`/Params`, the `/FS` of file attachment annotations, the object streams that hold any of them, and their object
+headers) must be written as producers write it, well inside the fixed windows of every reader's tokenizer (pypdf
+reads a reference within 20 bytes and a number within 64, and skips at most 1 000 comments):
+
+- white space only space, LF and CR, at most 8 bytes in a row;
+- at most 2 comments in an object or trailer, each of at most 128 bytes;
+- numbers of at most 20 characters: an optional minus, digits without a leading zero, and optionally a point and
+  digits (`0.5`, `.5`); no plus sign, no point at the end;
+- references written `num gen R` with one space between the parts, the object number in at most 7 digits and the
+  generation in at most 5, without leading zeros;
+- object headers `num gen obj` with the numbers in digits without leading zeros, and the headers in an object
+  stream in the same plain digits.
+
+Of 352 published files, the most any of them writes is a run of 7 white-space bytes, 1 comment, a number of 16
+characters and a reference of 8 bytes.
+
 **One reading of everything used.** Then the files described are exactly the embedded files
 `inspect().active.embeddedFile` counts, and every object read on the way (the catalog, the root of the page tree,
 the `/Names` dictionary, every name-tree node, the `/AF` array, each file specification and the object that holds
