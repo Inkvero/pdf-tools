@@ -1715,6 +1715,55 @@ describe('the trailer /Size', () => {
     expect(r.files.complete).toBe(false);
   });
 
+  it.each([
+    ['/Size as a real number of the same value', (n: string) => `/Size ${n}.0`],
+    ['/Size with a plus sign', (n: string) => `/Size +${n}`],
+  ])('%s in the newest trailer', async (_name, to) => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const size = sizeOf(t);
+    const at = t.lastIndexOf('trailer');
+    const r = await report(latin1(t.slice(0, at) + t.slice(at).replace(size[0], to(size[1]))));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an update whose /Prev has a plus sign', async () => {
+    const base = invoiceDoc(FACTUR);
+    const text = Buffer.from(base).toString('latin1');
+    const prev = Number(/startxref\n(\d+)/.exec(text.slice(text.lastIndexOf('startxref')))![1]);
+    const size = /\/Size (\d+)/.exec(text.slice(text.lastIndexOf('trailer')))![1];
+    const update = (p: string) => latin1(`${text}xref\n0 0\ntrailer\n<< /Size ${size} /Root 1 0 R /Prev ${p} >>\nstartxref\n${base.length}\n%%EOF\n`);
+    expect((await report(update(String(prev)))).files.complete).toBe(true);
+    expect((await report(update(`+${prev}`))).files.complete).toBe(false);
+  });
+
+  it('an /XRefStm that does not give the exact offset of its stream (readers look for it elsewhere)', async () => {
+    // An update of a table and a cross-reference stream (a hybrid file), the stream listing itself.
+    const hybrid = (shift: number): Uint8Array => {
+      const base = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+      const prev = Number(/startxref\n(\d+)/.exec(base.slice(base.lastIndexOf('startxref')))![1]);
+      const num = Number(/\/Size (\d+)/.exec(base.slice(base.lastIndexOf('trailer')))![1]);
+      const at = base.length;
+      const row = String.fromCharCode(1, (at >>> 24) & 255, (at >>> 16) & 255, (at >>> 8) & 255, at & 255, 0, 0);
+      const stream = `${num} 0 obj\n<< /Type /XRef /Size ${num + 1} /W [1 4 2] /Index [${num} 1] /Length 7 >>\nstream\n${row}\nendstream\nendobj\n`;
+      return latin1(`${base}${stream}xref\n0 0\ntrailer\n<< /Size ${num + 1} /Root 1 0 R /Prev ${prev} /XRefStm ${at + shift} >>\nstartxref\n${at + stream.length}\n%%EOF\n`);
+    };
+    expect((await report(hybrid(0))).files.complete).toBe(true);
+    expect((await report(hybrid(-1))).files.complete).toBe(false);
+    expect((await report(hybrid(1))).files.complete).toBe(false);
+  });
+
+  it('an object stream whose header lists an object of its own number', async () => {
+    const members = (second: number) => doc({ catalog: '/X 41 0 R', objectStreams: [{ num: 60, members: [{ num: 41, body: '<< >>' }, { num: second, body: 'null' }] }] });
+    expect((await report(members(42))).files.complete).toBe(true);
+    const own = members(60);
+    expect((await report(own)).files.complete).toBe(false);
+  });
+
+  it('object 0 in use in a cross-reference stream (readers warn, or rebuild the file)', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'a.xml' }], xref: 'stream', objects: [{ num: 0, body: '<< >>' }] }));
+    expect(r.files.complete).toBe(false);
+  });
+
   it('a real number in an older trailer the chain uses', async () => {
     const page = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>';
     const base = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
@@ -2861,6 +2910,20 @@ describe('cross-reference subsections and object 0', () => {
     const rebuilt = Buffer.from(rebuildTable(body)).toString('latin1');
     const at = body.indexOf('\n0 0 obj') + 1;
     const r = await report(latin1(rebuilt.replace('0000000000 65535 f \n', `${String(at).padStart(10, '0')} 00000 n \n`)));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an update whose table has only one empty subsection that is not `0 0` (MuPDF reports a broken subsection)', async () => {
+    const base = invoiceDoc(FACTUR);
+    const text = Buffer.from(base).toString('latin1');
+    const prev = Number(/startxref\n(\d+)/.exec(text.slice(text.lastIndexOf('startxref')))![1]);
+    const size = /\/Size (\d+)/.exec(text.slice(text.lastIndexOf('trailer')))![1];
+    const r = await report(latin1(`${text}xref\n5 0\ntrailer\n<< /Size ${size} /Root 1 0 R /Prev ${prev} >>\nstartxref\n${base.length}\n%%EOF\n`));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a blank line after xref', async () => {
+    const r = await report(latin1(t().replace('\nxref\n', '\nxref\n\n')));
     expect(r.files.complete).toBe(false);
   });
 
