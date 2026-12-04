@@ -2275,6 +2275,11 @@ describe('more structure readers warn about', () => {
     expect(r.files.complete).toBe(false);
   });
 
+  it('a reference to an object number above 8388607 (MuPDF warns when it parses the object, as it parses a whole object stream)', async () => {
+    expect((await report(invoiceDoc(FACTUR, { xref: 'stream', objects: [{ num: 40, body: '[3 0 R]' }] }))).files.complete).toBe(true);
+    expect((await report(invoiceDoc(FACTUR, { xref: 'stream', objects: [{ num: 40, body: '[3 0 R 8388610 0 R]' }] }))).files.complete).toBe(false);
+  });
+
   it('a reference with a generation above 65535, in a file without embedded files', async () => {
     expect((await report(doc({ objects: [{ num: 4, body: '[3 0 R]' }] }))).files.complete).toBe(true);
     const r = await report(doc({ objects: [{ num: 4, body: '[3 8388608 R]' }] }));
