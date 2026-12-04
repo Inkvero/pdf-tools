@@ -976,7 +976,8 @@ export class Lexer {
       values: r.values,
       objAt,
       ...(r.alternate !== undefined ? { alternate: r.alternate } : {}),
-      ...(r.irregular || gaps ? { irregular: true } : {}),
+      // An object whose whole value is a reference: qpdf expects `endobj` after the number, pypdf fails on it.
+      ...(r.irregular || gaps || r.value instanceof PdfRef ? { irregular: true } : {}),
     };
   }
 }

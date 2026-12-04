@@ -1395,7 +1395,8 @@ export class Reader {
       try {
         const r = lexer.valueAt(offset, { lengths: this.lengthsOf });
         ({ value, alternate: alternateValue } = r);
-        irregular = r.irregular === true;
+        // A member whose whole value is a reference: pypdf cannot read the object stream.
+        irregular = r.irregular === true || value instanceof PdfRef;
         // pdf.js reads a member only within its slot (up to the next member's offset): a member that runs past
         // it, or holds a nested stream, is one pdf.js gives up on.
         const slotEnd = i + 1 < pairs.length ? first + pairs[i + 1][1] : data.length;
