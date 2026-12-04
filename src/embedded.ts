@@ -8,7 +8,9 @@
 // Detection (active.ts) considers every candidate definition of every object, because readers disagree about
 // which one an object number means. A description can follow only one reading: this one follows the document
 // in force, and says whether it is `complete`, that is whether every other reader is bound to see the same.
-// It is not when the file is outside the plain-file profile, when anything in the file, read or not, is written
+// `complete` covers the container (no reader rebuilds, repairs or re-indexes the file) and the attachments (every
+// reader lists the same files with the same bytes, without a warning while it lists and reads them); pages, forms
+// and content are not part of it. It is not when the file is outside the plain-file profile, when anything in the file, read or not, is written
 // outside the one form every reader reads alike (syntax, white space, headers, streams, cross-reference
 // sections, trailers, the ending), when the files described are not exactly the files counted, when anything
 // counted is unresolved, or when any object read on the way has more than one reading, a key read is repeated,
@@ -161,21 +163,32 @@ interface Entry {
   num: number;
 }
 
-/**
- * Describes the embedded files. Runs after the inspection is made: it reads `reader.repaired` as the
- * inspection reports it. `counted` holds the keys of the files detection counted (see countActive),
- * `unresolved` its unresolved count. Decoding counts against `maxStreamBytes` and `maxInflateBytes`; a file
- * that cannot be decoded within them, or is damaged, has the size null, and no further file is decoded.
- */
-export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted: ReadonlySet<string>, unresolved: number): Generator<void, EmbeddedFiles, void> {
-  const { work } = reader;
-  const maxDepth = work.limits.maxDepth;
-  let complete = true;
+/** What every family of rules shares: the reader, the verdict, the walk's clock, and how values are read. */
+interface Walk {
+  reader: Reader;
+  work: Reader['work'];
+  maxDepth: number;
   /** One rule of completeness is broken; each rule has a name, so that each can be tested on its own. */
-  const incomplete = (_rule: string): void => {
-    complete = false;
-  };
-  // ---- the profile: a file that is not encrypted, starts with %PDF- at byte 0 (offsets from there) ----
+  incomplete: (rule: string) => void;
+  /** Counts a step: true when it is time to give the event loop a turn. */
+  tick: () => boolean;
+  /** Object numbers read, with the generation each was referred to by: each must have one reading only. */
+  used: Map<number, Set<number>>;
+  /** Follows references through the definitions in force, recording each object read. */
+  follow: (v: PdfValue | undefined, holder: Definition | undefined) => Found;
+  /** The value of a key (written once: a repeated key is refused as syntax). */
+  once: (d: PdfDict, key: string) => PdfValue | undefined;
+  /** The bytes of a string found, decrypted; null for anything else. */
+  keyBytes: (f: Found) => Uint8Array | null;
+}
+
+/** The newest trailer's /Size, or -1. */
+const newestSizeOf = (reader: Reader): number => (typeof reader.trailer.Size === 'number' ? reader.trailer.Size : -1);
+
+/** The container: the profile, the cross-reference chain, the trailers, and object numbers. */
+function checkContainer(w: Walk, unresolved: number): void {
+  const { reader, incomplete } = w;
+  // The profile: a file that is not encrypted, starts with %PDF- at byte 0 (offsets from there).
   // Encryption and bytes before the header are where readers were seen to differ most (padding of partial
   // cipher blocks, offsets counted from the file or from the header): such a file is never complete.
   // (The security handler and the trailer's /Encrypt both come from a trailer dictionary.)
@@ -190,83 +203,6 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   if (reader.repaired) incomplete('repaired');
   // (An entry that gives another generation than the header it points at is refused below, for every
   // section: 'xref-offset'.)
-  let nodes = 0;
-  const tick = (): boolean => {
-    nodes += 1;
-    if ((nodes & 1023) === 0) work.checkpoint();
-    return nodes % STEP === 0;
-  };
-
-  /** Object numbers read, with the generation each was referred to by: each must have one reading only. */
-  const used = new Map<number, Set<number>>();
-  const follow = (v: PdfValue | undefined, holder: Definition | undefined): Found => {
-    let value: PdfValue = v ?? null;
-    let h = holder;
-    for (let hops = 0; value instanceof PdfRef; hops += 1) {
-      let gens = used.get(value.num);
-      if (!gens) used.set(value.num, (gens = new Set()));
-      gens.add(value.gen);
-      const d = hops < maxDepth ? reader.inForce(value.num) : undefined;
-      // Defined nowhere, marked free, a loop or too long a chain: null here, maybe something elsewhere. (The
-      // object is also a used one without one listed definition: 'one-definition' or 'generation' refuses it.)
-      if (!d) {
-        return { value: null, holder: undefined };
-      }
-      h = d;
-      value = d.value;
-    }
-    return { value, holder: h };
-  };
-  /** The value of `key`, which must not be repeated (readers keep the first or the last). */
-  const once = (d: PdfDict, key: string): PdfValue | undefined => {
-    const all = d.all(key);
-    // (A key written twice in any dictionary of the file is syntax readers read otherwise: 'syntax'.)
-    return all.at(-1);
-  };
-  /** The bytes of a string found, decrypted; null for anything else. */
-  const keyBytes = (f: Found): Uint8Array | null => (f.value instanceof PdfString ? stringBytes(reader, f.value, f.holder) : null);
-
-  /**
-   * Whether the /Length of stream definition `d` is written as a whole number in digits, directly or in the
-   * object a reference leads to: qpdf ignores another (13.0, +13) and looks for `endstream`.
-   */
-  const integerLength = (d: Definition): boolean => {
-    const dict = d.value;
-    if (!(dict instanceof PdfDict) || !dict.stream || d.container) return true;
-    const v = dict.get('Length');
-    const text = (from: number, to: number): string => Buffer.from(reader.bytes.subarray(from, to)).toString('latin1');
-    if (v instanceof PdfRef) {
-      const target = reader.inForce(v.num);
-      if (!target) return false;
-      if (target.container) return target.digits === true;
-      // The object's text after its header, up to endobj: a whole number only.
-      const body = /^\d+[ \t\r\n]+\d+[ \t\r\n]+obj([\s\S]*?)endobj/.exec(text(target.offset, target.offset + 64));
-      return body !== null && /^\s*\d+\s*$/.test(body[1]);
-    }
-    // The dictionary's text, from the header to the stream data: every /Length in it followed by digits only.
-    return dict.has('Length') && plainIntegers(dict, reader.bytes.subarray(d.offset, dict.stream.start), ['Length']);
-  };
-
-
-  // ---- the catalog: the one the trailer names, named the same by every trailer ----
-  const root = follow(reader.trailer.Root, undefined);
-  // (The catalog given is the one the newest trailer's /Root leads to: 'trailer-roots' refuses a direct /Root.)
-  const rootNum = reader.trailer.Root instanceof PdfRef ? reader.trailer.Root.num : undefined;
-  for (const t of reader.trailerDicts()) {
-    const roots = t.all('Root');
-    if (roots.length > 1 || roots.some((r) => !(r instanceof PdfRef) || r.num !== rootNum)) incomplete('trailer-roots');
-  }
-  // The newest trailer names the catalog itself: qpdf reads /Root from it only, other readers from any trailer.
-  // (Older trailers may leave it out, as the main trailer of a linearized file does.)
-  if (reader.newestTrailer?.all('Root').length !== 1) incomplete('trailer-roots');
-  const catalogHolder = root.holder;
-  // The pages as far as pdf.js reads them when it opens the file (see pagesOpen).
-  let first: Definition | undefined;
-  for (const d of reader.defs) if (!d.container && !d.hidden && !d.alternateOf && (!first || d.offset < first.offset)) first = d;
-  if (!(yield* pagesOpen(reader, catalog, first?.value instanceof PdfDict ? first.value : undefined, tick))) incomplete('pages-open');
-  // A catalog without /Type /Catalog: pypdf looks for another object as the catalog.
-  if (!isName(follow(once(catalog, 'Type'), catalogHolder).value, 'Catalog')) incomplete('catalog-type');
-
   // Cross-reference streams: data said to be in another file, or not as long as the entries declare, are
   // refused or read otherwise by strict readers.
   if (reader.xrefStreamSizes) incomplete('xref-stream');
@@ -289,8 +225,44 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   }
   // (Syntax readers read differently in a cross-reference stream dictionary, and its /Length written otherwise than
   // in digits, are refused with every other definition below.)
+  const newestSize = newestSizeOf(reader);
+  if (!reader.entriesWithin(Math.max(0, newestSize))) incomplete('size');
+  // Every number is below /Size, and /Size is one more than the highest: so that highest number must be below
+  // what qpdf accepts (a third of the file length: it ignores objects above that, and refuses headers at it) and
+  // below what MuPDF accepts (8388607; it rebuilds the file otherwise).
+  if (newestSize - 1 >= Math.min(Math.floor(reader.bytes.length / 3), 8388607)) incomplete('object-number');
+  // An entry that points near its object (at white space or a comment before it): pypdf drops the object.
+  if (!reader.entriesExact()) incomplete('xref-offset');
+  // A cross-reference stream the entries in force do not list: qpdf warns.
+  if (!reader.xrefStreamsListed()) incomplete('xref-stream');
+}
 
-  // ---- the /EmbeddedFiles name tree: each listing, with its key ----
+/** The catalog the trailers name, and the pages as pdf.js reads them when it opens the file. Returns the catalog's holder. */
+function* checkCatalog(w: Walk, catalog: PdfDict): Generator<void, Definition | undefined, void> {
+  const { reader, incomplete, tick, follow, once } = w;
+  const root = follow(reader.trailer.Root, undefined);
+  // (The catalog given is the one the newest trailer's /Root leads to: 'trailer-roots' refuses a direct /Root.)
+  const rootNum = reader.trailer.Root instanceof PdfRef ? reader.trailer.Root.num : undefined;
+  for (const t of reader.trailerDicts()) {
+    const roots = t.all('Root');
+    if (roots.length > 1 || roots.some((r) => !(r instanceof PdfRef) || r.num !== rootNum)) incomplete('trailer-roots');
+  }
+  // The newest trailer names the catalog itself: qpdf reads /Root from it only, other readers from any trailer.
+  // (Older trailers may leave it out, as the main trailer of a linearized file does.)
+  if (reader.newestTrailer?.all('Root').length !== 1) incomplete('trailer-roots');
+  const catalogHolder = root.holder;
+  // The pages as far as pdf.js reads them when it opens the file (see pagesOpen).
+  let first: Definition | undefined;
+  for (const d of reader.defs) if (!d.container && !d.hidden && !d.alternateOf && (!first || d.offset < first.offset)) first = d;
+  if (!(yield* pagesOpen(reader, catalog, first?.value instanceof PdfDict ? first.value : undefined, tick))) incomplete('pages-open');
+  // A catalog without /Type /Catalog: pypdf looks for another object as the catalog.
+  if (!isName(follow(once(catalog, 'Type'), catalogHolder).value, 'Catalog')) incomplete('catalog-type');
+  return catalogHolder;
+}
+
+/** The /EmbeddedFiles name tree: each file specification it lists, with the keys it is listed under. */
+function* readNameTree(w: Walk, catalog: PdfDict, catalogHolder: Definition | undefined): Generator<void, Map<PdfDict, string[]>, void> {
+  const { maxDepth, incomplete, tick, follow, once, keyBytes } = w;
   // Readers list the tree in order (pdf.js keeps one entry per key), or search it by /Limits; so the keys
   // must be unique (also once decoded), in order, and within the /Limits of every node above them.
   const listed = new Map<PdfDict, string[]>();
@@ -408,8 +380,12 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   } else if (names.value !== null) {
     incomplete('names-not-dict');
   }
+  return listed;
+}
 
-  // ---- the catalog's /AF ----
+/** The catalog's /AF: each file specification it lists, with how many times. */
+function* readAssociated(w: Walk, catalog: PdfDict, catalogHolder: Definition | undefined): Generator<void, Map<PdfDict, number>, void> {
+  const { incomplete, tick, follow, once } = w;
   const associated = new Map<PdfDict, number>();
   const af = follow(once(catalog, 'AF'), catalogHolder);
   if (Array.isArray(af.value)) {
@@ -422,20 +398,37 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   } else if (af.value !== null) {
     incomplete('af-not-array');
   }
+  return associated;
+}
 
-  const newestSizeValue = reader.trailer.Size;
-  const newestSize = typeof newestSizeValue === 'number' ? newestSizeValue : -1;
-  if (!reader.entriesWithin(Math.max(0, newestSize))) incomplete('size');
-  // Every number is below /Size, and /Size is one more than the highest: so that highest number must be below
-  // what qpdf accepts (a third of the file length: it ignores objects above that, and refuses headers at it) and
-  // below what MuPDF accepts (8388607; it rebuilds the file otherwise).
-  if (newestSize - 1 >= Math.min(Math.floor(reader.bytes.length / 3), 8388607)) incomplete('object-number');
-  // An entry that points near its object (at white space or a comment before it): pypdf drops the object.
-  if (!reader.entriesExact()) incomplete('xref-offset');
-  // A cross-reference stream the entries in force do not list: qpdf warns.
-  if (!reader.xrefStreamsListed()) incomplete('xref-stream');
+/**
+ * Whether the /Length of stream definition `d` is written as a whole number in digits, directly or in the
+ * object a reference leads to: qpdf ignores another (13.0, +13) and looks for `endstream`.
+ */
+function integerLength(reader: Reader, d: Definition): boolean {
+  const dict = d.value;
+  if (!(dict instanceof PdfDict) || !dict.stream || d.container) return true;
+  const v = dict.get('Length');
+  const text = (from: number, to: number): string => Buffer.from(reader.bytes.subarray(from, to)).toString('latin1');
+  if (v instanceof PdfRef) {
+    const target = reader.inForce(v.num);
+    if (!target) return false;
+    if (target.container) return target.digits === true;
+    // The object's text after its header, up to endobj: a whole number only.
+    const body = /^\d+[ \t\r\n]+\d+[ \t\r\n]+obj([\s\S]*?)endobj/.exec(text(target.offset, target.offset + 64));
+    return body !== null && /^\s*\d+\s*$/.test(body[1]);
+  }
+  // The dictionary's text, from the header to the stream data: every /Length in it followed by digits only.
+  return dict.has('Length') && plainIntegers(dict, reader.bytes.subarray(d.offset, dict.stream.start), ['Length']);
+}
 
-  // ---- every definition in the file, read or not; every dictionary with /EF in the definitions in force ----
+/**
+ * Every definition in the file, read or not: the one form for each, and, in the definitions in force, every
+ * dictionary with /EF (a file specification) and every file attachment annotation.
+ */
+function* scanDefinitions(w: Walk): Generator<void, { specs: Spec[]; specSeen: Set<PdfDict>; attached: Found[] }, void> {
+  const { reader, incomplete, tick } = w;
+  const newestSize = newestSizeOf(reader);
   const specs: Spec[] = [];
   const specSeen = new Set<PdfDict>();
   /** The /FS of every file attachment annotation in the definitions in force, with its holder. */
@@ -456,7 +449,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     // Generation 65535 marks a free entry: qpdf does not read an object in use with it.
     if (def.gen >= 65535) incomplete('generation');
     // A stream /Length not written as a whole number: qpdf looks for endstream instead.
-    if (!integerLength(def)) incomplete('extent');
+    if (!integerLength(reader, def)) incomplete('extent');
     // A header written as every reader reads it: the numbers, then `obj`, with only spaces, tabs and ends of
     // line between them (pdf.js takes a vertical tab or a form feed as part of a token).
     if (!def.container && !plainHeader(reader.bytes, def.offset, def.num, def.gen)) incomplete('header');
@@ -487,8 +480,12 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       }
     }
   }
+  return { specs, specSeen, attached };
+}
 
-  // ---- each file specification, and each stream its /EF gives ----
+/** Each file specification, and each stream its /EF gives: the files described. */
+function* describeSpecs(w: Walk, specs: Spec[], listed: Map<PdfDict, string[]>, associated: Map<PdfDict, number>): Generator<void, { entries: Entry[]; owners: Map<number, number> }, void> {
+  const { reader, work, incomplete, used, follow, once, keyBytes } = w;
   const entries: Entry[] = [];
   const owners = new Map<number, number>();
   let decoding = true;
@@ -663,7 +660,19 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       });
     }
   }
+  return { entries, owners };
+}
 
+/**
+ * What the readers list against what is described: annotations, listings, streams, the files counted, and one
+ * reading of every object read.
+ */
+function* checkAgreement(
+  w: Walk,
+  r: { entries: Entry[]; owners: Map<number, number>; listed: Map<PdfDict, string[]>; associated: Map<PdfDict, number>; specSeen: Set<PdfDict>; attached: Found[]; counted: ReadonlySet<string> },
+): Generator<void, void, void> {
+  const { reader, incomplete, tick, used, follow } = w;
+  const { entries, owners, listed, associated, specSeen, attached, counted } = r;
   // ---- every file a file attachment annotation shows is a file the name tree lists ----
   // Readers find these annotations on the pages they load (pdf.js shows the file, with no data when its /EF
   // holds no stream); so whichever pages a reader loads, it shows no file the list lacks.
@@ -710,6 +719,65 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     // (A /Length that does not fit the data, or is not written in digits, is refused for every stream above.)
     if (container instanceof PdfDict && EXTERNAL_DATA.some((k) => container.has(k))) incomplete('object-stream');
   }
+}
+
+/**
+ * Describes the embedded files. Runs after the inspection is made: it reads `reader.repaired` as the
+ * inspection reports it. `counted` holds the keys of the files detection counted (see countActive),
+ * `unresolved` its unresolved count. Decoding counts against `maxStreamBytes` and `maxInflateBytes`; a file
+ * that cannot be decoded within them, or is damaged, has the size null, and no further file is decoded.
+ */
+export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted: ReadonlySet<string>, unresolved: number): Generator<void, EmbeddedFiles, void> {
+  const { work } = reader;
+  const maxDepth = work.limits.maxDepth;
+  let complete = true;
+  const incomplete = (_rule: string): void => {
+    complete = false;
+  };
+  let nodes = 0;
+  const tick = (): boolean => {
+    nodes += 1;
+    if ((nodes & 1023) === 0) work.checkpoint();
+    return nodes % STEP === 0;
+  };
+
+  /** Object numbers read, with the generation each was referred to by: each must have one reading only. */
+  const used = new Map<number, Set<number>>();
+  const follow = (v: PdfValue | undefined, holder: Definition | undefined): Found => {
+    let value: PdfValue = v ?? null;
+    let h = holder;
+    for (let hops = 0; value instanceof PdfRef; hops += 1) {
+      let gens = used.get(value.num);
+      if (!gens) used.set(value.num, (gens = new Set()));
+      gens.add(value.gen);
+      const d = hops < maxDepth ? reader.inForce(value.num) : undefined;
+      // Defined nowhere, marked free, a loop or too long a chain: null here, maybe something elsewhere. (The
+      // object is also a used one without one listed definition: 'one-definition' or 'generation' refuses it.)
+      if (!d) {
+        return { value: null, holder: undefined };
+      }
+      h = d;
+      value = d.value;
+    }
+    return { value, holder: h };
+  };
+  /** The value of `key`, which must not be repeated (readers keep the first or the last). */
+  const once = (d: PdfDict, key: string): PdfValue | undefined => {
+    const all = d.all(key);
+    // (A key written twice in any dictionary of the file is syntax readers read otherwise: 'syntax'.)
+    return all.at(-1);
+  };
+  /** The bytes of a string found, decrypted; null for anything else. */
+  const keyBytes = (f: Found): Uint8Array | null => (f.value instanceof PdfString ? stringBytes(reader, f.value, f.holder) : null);
+  const w: Walk = { reader, work, maxDepth, incomplete, tick, used, follow, once, keyBytes };
+
+  checkContainer(w, unresolved);
+  const catalogHolder = yield* checkCatalog(w, catalog);
+  const listed = yield* readNameTree(w, catalog, catalogHolder);
+  const associated = yield* readAssociated(w, catalog, catalogHolder);
+  const { specs, specSeen, attached } = yield* scanDefinitions(w);
+  const { entries, owners } = yield* describeSpecs(w, specs, listed, associated);
+  yield* checkAgreement(w, { entries, owners, listed, associated, specSeen, attached, counted });
 
   entries.sort((a, b) => a.num - b.num);
   return { files: entries.map((e) => e.file), complete };
