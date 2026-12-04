@@ -360,20 +360,12 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   }
   // An offset of the chain that points near its section, not at it: pypdf and others look elsewhere.
   if (reader.chainOffsets) incomplete('xref-offset');
-  const xrefDicts = new Set<PdfDict>();
   for (const t of reader.trailerDicts()) {
     if (!t.stream) continue;
-    xrefDicts.add(t);
     if (EXTERNAL_DATA.some((k) => t.has(k)) || !lengthFits(t) || t.all('Type').length !== 1 || !isName(t.get('Type'), 'XRef')) incomplete('xref-stream');
   }
-  // A cross-reference stream whose dictionary has syntax pdf.js and qpdf read differently (one pass over the
-  // definitions, for every such stream at once).
-  if (xrefDicts.size > 0) {
-    for (const d of reader.defs) {
-      if (d.syntax && d.alternateOf && xrefDicts.has(d.alternateOf.value as PdfDict)) incomplete('xref-stream');
-      if (!d.alternateOf && xrefDicts.has(d.value as PdfDict) && !integerLength(d)) incomplete('xref-stream');
-    }
-  }
+  // (Syntax readers read differently in a cross-reference stream dictionary, and its /Length written otherwise than
+  // in digits, are refused with every other definition below.)
 
   // ---- the /EmbeddedFiles name tree: each listing, with its key ----
   // Readers list the tree in order (pdf.js keeps one entry per key), or search it by /Limits; so the keys
@@ -382,7 +374,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   const names = follow(once(catalog, 'Names'), catalogHolder);
   if (names.value instanceof PdfDict && names.value.stream) incomplete('names-not-dict');
   // Every name tree under /Names: qpdf warns about a node with neither a non-empty /Names nor /Kids.
-  if (names.value instanceof PdfDict && !(yield* nameTreesFilled(reader, names.value, tick))) incomplete('name-tree-empty');
+  if (names.value instanceof PdfDict && !names.value.stream && !(yield* nameTreesFilled(reader, names.value, tick))) incomplete('name-tree-empty');
   if (names.value instanceof PdfDict) {
     const tree = follow(once(names.value, 'EmbeddedFiles'), names.holder);
     if (tree.value !== null) {
