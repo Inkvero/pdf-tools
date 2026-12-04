@@ -605,6 +605,7 @@ export class Reader {
     let i = skipSpace(bytes, at + 4);
     if (lineEndAt(bytes, at + 4) !== i) this.xrefTableForm = true;
     let subsections = 0;
+    let empty = false;
     let count = 0;
     for (;;) {
       const first = intAt(bytes, i, 10);
@@ -612,6 +613,8 @@ export class Reader {
       const n = intAt(bytes, skipSpace(bytes, first.end), 10);
       if (!n) break;
       subsections += 1;
+      if (n.value === 0) empty = true;
+      if (n.value === 0 && first.value !== 0) this.xrefTableForm = true;
       // `first count` and the end of line right after (MuPDF reports a subsection with spaces before it broken).
       const eol = bytes[n.end] === 0x0d ? (bytes[n.end + 1] === 0x0a ? n.end + 2 : n.end + 1) : bytes[n.end] === 0x0a ? n.end + 1 : -1;
       if (skipSpace(bytes, first.end) !== first.end + 1 || bytes[first.end] !== 0x20 || eol !== skipSpace(bytes, n.end)) this.xrefTableForm = true;
@@ -635,6 +638,8 @@ export class Reader {
         // Every entry 20 bytes: SP CR, SP LF or CR LF after the type (MuPDF reads entries of 20 bytes).
         const eol = sep.length === 2 && ((sep[0] === 0x20 && (sep[1] === 0x0a || sep[1] === 0x0d)) || (sep[0] === 0x0d && sep[1] === 0x0a));
         if (odd || g !== offset.end + 1 || t !== gen.end + 1 || bytes[offset.end] !== 0x20 || bytes[gen.end] !== 0x20 || !eol) this.xrefTableForm = true;
+        // Object 0 is the head of the free list: MuPDF warns, and pdf.js rebuilds the file, when it is in use.
+        if (num === 0 && type === 0x6e) this.xrefTableForm = true;
         if (!entries.has(num)) entries.set(num, type === 0x6e ? { type: 1, offset: offset.value, gen: gen.value, ...(odd ? { odd } : {}) } : { type: 0 });
         j = skipSpace(bytes, t + 1);
       }
@@ -645,9 +650,9 @@ export class Reader {
       }
       i = j;
     }
-    // At least one subsection header (`0 0` counts, as some producers write in an update with /XRefStm): pypdf
-    // cannot read a table without one, qpdf reports damage.
-    if (!keywordAt(bytes, i, 'trailer') || bytes.subarray(at, i).includes(0x25) || subsections === 0) this.xrefTableForm = true;
+    // At least one subsection header, and no empty one (MuPDF reports it broken) except `0 0` alone, which some
+    // producers write in an update whose objects are in its /XRefStm: pypdf cannot read a table without one.
+    if (!keywordAt(bytes, i, 'trailer') || bytes.subarray(at, i).includes(0x25) || subsections === 0 || (empty && subsections > 1)) this.xrefTableForm = true;
     this.work.xrefEntries(count & 4095);
     this.work.section();
     const section: Section = { kind: 'table', offset: at, entries, trailer: undefined };
@@ -1101,6 +1106,8 @@ export class Reader {
         const a = int(index[i]);
         const b = int(index[i + 1]);
         if (a === undefined || b === undefined) throw damaged('a cross-reference stream has a wrong index', d.offset);
+        // An empty subsection: qpdf reports damage and rebuilds the file.
+        if (b === 0) this.xrefStreamSizes = true;
         ranges.push([a, b]);
       }
     } else ranges.push([0, size]);
@@ -1129,6 +1136,8 @@ export class Reader {
         const num = first + k;
         if ((row & 65535) === 65535) this.work.checkpoint();
         if (entries.has(num)) continue;
+        // Object 0 is the head of the free list: readers warn or rebuild the file when it is in use.
+        if (num === 0 && type !== 0) this.xrefEntryType = true;
         if (type === 0) entries.set(num, { type: 0 });
         else if (type === 1) entries.set(num, { type: 1, offset: second, gen: third });
         else if (type === 2) {
