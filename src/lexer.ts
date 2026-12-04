@@ -101,6 +101,8 @@ export const isNumberStart = (c: number | undefined): boolean => c !== undefined
 
 /** The bytes of a literal string, decoded as pdf.js decodes them (Lexer.getString). */
 function decodeString(raw: Uint8Array): Uint8Array {
+  // Without a backslash the bytes are the string.
+  if (raw.indexOf(0x5c) < 0) return raw.slice();
   const out: number[] = [];
   for (let i = 0; i < raw.length; i += 1) {
     const c = raw[i];

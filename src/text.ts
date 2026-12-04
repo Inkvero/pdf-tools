@@ -24,6 +24,13 @@ export function textOf(b: Uint8Array): string {
     return s;
   }
   if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) return new TextDecoder('utf-8').decode(b.subarray(3));
+  // Bytes PDFDocEncoding maps as Latin-1 (all but 0x18 to 0x1f and 0x80 to 0xad) decode in one step.
+  let plain = true;
+  for (let i = 0; i < b.length && plain; i += 1) {
+    const c = b[i];
+    if ((c >= 0x18 && c <= 0x1f) || (c >= 0x80 && c <= 0xad)) plain = false;
+  }
+  if (plain) return Buffer.from(b.buffer, b.byteOffset, b.length).toString('latin1');
   let s = '';
   for (const c of b) s += PDFDOC[c] ?? String.fromCharCode(c);
   return s;
@@ -43,7 +50,20 @@ export function stringBytes(reader: Reader, s: PdfString, holder: Definition | u
  * (C0, DEL or C1: language escapes and NULs are dropped or cut at by some readers), a backslash (some
  * readers show it as a path separator), or a byte order mark after the first (some readers drop it).
  */
-export function plainText(b: Uint8Array): boolean {
+/**
+ * The text of `b` when it is printable ASCII without a backslash, which every reader shows as it is (then
+ * `plainText(b)` is true and `textOf(b)` is this text); otherwise null. One pass, for long keys.
+ */
+export function printableAscii(b: Uint8Array): string | null {
+  for (let i = 0; i < b.length; i += 1) {
+    const c = b[i];
+    if (c < 0x20 || c > 0x7e || c === 0x5c) return null;
+  }
+  return Buffer.from(b.buffer, b.byteOffset, b.length).toString('latin1');
+}
+
+/** (`known` is `textOf(b)` when the caller has it already.) */
+export function plainText(b: Uint8Array, known?: string): boolean {
   if (b[0] === 0xff && b[1] === 0xfe) return false;
   let text: string;
   if (b[0] === 0xfe && b[1] === 0xff) {
@@ -60,8 +80,8 @@ export function plainText(b: Uint8Array): boolean {
       return false;
     }
   } else {
-    for (const c of b) if (c === 0x7f || c === 0x9f || c === 0xad) return false;
-    text = textOf(b);
+    for (let i = 0; i < b.length; i += 1) if (b[i] === 0x7f || b[i] === 0x9f || b[i] === 0xad) return false;
+    text = known ?? textOf(b);
   }
   for (let i = 0; i < text.length; i += 1) {
     const c = text.charCodeAt(i);

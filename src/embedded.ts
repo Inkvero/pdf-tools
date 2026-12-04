@@ -18,7 +18,7 @@
 import { PdfToolsError } from './errors.ts';
 import { inflateWhole } from './filters.ts';
 import { plainIntegers, type Definition, type Reader } from './reader.ts';
-import { plainText, stringBytes, textOf } from './text.ts';
+import { plainText, printableAscii, stringBytes, textOf } from './text.ts';
 import type { EmbeddedFile, EmbeddedFiles } from './types.ts';
 import { isName, PdfDict, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import { checkXml } from './xml.ts';
@@ -78,11 +78,7 @@ function endstreamAfter(b: Uint8Array, at: number): boolean {
 }
 
 /** Byte order of two strings, as name-tree keys are sorted. */
-const compareBytes = (a: Uint8Array, b: Uint8Array): number => {
-  const n = Math.min(a.length, b.length);
-  for (let i = 0; i < n; i += 1) if (a[i] !== b[i]) return a[i] - b[i];
-  return a.length - b.length;
-};
+const compareBytes = (a: Uint8Array, b: Uint8Array): number => Buffer.compare(a, b);
 
 /** Whether `data` past `n` is at most one end of line (the end of line before `endstream`). */
 const eolAfter = (data: Uint8Array, n: number): boolean => {
@@ -267,10 +263,10 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
         if (tick()) yield;
         const frame = stack.pop()!;
         if ('limits' in frame) {
+          // The keys below the node are keys[from..]: in order (else 'tree-order'), so the first and the last
+          // must lie within the limits. One comparison each per node keeps the check linear in the key bytes.
           const [lo, hi] = frame.limits;
-          for (let k = frame.from; k < keys.length; k += 1) {
-            if (compareBytes(lo, keys[k]) > 0 || compareBytes(keys[k], hi) > 0) incomplete('tree-limits');
-          }
+          if (frame.from < keys.length && (compareBytes(lo, keys[frame.from]) > 0 || compareBytes(keys[keys.length - 1], hi) > 0)) incomplete('tree-limits');
           continue;
         }
         const { node, depth } = frame;
@@ -315,10 +311,11 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
               incomplete('tree-entry');
               continue;
             }
-            const key = textOf(bytes);
+            const ascii = printableAscii(bytes);
+            const key = ascii ?? textOf(bytes);
             // Covered by the key having to be the file name, whose text is checked the same way; kept so that
             // a key is never trusted on its own.
-            if (!plainText(bytes) || (keyFound.value instanceof PdfString && keyFound.value.irregular())) incomplete('key-encoding');
+            if ((ascii === null && !plainText(bytes, key)) || (keyFound.value instanceof PdfString && keyFound.value.irregular())) incomplete('key-encoding');
             if (keys.length > 0 && compareBytes(keys[keys.length - 1], bytes) >= 0) incomplete('tree-order');
             if (texts.has(key)) incomplete('tree-duplicate');
             keys.push(bytes);
