@@ -69,14 +69,6 @@ function plainEnding(b: Uint8Array, at: number | undefined): boolean {
   return m !== null && at !== undefined && Number(m[1]) === at;
 }
 
-/** Whether `endstream` follows offset `at`, after at most one end of line (LF, CR or CR LF). */
-function endstreamAfter(b: Uint8Array, at: number): boolean {
-  let i = at;
-  if (b[i] === 0x0d) i += b[i + 1] === 0x0a ? 2 : 1;
-  else if (b[i] === 0x0a) i += 1;
-  return Buffer.from(b.buffer, b.byteOffset + i, Math.min(9, Math.max(0, b.length - i))).toString('latin1') === 'endstream';
-}
-
 /** Byte order of two strings, as name-tree keys are sorted. */
 const compareBytes = (a: Uint8Array, b: Uint8Array): number => Buffer.compare(a, b);
 
@@ -718,13 +710,11 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       }
       // The extent of the data: readers that trust /Length and readers that look for `endstream` must agree.
       const length = follow(once(s, 'Length'), def).value;
-      // qpdf ignores a /Length that is not written as a whole number (13.0, +13) and looks for `endstream`.
-      if (!integerLength(def)) incomplete('extent');
+      // (A /Length not written as a whole number in digits is refused for every stream above, this one too.)
       const data = s.stream!.data;
       const extent = typeof length === 'number' && Number.isSafeInteger(length) && length >= 0 && length <= data.length && eolAfter(data, length);
-      // MuPDF reads unfiltered data on to `endstream` when more than one end of line, or other white space,
-      // lies between: `endstream` must follow the /Length bytes after at most one end of line.
-      if (!extent || !endstreamAfter(s.stream!.source, s.stream!.start + (length as number))) incomplete('extent');
+      // (Data whose /Length does not reach `endstream`, or with more than one end of line before it, is syntax
+      // readers read otherwise: 'syntax'; a /Length that does not match the data needed repair: 'repaired'.)
       // The profile: no filter, or one whole /FlateDecode stream, written directly (not /Fl, which is meant for
       // inline images). Every other filter or chain was seen, or can be expected, to be read differently.
       const filter = once(s, 'Filter');
@@ -783,7 +773,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     // (An undecodable definition is counted as unresolved: 'unresolved'.)
     // The object stream that holds it: its data said to be in another file is not read by pdf.js.
     const container = primary[0].container?.value;
-    if (container instanceof PdfDict && (EXTERNAL_DATA.some((k) => container.has(k)) || !lengthFits(container) || !integerLength(primary[0].container!))) incomplete('object-stream');
+    // (A /Length that does not fit the data, or is not written in digits, is refused for every stream above.)
+    if (container instanceof PdfDict && EXTERNAL_DATA.some((k) => container.has(k))) incomplete('object-stream');
   }
 
   entries.sort((a, b) => a.num - b.num);
