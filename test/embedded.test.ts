@@ -465,6 +465,13 @@ describe('when the report is not complete', () => {
     expect(r.files.complete).toBe(false);
   });
 
+  it('a stream that decompresses to exactly maxStreamBytes is measured', async () => {
+    const bytes = attachmentDoc({ attachments: [{ name: 'a.bin', content: new Uint8Array(100_000), mediaType: null }] });
+    const r = await report(bytes, { limits: { maxStreamBytes: 100_000 } });
+    expect(r.files.files[0].size).toBe(100_000);
+    expect(r.files.complete).toBe(true);
+  });
+
   it('a stream that decompresses past maxInflateBytes: the file opens, the size is null', async () => {
     const big = 'a'.repeat(300_000);
     const bytes = attachmentDoc({ attachments: [{ name: 'factur-x.xml', content: big }], xmp: invoiceXmp() });
@@ -694,8 +701,10 @@ describe('reader limits', () => {
     expect((await report(dictOf(100_000), { limits })).files.complete).toBe(true);
     expect((await report(dictOf(100_001), { limits })).files.complete).toBe(false);
     // In the trailer too.
+    // With /Root and /Size: 100 000 entries, then 100 001.
     const trailer = (n: number) => doc({ trailer: Array.from({ length: n }, (_, i) => `/K${i} 0`).join(' ') });
-    expect((await report(trailer(99_990), { limits })).files.complete).toBe(true);
+    expect((await report(trailer(99_998), { limits })).files.complete).toBe(true);
+    expect((await report(trailer(99_999), { limits })).files.complete).toBe(false);
     expect((await report(trailer(100_001), { limits })).files.complete).toBe(false);
     expect((await report(doc({ trailer: `/X [${'0 '.repeat(100_001)}]` }), { limits })).files.complete).toBe(false);
   });
@@ -789,20 +798,22 @@ describe('long and shared values', () => {
   });
 
   it('the text of the report is bounded by the size of the file: past it, entries carry no text, and the report is not complete', async () => {
-    // 300 file specifications, each naming the file by one string of 4 000 bytes given by reference: 1.2 million
-    // characters of names from a file of about 30 kB.
-    const name = 'n'.repeat(3996) + '.bin';
+    // 600 file specifications, each of its own stream, each naming the file by one string of 2 048 bytes given by
+    // reference: 1.2 million characters of names from a file of about 80 kB. 512 names fill the 1 048 576 exactly.
+    const name = 'n'.repeat(2044) + '.bin';
     const bytes = doc({
       objects: [
-        { num: 5, dict: '/Type /EmbeddedFile', stream: 'x' },
         { num: 6, body: `(${name})` },
-        ...Array.from({ length: 300 }, (_, i) => ({ num: 100 + i, body: '<< /Type /Filespec /F 6 0 R /UF 6 0 R /EF << /F 5 0 R >> >>' })),
+        ...Array.from({ length: 600 }, (_, i) => [
+          { num: 100 + 2 * i, body: `<< /Type /Filespec /F 6 0 R /UF 6 0 R /EF << /F ${101 + 2 * i} 0 R >> >>` },
+          { num: 101 + 2 * i, dict: '/Type /EmbeddedFile', stream: 'x' },
+        ]).flat(),
       ],
     });
     const r = await report(bytes);
-    expect(r.files.files).toHaveLength(300);
+    expect(r.files.files).toHaveLength(600);
     const named = r.files.files.filter((f) => f.name === name).length;
-    expect(named).toBe(Math.floor((1 << 20) / name.length));
+    expect(named).toBe(512);
     expect(r.files.files.slice(named).every((f) => f.name === null && f.mediaType === null && f.relationship === null && f.xml === null)).toBe(true);
     expect(r.files.complete).toBe(false);
   });
@@ -1043,6 +1054,10 @@ describe('each rule of completeness, on its own', () => {
     ['an object nothing refers to whose header gives another generation than its entry', () => edit(one({}, { objects: [{ num: 45, body: '<< >>' }] }), '\n45 0 obj', '\n45 1 obj')],
     ['an object read with an earlier definition (an update rewrites /AF as it was)', () => appendUpdate(one(), { objects: [{ num: 11, body: `[${S0}]` }] })],
     ['a /UF of more than 4 096 bytes next to a short /F', () => one({ uf: `(${'u'.repeat(4097)})` })],
+    [
+      '/Limits of three strings',
+      () => one({ inNameTree: false }, { noNames: true, catalog: `/Names << /EmbeddedFiles << /Kids [40 0 R] >> >>`, objects: [{ num: 40, body: `<< /Limits [{{factur-x.xml}} {{factur-x.xml}} {{z}}] /Names [{{factur-x.xml}} ${S0}] >>` }] }),
+    ],
     ['an object header with two spaces before obj', () => edit(one({}, { objects: [{ num: 45, body: '<< >>' }] }), '45 0 obj\n<< >>', '45 0  obj<< >>')],
     ['an object header with two spaces between its numbers', () => edit(one({}, { objects: [{ num: 45, body: '<< >>' }] }), '45 0 obj\n<< >>', '45  0 obj<< >>')],
     [
@@ -2255,7 +2270,9 @@ describe('the page tree, as readers load it', () => {
     ['a /Count of 2 over one page', '<< /Type /Pages /Kids [3 0 R] /Count 2 >>', page()],
     ['the page twice under a /Count of 2', '<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 >>', page()],
     ['a kid given with another generation', '<< /Type /Pages /Kids [3 1 R] /Count 1 >>', page()],
-  ])('%s (pdf.js fails to open the file, or warns while it opens it)', async (_name, root, leaf) => {
+    ['a /Count of 0.5', '<< /Type /Pages /Kids [3 0 R] /Count 0.5 >>', page()],
+    ['two pages, the second written directly in /Kids', `<< /Type /Pages /Kids [3 0 R ${page()}] /Count 2 >>`, page()],
+  ])('%s (pdf.js fails to open the file, or warns while it opens it, or the tree is not as it expects)', async (_name, root, leaf) => {
     const r = await report(withTree(root, leaf));
     expect(r.files.complete).toBe(false);
   });
