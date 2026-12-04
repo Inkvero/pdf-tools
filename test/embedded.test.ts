@@ -2452,3 +2452,13 @@ describe('references in a file without embedded files', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('the entry for a cross-reference stream itself', () => {
+  it('missing (qpdf warns)', async () => {
+    const bytes = invoiceDoc(FACTUR, { xref: 'stream' });
+    const num = Number(/(\d+) 0 obj\n<< \/Type \/XRef/.exec(Buffer.from(bytes).toString('latin1'))![1]);
+    expect((await report(retypeXrefRow(bytes, num, 1))).files.complete).toBe(true);
+    const r = await report(retypeXrefRow(bytes, num, 0));
+    expect(r.files.complete).toBe(false);
+  });
+});
