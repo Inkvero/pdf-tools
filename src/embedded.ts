@@ -229,7 +229,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   // A trailer /Size that is missing, a reference, or not written in digits: qpdf refuses the trailer. Every
   // trailer in the file counts, those of older revisions too.
   if (reader.trailerSize) incomplete('size');
-  if (reader.objectStreamSelf) incomplete('object-stream');
+  if (reader.objectStreamForm) incomplete('object-stream');
   // An object held by an object stream that an update redefined or freed: readers no longer find it.
   if (!reader.objectStreamsInForce()) incomplete('object-stream-in-force');
   // An offset of the chain that points near its section, not at it: pypdf and others look elsewhere.

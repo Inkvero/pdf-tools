@@ -237,10 +237,11 @@ export class Reader {
   /** Whether startxref, a /Prev or an /XRefStm gives an offset that is not exactly that of its section. */
   chainOffsets = false;
   /**
-   * Whether an object stream holds an object of its own number, an entry gives an object as held by itself, or an
-   * object stream lacks `/Type /ObjStm` (pypdf does not read it then).
+   * Whether an object stream holds an object of its own number, an entry gives an object as held by itself, an
+   * object stream lacks `/Type /ObjStm` (pypdf does not read it then), or its header gives another number than the
+   * entry for an index.
    */
-  objectStreamSelf = false;
+  objectStreamForm = false;
   objectStreams = false;
   xrefStreams = false;
   trailer: Trailer = {};
@@ -1105,7 +1106,7 @@ export class Reader {
         else if (type === 1) entries.set(num, { type: 1, offset: second, gen: third });
         else if (type === 2) {
           entries.set(num, { type: 2, stream: second, index: third });
-          if (second === num) this.objectStreamSelf = true;
+          if (second === num) this.objectStreamForm = true;
         } else this.xrefEntryType = true;
       }
     }
@@ -1338,7 +1339,7 @@ export class Reader {
       if (combos.length === 0) throw damaged('an object stream has a wrong header', d.offset);
       yield;
       this.objectStreams = true;
-      if (!isName(dict.get('Type'), 'ObjStm') || dict.all('Type').length !== 1) this.objectStreamSelf = true;
+      if (!isName(dict.get('Type'), 'ObjStm') || dict.all('Type').length !== 1) this.objectStreamForm = true;
       if (d.container || !plainIntegers(dict, this.bytes.subarray(d.offset, dict.stream.start), ['N', 'First'])) this.trailerSize = true;
       const variants = this.variants(d, dict);
       for (let c = 0; c < combos.length; c += 1) {
@@ -1364,6 +1365,8 @@ export class Reader {
       for (const [num, e] of section.entries) {
         if (e.type !== 2) continue;
         for (const member of held.get(`${e.stream} ${e.index}`) ?? []) {
+          // The header gives another number than the entry: qpdf, MuPDF and pypdf then do not find the object.
+          if (member.num !== num) this.objectStreamForm = true;
           if (member.num !== num && !this.definitionsOf(num).some((x) => x.container === member.container && x.index === member.index)) {
             this.addDefinition({ ...member, num });
           }
@@ -1401,7 +1404,7 @@ export class Reader {
       yield;
       this.work.object();
       const [num, off] = pairs[i];
-      if (num === d.num) this.objectStreamSelf = true;
+      if (num === d.num) this.objectStreamForm = true;
       const offset = first + off;
       if (offset >= data.length) throw damaged('an object stream has a wrong offset', d.offset);
       let value: PdfValue;
