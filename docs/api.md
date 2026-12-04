@@ -366,19 +366,21 @@ Files that are fine but report `complete: false` by these rules, so that a calle
   the stream data, as a reader that rebuilds the file would, and reports them as hidden objects.
 
 **How it is tested, and what is left open.** A mutation run over the full test suite takes out each rule in turn,
-each flag of the reader behind a rule, and turns each comparison in the rules the other way; every one of these
-makes a test fail, except comparisons whose change cannot alter the result. The differential tests
-read every file the library calls complete with pdf.js, qpdf (`--check`, the attachment listing and each
-attachment), MuPDF and pypdf, and compare, for each name-tree entry, the key, the name each reader shows, the size
-and the SHA-256 of the data; a reader that fails to open the file, lists anything else, rebuilds or repairs the
-file, cannot load the first page, or warns about anything counts as a disagreement, except warnings about the
-content `complete` does not cover (font programs, page content streams, the data of other streams, linearization
-hint tables), which are matched by their exact messages and counted apart. The files are made by mutation fuzzers
-and a model-based generator, from documents built in code and from published e-invoices, and include every
-rewrite of those e-invoices that qpdf can write (object streams, linearization, QDF, no compression, each kind of
-encryption). Readers that ignore the cross-reference chain and the name tree (for example a tool that lists every
-embedded file stream in the file) are not compared; they see what `inspect().active.embeddedFile` counts, which
-`complete` requires to match.
+each flag of the reader behind a rule, and turns each comparison in the rules the other way; each of these makes a
+test fail, except one comparison that sets how often the time limit is checked, which no result depends on. The
+differential tests read every file the library calls complete with pdf.js, qpdf, MuPDF and pypdf. Counted as a
+disagreement: a reader that fails to open the file; any difference in the name-tree key, the name a reader shows,
+the number of files, the size or the SHA-256 of the data; any message of qpdf's attachment listing and extraction,
+and any message of pdf.js, MuPDF or pypdf while it opens the file and lists and reads the files; a MuPDF repair;
+any message about the file's structure (a rebuilt cross-reference, an object or object stream that cannot be read)
+at any point; and any file a reader shows through a file attachment annotation that the list lacks. The readers
+also check the file (qpdf `--check`) and load every page and its annotations; messages there about pages, forms,
+the outline, other name trees, annotations, actions, fonts, page content, other streams or linearization data are
+not part of `complete`, and are counted by kind. The files are made by mutation fuzzers and model-based generators,
+from documents built in code and from published e-invoices, and include every rewrite of those e-invoices that qpdf
+can write (object streams, linearization, QDF, no compression, each kind of encryption). Readers that ignore the
+cross-reference chain and the name tree (for example a tool that lists every embedded file stream in the file) are
+not compared; they see what `inspect().active.embeddedFile` counts, which `complete` requires to match.
 
 ## `Limits` and `defaultLimits`
 
