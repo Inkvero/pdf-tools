@@ -2365,3 +2365,41 @@ describe('more rules on their own', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('page contents and outlines, as qpdf checks them', () => {
+  const edited = (from: string, to: string, more: { num: number; body?: string; dict?: string; stream?: string }[] = []): Uint8Array => {
+    const t = Buffer.from(invoiceDoc(FACTUR, { objects: more })).toString('latin1');
+    const body = t.slice(0, t.lastIndexOf('\nxref\n') + 1);
+    expect(body).toContain(from);
+    return rebuildTable(body.replace(from, to));
+  };
+
+  it('page /Contents as a stream or an array of streams: complete', async () => {
+    expect((await report(edited('/Resources << >>', '/Resources << >> /Contents 40 0 R', [{ num: 40, dict: '/X 1', stream: 'q Q' }]))).files.complete).toBe(true);
+    expect((await report(edited('/Resources << >>', '/Resources << >> /Contents [40 0 R]', [{ num: 40, dict: '/X 1', stream: 'q Q' }]))).files.complete).toBe(true);
+  });
+
+  it('page /Contents that is neither a stream nor an array of streams (qpdf warns)', async () => {
+    const r = await report(edited('/Resources << >>', '/Resources << >> /Contents 40 0 R', [{ num: 40, body: '<< /X 1 >>' }]));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an outline whose items loop (qpdf warns)', async () => {
+    const items = [
+      { num: 40, body: '<< /Type /Outlines /First 41 0 R /Last 41 0 R /Count 1 >>' },
+      { num: 41, body: '<< /Title (a) /Parent 40 0 R /Next 41 0 R >>' },
+    ];
+    const r = await report(edited('/Type /Catalog', '/Type /Catalog /Outlines 40 0 R', items));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an outline without a loop: complete', async () => {
+    const items = [
+      { num: 40, body: '<< /Type /Outlines /First 41 0 R /Last 42 0 R /Count 2 >>' },
+      { num: 41, body: '<< /Title (a) /Parent 40 0 R /Next 42 0 R >>' },
+      { num: 42, body: '<< /Title (b) /Parent 40 0 R /Prev 41 0 R >>' },
+    ];
+    const r = await report(edited('/Type /Catalog', '/Type /Catalog /Outlines 40 0 R', items));
+    expect(r.files.complete).toBe(true);
+  });
+});
