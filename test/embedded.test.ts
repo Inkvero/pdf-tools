@@ -2494,3 +2494,41 @@ describe('an entry of an older section with another generation', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('cross-reference subsections and object 0', () => {
+  const t = (): string => Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+
+  it('a table that lists object 0 as in use, defined in the file (MuPDF warns, pdf.js rebuilds the file)', async () => {
+    const text = t();
+    const body = text.slice(0, text.lastIndexOf('\nxref\n') + 1).replace('%\xe2\xe3\xcf\xd3\n', '%\xe2\xe3\xcf\xd3\n0 0 obj\n<< >>\nendobj\n');
+    const rebuilt = Buffer.from(rebuildTable(body)).toString('latin1');
+    const at = body.indexOf('\n0 0 obj') + 1;
+    const r = await report(latin1(rebuilt.replace('0000000000 65535 f \n', `${String(at).padStart(10, '0')} 00000 n \n`)));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a table with an empty subsection after the others (MuPDF reports a broken subsection)', async () => {
+    const text = t();
+    const r = await report(latin1(text.replace('\ntrailer\n', '\n9 0\ntrailer\n')));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an update whose table has only the subsection `0 0`: complete (some producers write it with /XRefStm)', async () => {
+    const base = invoiceDoc(FACTUR);
+    const text = Buffer.from(base).toString('latin1');
+    const prev = Number(/startxref\n(\d+)/.exec(text.slice(text.lastIndexOf('startxref')))![1]);
+    const size = /\/Size (\d+)/.exec(text.slice(text.lastIndexOf('trailer')))![1];
+    const r = await report(latin1(`${text}xref\n0 0\ntrailer\n<< /Size ${size} /Root 1 0 R /Prev ${prev} >>\nstartxref\n${base.length}\n%%EOF\n`));
+    expect(r.files.complete).toBe(true);
+  });
+
+  it.each([
+    ['an empty subsection between two others', (size: number) => `[0 1 1 0 1 ${size - 1}]`],
+    ['an empty first subsection', (size: number) => `[0 0 0 ${size}]`],
+  ])('a cross-reference stream /Index with %s (qpdf reports damage)', async (_name, index) => {
+    const text = Buffer.from(invoiceDoc(FACTUR, { xref: 'stream' })).toString('latin1');
+    const size = Number(/\/Type \/XRef \/Size (\d+)/.exec(text)![1]);
+    const r = await report(latin1(text.replace('/Type /XRef', `/Index ${index(size)} /Type /XRef`)));
+    expect(r.files.complete).toBe(false);
+  });
+});
