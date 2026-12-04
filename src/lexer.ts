@@ -693,8 +693,8 @@ export class Lexer {
           }
           this.shift();
           this.shift();
-          // A reference to object 0: qpdf reads null.
-          if (t.v === 0) this.irregular = true;
+          // A reference to object 0, or with a generation a free entry or nothing has: qpdf reads null.
+          if (t.v === 0 || gen >= 65535) this.irregular = true;
           if (t.v < 0 || gen < 0 || !Number.isSafeInteger(t.v) || !Number.isSafeInteger(gen)) {
             this.odd = true;
             return null;

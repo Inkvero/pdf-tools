@@ -596,7 +596,9 @@ export class Reader {
       const n = intAt(bytes, skipSpace(bytes, first.end), 10);
       if (!n) break;
       subsections += 1;
-      if (skipSpace(bytes, first.end) !== first.end + 1 || bytes[first.end] !== 0x20 || lineEndAt(bytes, n.end) !== skipSpace(bytes, n.end)) this.xrefTableForm = true;
+      // `first count` and the end of line right after (MuPDF reports a subsection with spaces before it broken).
+      const eol = bytes[n.end] === 0x0d ? (bytes[n.end + 1] === 0x0a ? n.end + 2 : n.end + 1) : bytes[n.end] === 0x0a ? n.end + 1 : -1;
+      if (skipSpace(bytes, first.end) !== first.end + 1 || bytes[first.end] !== 0x20 || eol !== skipSpace(bytes, n.end)) this.xrefTableForm = true;
       let j = skipSpace(bytes, n.end);
       let k = 0;
       for (; k < n.value; k += 1) {
@@ -963,6 +965,9 @@ export class Reader {
     this.readXrefStreamDefs.add(d);
     this.xrefStreams = true;
     if (d.container || !dict.stream || !dict.has('Size') || !plainIntegers(dict, this.bytes.subarray(d.offset, dict.stream.start), ['Size', 'Prev', 'Length'], ['W', 'Index'])) this.trailerSize = true;
+    // /Index in pairs: qpdf reports damage for a number left over, pdf.js ignores it.
+    const index = dict.get('Index');
+    if (Array.isArray(index) && index.length % 2 !== 0) this.trailerSize = true;
     for (const v of this.variants(d, dict)) {
       try {
         this.readXrefStream(d, dict, v.data);

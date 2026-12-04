@@ -86,6 +86,9 @@ const eolAfter = (data: Uint8Array, n: number): boolean => {
   return tail.length === 0 || (tail.length === 1 && (tail[0] === 0x0a || tail[0] === 0x0d)) || (tail.length === 2 && tail[0] === 0x0d && tail[1] === 0x0a);
 };
 
+/** A date as the format writes it: D:YYYY, then optionally MM, DD, HH, mm, SS, and Z or an offset HH'mm. */
+const PDF_DATE = /^D:\d{4}(?:\d{2}(?:\d{2}(?:\d{2}(?:\d{2}(?:\d{2}(?:Z|[+-]\d{2}(?:'\d{2}'?)?)?)?)?)?)?)?$/;
+
 /** Annotation types readers know (ISO 32000-2, 12.5.6), for which they make an appearance or show the annotation. */
 const ANNOTATION_TYPES = new Set(['Text', 'Link', 'FreeText', 'Line', 'Square', 'Circle', 'Polygon', 'PolyLine', 'Highlight', 'Underline', 'Squiggly', 'StrikeOut', 'Caret', 'Stamp', 'Ink', 'Popup', 'FileAttachment', 'Sound', 'Movie', 'Screen', 'Widget', 'PrinterMark', 'TrapNet', 'Watermark', '3D', 'Redact', 'Projection', 'RichMedia']);
 
@@ -133,7 +136,8 @@ function* pageTreeLoads(reader: Reader, root: PdfDict, work: Reader['work'], tic
         stack.push({ node: kid, media, resources: res, depth: depth + 1 });
       }
     } else if (isName(type, 'Page')) {
-      if (!media || !res) return false;
+      // A page with /Kids: qpdf takes it for a page tree node.
+      if (!media || !res || node.has('Kids')) return false;
       pages += 1;
       const annots = node.get('Annots');
       if (annots !== undefined) {
@@ -144,6 +148,11 @@ function* pageTreeLoads(reader: Reader, root: PdfDict, work: Reader['work'], tic
           if (!(annot instanceof PdfDict)) return false;
           const subtype = value(annot.get('Subtype'));
           if (!(subtype instanceof PdfName) || !ANNOTATION_TYPES.has(subtype.name)) return false;
+          // A file attachment shows a file: its /FS must be a file specification with /EF (described here).
+          if (subtype.name === 'FileAttachment') {
+            const fs = value(annot.get('FS'));
+            if (!(fs instanceof PdfDict) || !(value(fs.get('EF')) instanceof PdfDict)) return false;
+          }
         }
       }
     } else {
@@ -380,6 +389,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       const seen = new Set<PdfDict>();
       const keys: Uint8Array[] = [];
       const texts = new Set<string>();
+      let lastText: Buffer | undefined;
       while (stack.length > 0) {
         if (tick()) yield;
         const frame = stack.pop()!;
@@ -438,6 +448,10 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
             // a key is never trusted on its own.
             if ((ascii === null && !plainText(bytes, key)) || (keyFound.value instanceof PdfString && keyFound.value.irregular())) incomplete('key-encoding');
             if (keys.length > 0 && compareBytes(keys[keys.length - 1], bytes) >= 0) incomplete('tree-order');
+            // In the order of the text too: qpdf compares keys as text, not as bytes.
+            const textBytes = Buffer.from(key, 'utf8');
+            if (lastText !== undefined && Buffer.compare(lastText, textBytes) >= 0) incomplete('tree-order');
+            lastText = textBytes;
             if (texts.has(key)) incomplete('tree-duplicate');
             keys.push(bytes);
             texts.add(key);
@@ -655,6 +669,17 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       if (sType !== undefined) {
         const t = follow(sType, def).value;
         if (!(t instanceof PdfName) || t.name !== 'EmbeddedFile') incomplete('stream-type');
+      }
+      // /Params dates as the format writes them: MuPDF warns about any other, and shows no date.
+      const params = follow(once(s, 'Params'), def).value;
+      if (params instanceof PdfDict) {
+        for (const key of ['CreationDate', 'ModDate']) {
+          const date = params.get(key);
+          if (date === undefined) continue;
+          const found = follow(date, def);
+          const bytes = keyBytes(found);
+          if (bytes === null || !PDF_DATE.test(textOf(bytes))) incomplete('params-date');
+        }
       }
       let mediaType: string | null = null;
       const sub = once(s, 'Subtype');
