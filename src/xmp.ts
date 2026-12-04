@@ -83,45 +83,46 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
   if (![...SCHEMAS.keys()].some((uri) => xmp.includes(uri))) return null;
   const xml = yield* checkXml(new Uint8Array(Buffer.from(xmp, 'utf8')), checkpoint);
   if (!xml.wellFormed) return null;
-  const tags: Tag[] = [];
-  const texts: string[] = [];
+  // The tags, one at a time with the text after each, read one ahead: nothing is kept per tag.
   let i = 0;
   let steps = 0;
-  while (i < xmp.length) {
-    steps += 1;
-    if (steps % STEP === 0) {
-      yield;
-      checkpoint();
-    }
-    const lt = xmp.indexOf('<', i);
-    if (lt < 0) break;
-    if (xmp.startsWith('<!--', lt) || xmp.startsWith('<?', lt)) {
-      const end = xmp.startsWith('<!--', lt) ? xmp.indexOf('-->', lt + 4) + 3 : xmp.indexOf('?>', lt + 2) + 2;
-      // One mark for a run of comments and processing instructions, so that a property value split by one is not
-      // read as its first part.
-      if (tags.at(-1) !== MARK) {
-        tags.push(MARK);
-        texts.push('');
+  /** The next tag and the text after it; MARK for a run of comments and processing instructions; null at the end, or for something not read. */
+  const nextTag = function* (): Generator<void, { tag: Tag; text: string } | null | undefined, void> {
+    let marked = false;
+    while (i < xmp.length) {
+      steps += 1;
+      if (steps % STEP === 0) {
+        yield;
+        checkpoint();
       }
-      i = end;
-      continue;
-    }
-    // A CDATA section (a DOCTYPE is not well-formed here): not read.
-    if (xmp[lt + 1] === '!') return null;
-    if (xmp[lt + 1] === '/') {
-      const end = xmp.indexOf('>', lt);
-      tags.push({ name: `/${xmp.slice(lt + 2, end).trim()}`, attributes: [], selfClosing: false, end: end + 1 });
-      texts.push('');
-      i = end + 1;
-    } else {
+      const lt = xmp.indexOf('<', i);
+      if (lt < 0) break;
+      if (xmp.startsWith('<!--', lt) || xmp.startsWith('<?', lt)) {
+        // One mark for a run of comments and processing instructions, so that a property value split by one is
+        // not read as its first part.
+        i = xmp.startsWith('<!--', lt) ? xmp.indexOf('-->', lt + 4) + 3 : xmp.indexOf('?>', lt + 2) + 2;
+        marked = true;
+        continue;
+      }
+      if (marked) {
+        i = lt;
+        return { tag: MARK, text: '' };
+      }
+      // A CDATA section (a DOCTYPE is not well-formed here): not read.
+      if (xmp[lt + 1] === '!') return undefined;
+      if (xmp[lt + 1] === '/') {
+        const end = xmp.indexOf('>', lt);
+        i = end + 1;
+        return { tag: { name: `/${xmp.slice(lt + 2, end).trim()}`, attributes: [], selfClosing: false, end: end + 1 }, text: '' };
+      }
       const tag = startTag(xmp, lt + 1);
-      if (!tag) return null;
-      tags.push(tag);
+      if (!tag) return undefined;
       const next = xmp.indexOf('<', tag.end);
-      texts.push(xmp.slice(tag.end, next < 0 ? xmp.length : next));
       i = tag.end;
+      return { tag, text: xmp.slice(tag.end, next < 0 ? xmp.length : next) };
     }
-  }
+    return marked ? { tag: MARK, text: '' } : null;
+  };
 
   // The elements, with namespaces resolved in scope: one map of prefix to the stack of its bindings, a binding
   // pushed when its element opens and popped when it closes, so the work is linear in the size of the packet.
@@ -151,13 +152,15 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
     return true;
   };
   let rdfRoots = 0;
-  for (let t = 0; t < tags.length; t += 1) {
-    if (t % STEP === STEP - 1) {
-      yield;
-      checkpoint();
-    }
-    const tag = tags[t];
-    if (tag.name === '!') continue;
+  let current = yield* nextTag();
+  for (;;) {
+    if (current === undefined) return null;
+    if (current === null) break;
+    const following = yield* nextTag();
+    if (following === undefined) return null;
+    const { tag, text } = current;
+    current = following;
+    if (tag === MARK) continue;
     if (tag.name.startsWith('/')) {
       const closed = stack.pop();
       if (closed) unbind(closed.bound);
@@ -211,8 +214,8 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
       const schema = el.uri === null ? undefined : SCHEMAS.get(el.uri);
       if (schema && (PROPERTIES as readonly string[]).includes(el.local)) {
         // A plain value: the text up to the matching end tag, nothing in between, no attribute but xml:lang.
-        const plain = !tag.selfClosing && tags[t + 1]?.name === `/${tag.name}` && attrs.every((a) => a.uri === XML_NAMESPACE && a.local === 'lang');
-        if (!plain || !add(schema, el.local, xmlValue(texts[t], false))) return null;
+        const plain = !tag.selfClosing && following?.tag.name === `/${tag.name}` && attrs.every((a) => a.uri === XML_NAMESPACE && a.local === 'lang');
+        if (!plain || !add(schema, el.local, xmlValue(text, false))) return null;
       }
     }
     if (tag.selfClosing) unbind(bound);

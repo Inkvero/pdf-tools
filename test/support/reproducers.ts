@@ -507,4 +507,22 @@ export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
 export const LOOP_SHAPES: { name: string; make: () => Uint8Array }[] = [
   { name: 'an XMP packet of 3.9 million processing instructions', make: () => xmpFile(packet('', '<?a?>'.repeat(3_900_000))) },
   { name: 'an XMP packet of 2.8 million comments', make: () => xmpFile(packet('', '<!---->'.repeat(2_800_000))) },
+  { name: 'an XMP packet of 4.5 million empty elements', make: () => xmpFile(packet('', '<a/>'.repeat(4_500_000))) },
+  { name: 'an XMP packet of 2 million end tags', make: () => xmpFile(packet('', '<a>'.repeat(60) + 'x' + '</a>'.repeat(60) + '<b></b>'.repeat(2_000_000))) },
+  ...XML_SHAPES.map(([name, xml]) => ({ name: `an embedded XML file: ${name}`, make: () => xmlFile(xml()) })),
+  {
+    name: 'a name tree of 49 000 entries',
+    make: () =>
+      doc({
+        catalog: `/Names << /EmbeddedFiles 7 0 R >>`,
+        objects: [
+          { num: 4, body: '<< /Type /Filespec /F (a) /UF (a) /EF << /F 5 0 R >> >>' },
+          { num: 5, dict: '/Type /EmbeddedFile', stream: 'x' },
+          { num: 7, body: `<< /Names [${Array.from({ length: 49_000 }, (_, i) => `(${String(i).padStart(6, '0')}) 4 0 R`).join(' ')}] >>` },
+        ],
+      }),
+  },
+  { name: 'a cross-reference table of 240 000 entries', make: () => doc({ objects: Array.from({ length: 240_000 }, (_, i) => ({ num: 10 + i, body: 'null' })) }) },
+  { name: '60 000 file attachment annotations', make: () => doc({ page: `/Annots [${'<< /Subtype /FileAttachment /FS 4 0 R >> '.repeat(30_000)}]`, objects: [{ num: 4, body: '<< /Type /Filespec /F (a) /UF (a) /EF << /F 5 0 R >> >>' }, { num: 5, dict: '/Type /EmbeddedFile', stream: 'x' }, { num: 6, body: `[${'<< /Subtype /FileAttachment /FS 4 0 R >> '.repeat(30_000)}]` }] }) },
+  { name: '50 000 file specifications of one stream', make: () => doc({ objects: [{ num: 5, dict: '/Type /EmbeddedFile', stream: 'x' }, ...Array.from({ length: 50_000 }, (_, i) => ({ num: 100 + i, body: '<< /Type /Filespec /F (a) /UF (a) /EF << /F 5 0 R >> >>' }))] }) },
 ];
