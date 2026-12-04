@@ -286,11 +286,11 @@ file, or reads an object stream whole), or one that makes a reader refuse the fi
   in a definition in force has another generation than its object; when a file is counted, no dictionary with
   `/EF` is found in a definition that is not in force (another revision, a hidden or a free object).
 
-**The canonical token form.** Everything read on the way to the files (the trailers and cross-reference streams of
-the chain, the catalog, `/Names`, the name-tree nodes, the file specifications, `/EF`, the stream dictionaries,
-`/Params`, the `/FS` of file attachment annotations, the object streams that hold any of them, and their object
-headers) must be written as producers write it, well inside the fixed windows of every reader's tokenizer (pypdf
-reads a reference within 20 bytes and a number within 64, and skips at most 1 000 comments):
+**The canonical token form.** Every object in force (also one that leads to no file: a reader opening the file
+reads the page tree and parses whole object streams), its object header, the object stream that holds it, and the
+trailers and cross-reference streams of the chain must be written as producers write them, well inside the fixed
+windows of every reader's tokenizer (pypdf reads a reference within 20 bytes and a number within 64, and skips at
+most 1 000 comments):
 
 - white space only space, LF and CR, at most 8 bytes in a row;
 - at most 2 comments in an object or trailer, each of at most 128 bytes;
