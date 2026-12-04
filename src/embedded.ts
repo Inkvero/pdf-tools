@@ -351,6 +351,10 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   const newestSizeValue = reader.trailer.Size;
   const newestSize = typeof newestSizeValue === 'number' ? newestSizeValue : -1;
   if (!reader.entriesWithin(Math.max(0, newestSize))) incomplete('size');
+  // Every number is below /Size, and /Size is one more than the highest: so that highest number must be below
+  // what qpdf accepts (a third of the file length: it ignores objects above that, and refuses headers at it) and
+  // below what MuPDF accepts (8388607; it rebuilds the file otherwise).
+  if (newestSize - 1 >= Math.min(Math.floor(reader.bytes.length / 3), 8388607)) incomplete('object-number');
   // An entry that points near its object (at white space or a comment before it): pypdf drops the object.
   if (!reader.entriesExact()) incomplete('xref-offset');
 
