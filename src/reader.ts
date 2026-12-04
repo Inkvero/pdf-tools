@@ -636,7 +636,11 @@ export class Reader {
         // One space between the fields, and an end of line after the type (qpdf rebuilds a table otherwise).
         const sep = bytes.subarray(t + 1, skipSpace(bytes, t + 1));
         // Every entry 20 bytes: SP CR, SP LF or CR LF after the type (MuPDF reads entries of 20 bytes).
-        const eol = sep.length === 2 && ((sep[0] === 0x20 && (sep[1] === 0x0a || sep[1] === 0x0d)) || (sep[0] === 0x0d && sep[1] === 0x0a));
+        const pair = (x: Uint8Array): boolean => (x[0] === 0x20 && (x[1] === 0x0a || x[1] === 0x0d)) || (x[0] === 0x0d && x[1] === 0x0a);
+        // After the last entry, one empty line (LF or CR LF) may come before `trailer`, as pdf-lib writes it.
+        // (SP CR then LF is one end of line, not an empty one.)
+        const blank = sep.length === 3 ? sep[2] === 0x0a && sep[1] !== 0x0d : sep.length === 4 && sep[2] === 0x0d && sep[3] === 0x0a;
+        const eol = (sep.length === 2 && pair(sep)) || (blank && pair(sep) && keywordAt(bytes, t + 1 + sep.length, 'trailer'));
         if (odd || g !== offset.end + 1 || t !== gen.end + 1 || bytes[offset.end] !== 0x20 || bytes[gen.end] !== 0x20 || !eol) this.xrefTableForm = true;
         // Object 0 is the head of the free list: MuPDF warns, and pdf.js rebuilds the file, when it is in use.
         if (num === 0 && type === 0x6e) this.xrefTableForm = true;

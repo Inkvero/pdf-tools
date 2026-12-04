@@ -2579,3 +2579,34 @@ describe('a file attachment annotation shows a file every reader must agree on',
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('an empty line before trailer', () => {
+  const withEnd = (between: string, update = false): Uint8Array => {
+    const page = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>';
+    // The newest table: its last entry, then `between`, then trailer (no offset after it moves).
+    const last = (bytes: Uint8Array): Uint8Array => {
+      const text = Buffer.from(bytes).toString('latin1');
+      const at = text.lastIndexOf(' \ntrailer\n') + 2;
+      return latin1(`${text.slice(0, at)}${between}${text.slice(at)}`);
+    };
+    const base = last(invoiceDoc(FACTUR));
+    return update ? last(appendUpdate(base, { objects: [{ num: 3, body: page }] })) : base;
+  };
+
+  it.each([
+    ['LF', '\n'],
+    ['CR LF', '\r\n'],
+  ])('one empty line (%s), as pdf-lib writes: complete', async (_name, between) => {
+    expect((await report(withEnd(between))).files.complete).toBe(true);
+    expect((await report(withEnd(between, true))).files.complete).toBe(true);
+  });
+
+  it.each([
+    ['two empty lines', '\n\n'],
+    ['a line of spaces', '  \n'],
+    ['a comment line', '%x\n'],
+    ['an empty line ended by a CR alone', '\r'],
+  ])('%s before trailer', async (_name, between) => {
+    expect((await report(withEnd(between))).files.complete).toBe(false);
+  });
+});
