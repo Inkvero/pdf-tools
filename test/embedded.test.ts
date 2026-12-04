@@ -2439,3 +2439,16 @@ describe('a name-tree node met twice', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('references in a file without embedded files', () => {
+  it('a reference with another generation than its object (qpdf reports damage and rebuilds the file)', async () => {
+    expect((await report(doc({ objects: [{ num: 4, body: '[3 0 R]' }] }))).files.complete).toBe(true);
+    const r = await report(doc({ objects: [{ num: 4, body: '[3 9 R]' }] }));
+    expect(r.files).toEqual({ files: [], complete: false });
+  });
+
+  it('a trailer /Root with another generation than the catalog (qpdf finds no catalog)', async () => {
+    const r = await report(doc({ trailer: '/Root 1 1 R' }));
+    expect(r.files.complete).toBe(false);
+  });
+});
