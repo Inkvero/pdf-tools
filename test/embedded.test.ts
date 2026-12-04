@@ -529,6 +529,32 @@ describe('the XMP declaration', () => {
     expect(r.eInvoice).toEqual(claim(FACTUR));
   });
 
+  /** A packet whose one description is `description` (the Factur-X namespace bound to fx on the root). */
+  const packetWith = (description: string): string =>
+    `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">${description}</rdf:RDF></x:xmpmeta><?xpacket end="w"?>`;
+  const props = (attrs = '', inner = (n: string, v: string) => `<fx:${n}>${v}</fx:${n}>`): string =>
+    `<rdf:Description rdf:about=""${attrs} xmlns:fx="${FACTUR_X}">${Object.entries(FACTUR.props).map(([n, v]) => inner(n, v)).join('')}</rdf:Description>`;
+
+  it.each([
+    ['attributes separated by a tab, a line feed and a carriage return', `<rdf:Description\trdf:about=""\nxmlns:fx="${FACTUR_X}"\r${Object.entries(FACTUR.props).map(([n, v]) => `fx:${n}="${v}"`).join('\n')}/>`],
+    ['attributes in single quotes', `<rdf:Description rdf:about='' xmlns:fx='${FACTUR_X}' ${Object.entries(FACTUR.props).map(([n, v]) => `fx:${n}='${v}'`).join(' ')}/>`],
+    ['properties in the default namespace', `<rdf:Description rdf:about="">${Object.entries(FACTUR.props).map(([n, v]) => `<${n} xmlns="${FACTUR_X}">${v}</${n}>`).join('')}</rdf:Description>`],
+    ['an unqualified nodeID (an ordinary attribute)', props(' nodeID="n"')],
+    ['properties with xml:lang', props('', (n, v) => `<fx:${n} xml:lang="x-default">${v}</fx:${n}>`)],
+  ])('%s: the declaration is read', async (_name, description) => {
+    expect((await report(xmpDoc(packetWith(description)))).eInvoice).toEqual(claim(FACTUR));
+  });
+
+  it.each([
+    ['a description with rdf:ID', props(' rdf:ID="d"')],
+    ['a description with rdf:nodeID', props(' rdf:nodeID="d"')],
+    ['a property with another attribute in the XML namespace', props('', (n, v) => `<fx:${n} xml:space="preserve">${v}</fx:${n}>`)],
+    ['a property with a lang attribute of another namespace', props(' xmlns:o="urn:o"', (n, v) => `<fx:${n} o:lang="en">${v}</fx:${n}>`)],
+    ['a property written as an empty element', props('', (n) => `<fx:${n}/>`)],
+  ])('%s: no declaration', async (_name, description) => {
+    expect((await report(xmpDoc(packetWith(description)))).eInvoice).toBeNull();
+  });
+
   it('with another prefix bound to the namespace', async () => {
     const r = await report(xmpDoc(invoiceXmp({ prefix: 'inv' })));
     expect(r.eInvoice).toEqual(claim(FACTUR));
