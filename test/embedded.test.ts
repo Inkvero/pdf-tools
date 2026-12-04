@@ -2421,3 +2421,21 @@ describe('an object stream said to be in another file', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('a name-tree node met twice', () => {
+  it('a kid listed twice (pdf.js reports a duplicate entry, qpdf repairs the tree)', async () => {
+    const tree = (kids: string): Uint8Array =>
+      attachmentDoc({
+        attachments: [{ name: 'a.xml', inNameTree: false }],
+        noNames: true,
+        catalog: ' /Names << /EmbeddedFiles 45 0 R >>',
+        objects: [
+          { num: 45, body: `<< /Kids [${kids}] >>` },
+          { num: 46, body: `<< /Limits [(a.xml) (a.xml)] /Names [(a.xml) ${specNum(0)} 0 R] >>` },
+        ],
+      });
+    expect((await report(tree('46 0 R'))).files.complete).toBe(true);
+    const r = await report(tree('46 0 R 46 0 R'));
+    expect(r.files.complete).toBe(false);
+  });
+});
