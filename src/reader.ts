@@ -265,6 +265,8 @@ export class Reader {
    * entry for an index.
    */
   objectStreamForm = false;
+  /** The most bytes an object stream or a cross-reference stream decoded to. */
+  largestDecoded = 0;
   objectStreams = false;
   xrefStreams = false;
   trailer: Trailer = {};
@@ -1123,6 +1125,7 @@ export class Reader {
     const total = ranges.reduce((n, [, c]) => n + c, 0);
     const { names, parms } = filtersOf(dict, (v) => this.resolve(v));
     const data = decode(raw, names, parms, this.work);
+    this.largestDecoded = Math.max(this.largestDecoded, data.length);
     // Flate data that is not one whole zlib stream: qpdf warns. (Rows with a predictor take a byte more each.)
     const flated = names[0] === 'FlateDecode' || names[0] === 'Fl';
     if (flated && !flateIsWhole(raw, 2 * data.length + 1024)) this.xrefStreamSizes = true;
@@ -1444,6 +1447,7 @@ export class Reader {
     }
     this.work.announce(n);
     const data = this.streamData(d, dict, raw);
+    this.largestDecoded = Math.max(this.largestDecoded, data.length);
     // Flate data that is not one whole zlib stream: qpdf warns when it reads the stream. (An encrypted file is
     // never complete, so its data is not looked at again.)
     const firstFilter = filtersOf(dict, (v) => this.resolve(v)).names[0];

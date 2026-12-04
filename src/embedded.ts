@@ -43,8 +43,9 @@ const MAX_TEXT = 4096;
 const MAX_SPEC_ENTRIES = 100;
 
 /**
- * pypdf's limits on what it reads: the entries of an array or a dictionary (it refuses the object), the bytes one
- * embedded file decodes to, and the bytes all of them decode to together (its attachments dictionary).
+ * pypdf's limits on what it reads: the entries of an array or a dictionary (it refuses the object), the bytes a
+ * stream is written in or decodes to (one embedded file, an object stream), and the bytes all embedded files
+ * decode to together (its attachments dictionary).
  */
 const PYPDF_ENTRIES = 100_000;
 const PYPDF_FILE = 75_000_000;
@@ -319,6 +320,8 @@ function checkContainer(w: Walk, unresolved: number): void {
   // trailer in the file counts, those of older revisions too.
   if (reader.trailerSize) incomplete('size');
   if (reader.objectStreamForm) incomplete('object-stream');
+  // An object stream or a cross-reference stream that decodes to more than pypdf decodes.
+  if (reader.largestDecoded > PYPDF_FILE) incomplete('pypdf-size');
   // An object held by an object stream that an update redefined or freed: readers no longer find it.
   if (!reader.objectStreamsInForce()) incomplete('object-stream-in-force');
   // An offset of the chain that points near its section, not at it: pypdf and others look elsewhere.
@@ -581,6 +584,8 @@ function* scanDefinitions(w: Walk): Generator<void, { specs: Spec[]; specSeen: S
     if (def.gen >= 65535) incomplete('generation');
     // A stream /Length not written as a whole number: qpdf looks for endstream instead.
     if (!integerLength(reader, def)) incomplete('extent');
+    // A stream longer than the longest /Length pypdf accepts.
+    if (def.value instanceof PdfDict && def.value.stream && Math.max(def.value.stream.data.length, def.value.stream.declaredLength ?? 0) > PYPDF_FILE) incomplete('pypdf-size');
     // A header written as every reader reads it: the numbers, then `obj`, with only spaces, tabs and ends of
     // line between them (pdf.js takes a vertical tab or a form feed as part of a token).
     if (!def.container && !plainHeader(reader.bytes, def.offset, def.num, def.gen)) incomplete('header');

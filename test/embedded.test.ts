@@ -692,6 +692,33 @@ describe('reader limits', () => {
     expect((await report(sized(40_000_001), { limits })).files.complete).toBe(false);
   });
 
+  it('with raised limits: an object stream that decodes to 75 000 000 bytes is complete; one byte more, not (pypdf stops there)', async () => {
+    const limits = { maxStreamBytes: 300_000_000, maxInflateBytes: 600_000_000, timeoutMs: 60_000 };
+    // The decoded data of object stream 60: its header (`num offset ` for each member, then an end of line) and
+    // each member followed by an end of line. The last member is padded with spaces to the size wanted.
+    const sized = (n: number) => {
+      const members = [{ num: 41, body: '<< /A 1 >>' }, { num: 42, body: 'null' }];
+      let header = '';
+      let at = 0;
+      for (const m of members) {
+        header += `${m.num} ${at} `;
+        at += m.body.length + 1;
+      }
+      const pad = n - (header.length + 1) - at;
+      members[1].body = 'null' + ' '.repeat(pad);
+      return doc({ catalog: '/X 41 0 R', objectStreams: [{ num: 60, members }] });
+    };
+    expect((await report(sized(75_000_000), { limits })).files.complete).toBe(true);
+    expect((await report(sized(75_000_001), { limits })).files.complete).toBe(false);
+  });
+
+  it('with raised limits: a stream of 75 000 000 bytes as written is complete; one byte more, not (pypdf refuses its /Length)', async () => {
+    const limits = { maxBytes: 200_000_000, timeoutMs: 60_000 };
+    const sized = (n: number) => doc({ objects: [{ num: 40, dict: '/Type /XObject', stream: new Uint8Array(n).fill(0x20) }] });
+    expect((await report(sized(75_000_000), { limits })).files.complete).toBe(true);
+    expect((await report(sized(75_000_001), { limits })).files.complete).toBe(false);
+  });
+
   it('with raised limits: an array or a dictionary of 100 000 entries is complete; of 100 001, not (pypdf refuses the object)', async () => {
     const limits = { maxObjectValues: 1_000_000, maxValues: 4_000_000 };
     const arrayOf = (n: number) => attachmentDoc({ attachments: [{ name: 'a.xml' }], catalog: `/X [${'0 '.repeat(n)}]` });
