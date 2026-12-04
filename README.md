@@ -193,18 +193,21 @@ file, read or not: no hidden object, no repair, nothing `unresolved`, and every 
 number, stream, cross-reference section and trailer written in the one form every reader reads alike. Then one
 reading of everything used: the files described are exactly the files counted, the trailers agree on the catalog,
 and every object, key, name and stream read on the way has one reading only.
-[docs/api.md](docs/api.md#embeddedfiles) lists every rule. The promise is about structure and attachments: every
-reader opens the file without repair or structural warning, loads its page tree, and lists the same files with the
-same bytes. Content is not covered: font programs, page content streams, the data of unrelated streams and
-linearization hint tables are not read, and a reader may warn about them in a complete file. When it is `false`, another reader may see other files
-or other values: do not rely on `files`. `complete` is hardened by differential tests against pdf.js, qpdf, MuPDF
+[docs/api.md](docs/api.md#embeddedfiles) lists every rule. The promise is about the container and the attachments
+only: no reader rebuilds, repairs or re-indexes the file to find its objects, and every reader lists the same files
+(name-tree key, the name it shows, how many) with the same bytes, without a warning while it opens the file and
+lists and reads them. It does not say that pages, the page tree, the outline, forms, page labels, destinations or
+other name trees, annotations other than file attachments, actions, fonts, page content, unrelated stream data or
+linearization data are valid or load without a warning in any reader. Every file attachment annotation in the file
+must give a file the name tree lists, so a reader that shows one shows no file the list lacks. When it is `false`,
+another reader may see other files or other values: do not rely on `files`. `complete` is hardened by differential tests against pdf.js, qpdf, MuPDF
 and pypdf on generated, mutated and real files; it is not a proof about every reader.
 
 **What it does not promise.** It says nothing about what the files contain, beyond the XML check. It is
 conservative. These fine files report `complete: false`: **encrypted files** (their files are still listed,
 decrypted; PDF/A forbids encryption), files with bytes before `%PDF-` or after the final `%%EOF` and its end of
 line, files with syntax outside the one form anywhere (also in objects the description does not read), attachments
-stored with a filter other than Flate, **signed or incrementally updated files whose update rewrites the catalog, the root of the page tree, a file
+stored with a filter other than Flate, **signed or incrementally updated files whose update rewrites the catalog, the `/Names` dictionary, a file
 specification or anything else the description reads**, files that needed repair, and files that embed an
 uncompressed PDF (its own objects are found in the stream data, as a rebuilding reader would find them).
 

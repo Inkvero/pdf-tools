@@ -159,13 +159,25 @@ conservative: a file it cannot vouch for is not complete. It is hardened by diff
 qpdf, MuPDF and pypdf on generated, mutated and published files (see the end of this section); it is not a proof
 about every reader.
 
-**What it covers, and what it does not.** `complete` is about the structure of the file and its attachments: every
-reader opens the file without repairing it, rebuilding its cross-reference or warning about its structure, loads
-its page tree, and lists the same embedded files (name-tree key, the name it shows, how many) with the same bytes.
-It says nothing about content: font programs, page content streams, the data of streams that are neither an
-embedded file nor part of the file structure (images, for example, also when their data is damaged), and the
-linearization hint tables (and how the objects of a linearized file are ordered) are not read, and a reader may
-warn about them in a file that is complete.
+**What it covers, and what it does not.** `complete: true` says two things, and nothing else:
+
+1. the file's container is written in one form: its header, cross-reference tables and streams, trailers, and the
+   syntax of its objects and object streams, so that no reader rebuilds, repairs or re-indexes the file to find
+   its objects; and
+2. every reader lists the same embedded files as `files` with `inNameTree: true`: the same name-tree keys, the same
+   names shown, as many, with the same bytes, and without a warning or an error while it opens the file and lists
+   and reads them.
+
+It does not say that the pages, the page tree, the outline, forms, page labels, destinations or name trees other
+than `/EmbeddedFiles`, annotations other than file attachments, actions, fonts, page content, the data of other
+streams or the linearization data are valid, or that any reader loads them without a warning. A complete file may
+have a broken page or a broken form; a reader may warn about it when it shows the page.
+
+Two things about pages are checked all the same, because they reach the list of files. pdf.js reads the page tree
+when it opens a file, so its top node and count must be as it expects (see below). And readers show the file of a
+file attachment annotation on the pages they load, so every such annotation, wherever it is in the file, must give
+a file specification the name tree lists: whatever pages a reader manages to load, it shows no file that the list
+lacks.
 
 **The profile.** First, the file must be:
 
@@ -252,21 +264,14 @@ file, or reads an object stream whole), or one that makes a reader refuse the fi
 - the newest trailer names the catalog (`/Root`, once, by reference: qpdf reads it from that trailer only), and every
   other trailer that has a `/Root` names the same one, the catalog has `/Type /Catalog` (pypdf
   looks for another object otherwise), and its `/Names`, if any, is a dictionary, not a stream;
-- the page tree loads in every reader: `/Pages` nodes and `/Page` leaves only, dictionaries, each given by a
-  reference to an object in use under its generation, each once, each naming its node as `/Parent`; every `/Pages`
-  node has a `/Kids` array and a `/Count` that is the number of pages below it; every page has a `/MediaBox` of four
-  numbers that encloses an area and `/Resources` as a dictionary (both may be inherited) and no `/Kids`; there is
-  at least one page; the `/Contents` of a page, if any, is a stream or an array of streams; and every annotation of
-  a page is a dictionary of a known `/Subtype` whose action, if any, names its type in `/S` (and, if it has a
-  `/Type`, it is `/Action`), a file attachment with a file specification that has `/EF` and is one of the file
-  specifications described here (pdf.js shows the file of such an annotation, with no data when `/EF` holds none). Page content is not read;
-- the outline, if any, has items that are dictionaries, each reached once along `/First` and `/Next` (qpdf reports
-  a loop);
-- every name tree under `/Names` (not only `/EmbeddedFiles`) has no node without a non-empty `/Names` or `/Kids`
-  (qpdf warns about one);
-- a linearization dictionary, if the first object is one, gives the length of the file as `/L` and, in `/H`, the
-  offset of a hint stream (qpdf fails to check the linearization otherwise; the hint tables themselves are not
-  read);
+- the pages as far as pdf.js reads them when it opens the file: the catalog's `/Pages` is a dictionary with an
+  integer `/Count` (pdf.js fails to open the file otherwise); for more than one page, pdf.js loads the last page
+  while it opens the file, so then every node it walks is given by a reference, once, each node that has `/Kids`
+  and is not `/Type /Page` has a `/Kids` array and a `/Count` that is the number of pages below it; and when the
+  first object is a linearization dictionary pdf.js accepts (`/L` the length of the file), its `/N` is that count
+  and its `/O` a page. Nothing else about pages is checked;
+- every file attachment annotation (a dictionary with `/Subtype /FileAttachment`), anywhere in the definitions in
+  force, gives as `/FS` a file specification the `/EmbeddedFiles` name tree lists;
 - no object in force has a header that gives another generation than its cross-reference entry, and no reference
   in a definition in force has another generation than its object; when a file is counted, no dictionary with
   `/EF` is found in a definition that is not in force (another revision, a hidden or a free object).
@@ -299,7 +304,8 @@ The name tree:
   their bytes and by their text, and the `/Limits` of a node reach over no key of another node (a reader that
   searches by `/Limits` would look in the wrong one); no node is met twice (pdf.js reports a duplicate entry);
 - it lists each file specification once, under the file's name; it and `/AF` list only file specifications
-  described here (`/AF` may list one more than once: no reader shows a repeat differently).
+  described here (`/AF` may list one more than once: no reader shows a repeat differently);
+- no node of it has neither a non-empty `/Names` nor a non-empty `/Kids` (qpdf warns when it lists the files).
 
 Each file specification:
 
@@ -347,8 +353,9 @@ Files that are fine but report `complete: false` by these rules, so that a calle
 - a file that needed repair, for example one whose stream lengths are wrong;
 - a file written with syntax outside the one form anywhere, also in objects the description does not read (an
   unusual string escape in a font name, a stream `/Length` that is one byte short, 19-byte cross-reference entries);
-- a file whose page tree a reader repairs (a wrong `/Count`, a page without `/MediaBox` or `/Resources`, a wrong
-  `/Parent`), or with an empty name tree such as `/JavaScript << /Names [] >>`;
+- a file of more than one page whose page tree pdf.js cannot walk to its last page (a wrong `/Count`, for example);
+- a file with a file attachment annotation whose file is not in the name tree (readers that list the name tree
+  would not list it, readers that show the page would);
 - a file that embeds an uncompressed PDF: the scan for object headers finds that PDF's own objects and trailer in
   the stream data, as a reader that rebuilds the file would, and reports them as hidden objects.
 

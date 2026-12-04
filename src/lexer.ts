@@ -696,6 +696,8 @@ export class Lexer {
           this.shift();
           // A reference to object 0, or with a generation a free entry or nothing has: qpdf reads null.
           if (t.v === 0 || gen >= 65535) this.irregular = true;
+          // An object number above 8388607: MuPDF warns as it parses it (it parses a whole object stream at once).
+          if (t.v > 8388607) this.irregular = true;
           if (t.v < 0 || gen < 0 || !Number.isSafeInteger(t.v) || !Number.isSafeInteger(gen)) {
             this.odd = true;
             return null;
