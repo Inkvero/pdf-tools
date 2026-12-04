@@ -295,8 +295,8 @@ catalog's `/Names` is a dictionary and its `/AF` an array of dictionaries, if pr
 
 The name tree:
 
-- is made of dictionaries (`/EmbeddedFiles` null counts as no tree; any other value that is not a dictionary, at the
-  root or as a kid, makes pypdf warn), without loops or shared nodes, no deeper than `maxDepth`; no node has both `/Kids` and
+- is made of dictionaries that are not streams (`/EmbeddedFiles` null counts as no tree; any other value that is not a
+  dictionary, at the root or as a kid, makes pypdf warn, and pdf.js and qpdf skip a stream), without loops or shared nodes, no deeper than `maxDepth`; no node has both `/Kids` and
   `/Names`; `/Kids` is an array of references (qpdf converts a kid written as a dictionary, and warns; a file
   specification written directly in `/Names` is read alike by every reader) and `/Names` an array of pairs of a string written directly (not a reference: pypdf
   then pairs the items otherwise) and a dictionary;
@@ -316,7 +316,9 @@ Each file specification:
 - has a name: `/UF` or `/F`, a string, and when both are present the same text. A name that is present but empty,
   a byte order mark alone or null is not complete, even next to the other one (readers test the key, and show an
   empty name); a file specification with no name at all has `name: null`. Its `/AFRelationship`, if any, is a
-  name; it has no `/DOS`, `/Mac`, `/Unix`, `/RF` or `/FS`; it has `/Type /Filespec` (qpdf warns without it);
+  name; it has no `/DOS`, `/Mac`, `/Unix`, `/RF` or `/FS`; it has `/Type /Filespec` (qpdf warns without it); it is
+  not a stream (pdf.js and qpdf take none for a file specification); its `/Desc`, if any, is a string (pdf.js reads it
+  as it lists the files);
 - its names, and the name-tree key it is listed under, are strings every reader decodes to the same text: not with a
   UTF-16LE byte order mark (`FF FE`), not UTF-16BE of an odd length, with an unpaired surrogate or with a second
   byte order mark inside, not a UTF-8 byte order mark before bytes that are not UTF-8, without the undefined
