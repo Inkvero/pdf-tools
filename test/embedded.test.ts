@@ -1861,3 +1861,27 @@ describe('an update that redefines or frees an object stream', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('the header of an object stream', () => {
+  const plainStream = (): Uint8Array =>
+    doc({
+      catalog: ' /Names << /EmbeddedFiles 10 0 R >>',
+      objects: [{ num: 21, dict: '/Type /EmbeddedFile /Subtype /text#2Fxml', stream: 'abc' }],
+      objectStreams: [{ num: 60, plain: true, members: [{ num: 10, body: '<< /Names [(a.xml) 20 0 R] >>' }, { num: 20, body: '<< /Type /Filespec /F (a.xml) /UF (a.xml) /EF << /F 21 0 R >> >>' }, { num: 22, body: '[1 2]' }] }],
+    });
+
+  it('written as the cross-reference stream says: complete', async () => {
+    expect(Buffer.from(plainStream()).toString('latin1')).toContain('stream\n10 0 20 30 22 95 \n');
+    expect((await report(plainStream())).files.complete).toBe(true);
+  });
+
+  it('giving another number than the cross-reference stream for an index (qpdf, MuPDF and pypdf list no files)', async () => {
+    const r = await report(swap(plainStream(), 'stream\n10 0 20 30 22 95 \n', 'stream\n10 0 20 30 23 95 \n'));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('with offsets out of order', async () => {
+    const r = await report(swap(plainStream(), 'stream\n10 0 20 30 22 95 \n', 'stream\n10 0 20 95 22 30 \n'));
+    expect(r.files.complete).toBe(false);
+  });
+});
