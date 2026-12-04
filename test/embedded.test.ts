@@ -627,6 +627,40 @@ describe('bounds', () => {
 });
 
 describe('reader limits', () => {
+  it('with raised limits: a file of 75 000 000 bytes decoded is complete; one byte more, not (pypdf stops there)', async () => {
+    const limits = { maxStreamBytes: 300_000_000, maxInflateBytes: 600_000_000, timeoutMs: 60_000 };
+    const sized = (n: number) => attachmentDoc({ attachments: [{ name: 'a.bin', content: new Uint8Array(n), mediaType: null }], noAF: true });
+    const ok = await report(sized(75_000_000), { limits });
+    expect(ok.files.files[0].size).toBe(75_000_000);
+    expect(ok.files.complete).toBe(true);
+    const over = await report(sized(75_000_001), { limits });
+    expect(over.files.files[0].size).toBe(75_000_001);
+    expect(over.files.complete).toBe(false);
+  });
+
+  it('with raised limits: files of 250 000 000 bytes decoded together are complete; one byte more, not (pypdf stops there)', async () => {
+    const limits = { maxStreamBytes: 300_000_000, maxInflateBytes: 600_000_000, timeoutMs: 60_000 };
+    const sized = (last: number) =>
+      attachmentDoc({ attachments: [70_000_000, 70_000_000, 70_000_000, last].map((n, i) => ({ name: `${i}.bin`, content: new Uint8Array(n), mediaType: null })), noAF: true });
+    expect((await report(sized(40_000_000), { limits })).files.complete).toBe(true);
+    expect((await report(sized(40_000_001), { limits })).files.complete).toBe(false);
+  });
+
+  it('with raised limits: an array or a dictionary of 100 000 entries is complete; of 100 001, not (pypdf refuses the object)', async () => {
+    const limits = { maxObjectValues: 1_000_000, maxValues: 4_000_000 };
+    const arrayOf = (n: number) => attachmentDoc({ attachments: [{ name: 'a.xml' }], catalog: `/X [${'0 '.repeat(n)}]` });
+    expect((await report(arrayOf(100_000), { limits })).files.complete).toBe(true);
+    expect((await report(arrayOf(100_001), { limits })).files.complete).toBe(false);
+    const dictOf = (n: number) => attachmentDoc({ attachments: [{ name: 'a.xml' }], objects: [{ num: 9, body: `<< ${Array.from({ length: n }, (_, i) => `/K${i} 0`).join(' ')} >>` }] });
+    expect((await report(dictOf(100_000), { limits })).files.complete).toBe(true);
+    expect((await report(dictOf(100_001), { limits })).files.complete).toBe(false);
+    // In the trailer too.
+    const trailer = (n: number) => doc({ trailer: Array.from({ length: n }, (_, i) => `/K${i} 0`).join(' ') });
+    expect((await report(trailer(99_990), { limits })).files.complete).toBe(true);
+    expect((await report(trailer(100_001), { limits })).files.complete).toBe(false);
+    expect((await report(doc({ trailer: `/X [${'0 '.repeat(100_001)}]` }), { limits })).files.complete).toBe(false);
+  });
+
   it('a name of 127 bytes anywhere in the file is complete; of 128, not (pdf.js warns as it reads it)', async () => {
     const named = (n: string) => attachmentDoc({ attachments: [{ name: 'a.xml' }], catalog: `/X /${n}` });
     expect((await report(named('n'.repeat(127)))).files.complete).toBe(true);

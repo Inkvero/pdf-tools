@@ -42,6 +42,14 @@ const MAX_TEXT = 4096;
 /** The most entries of a file specification (MuPDF loses the name and the data of one of more than 101). */
 const MAX_SPEC_ENTRIES = 100;
 
+/**
+ * pypdf's limits on what it reads: the entries of an array or a dictionary (it refuses the object), the bytes one
+ * embedded file decodes to, and the bytes all of them decode to together (its attachments dictionary).
+ */
+const PYPDF_ENTRIES = 100_000;
+const PYPDF_FILE = 75_000_000;
+const PYPDF_FILES = 250_000_000;
+
 /** The most entries a name tree lists: pypdf lists no file from a longer one. */
 const MAX_ENTRIES = 1000;
 
@@ -303,7 +311,17 @@ function checkContainer(w: Walk, unresolved: number): void {
   // An offset of the chain that points near its section, not at it: pypdf and others look elsewhere.
   if (reader.chainOffsets) incomplete('xref-offset');
   for (const t of reader.trailerDicts()) {
-    if (!t.stream) continue;
+    // (A cross-reference stream's dictionary is a definition: checked with every other one below.)
+    if (!t.stream) {
+      const stack: PdfValue[] = [t];
+      while (stack.length > 0) {
+        const v = stack.pop();
+        const items = Array.isArray(v) ? v : v instanceof PdfDict ? v.entries.map(([, x]) => x) : [];
+        if (items.length > PYPDF_ENTRIES) incomplete('pypdf-entries');
+        for (const x of items) if (x !== null && typeof x === 'object') stack.push(x);
+      }
+      continue;
+    }
     // (A /Length that does not fit the data needed repair, or is read otherwise: 'repaired' or 'syntax'.)
     if (EXTERNAL_DATA.some((k) => t.has(k)) || t.all('Type').length !== 1 || !isName(t.get('Type'), 'XRef')) incomplete('xref-stream');
   }
@@ -565,8 +583,10 @@ function* scanDefinitions(w: Walk): Generator<void, { specs: Spec[]; specSeen: S
           if (target && target.gen !== v.gen) incomplete('reference-generation');
         }
       } else if (Array.isArray(v)) {
+        if (v.length > PYPDF_ENTRIES) incomplete('pypdf-entries');
         for (const x of v) if (x !== null && typeof x === 'object') stack.push(x);
       } else if (v instanceof PdfDict) {
+        if (v.entries.length > PYPDF_ENTRIES) incomplete('pypdf-entries');
         // A file attachment annotation, wherever it is: a reader that loads the page it is on shows its file.
         if (inForce && isName(peek(reader, v.get('Subtype')), 'FileAttachment')) attached.push({ value: v.get('FS') ?? null, holder: def });
         if (v.has('EF')) {
@@ -630,6 +650,8 @@ function* describeSpecs(w: Walk, specs: Spec[], listed: Map<PdfDict, string[]>, 
     mediaType: string | null;
   }
   const described = new Map<Definition, Described>();
+  /** The bytes of every stream described, decoded. */
+  let total = 0;
   const describe = function* (def: Definition, s: PdfDict): Generator<void, Described, void> {
     if (EXTERNAL_DATA.some((k) => has(s, k))) incomplete('external-data');
     if (has(s, 'DecodeParms') && has(s, 'DP')) incomplete('dp-and-decodeparms');
@@ -679,6 +701,9 @@ function* describeSpecs(w: Walk, specs: Spec[], listed: Map<PdfDict, string[]>, 
     const measured = yield* measure(def, s, extent ? data.subarray(0, length as number) : data, flate, mediaType);
     if (measured.flateDiffers) incomplete('flate');
     if (measured.size === null) incomplete('not-decoded');
+    else if (measured.size > PYPDF_FILE) incomplete('pypdf-size');
+    else total += measured.size;
+    if (total > PYPDF_FILES) incomplete('pypdf-size');
     return { ...measured, mediaType };
   };
   /** The /EF dictionaries read: whether each has keys other than /F and /UF. */
