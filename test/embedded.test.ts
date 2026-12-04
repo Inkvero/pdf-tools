@@ -257,6 +257,21 @@ describe('what is attached, reported truthfully', () => {
     expect(r.files).toEqual({ files: [file('a.xml')], complete: true });
   });
 
+  it('/Limits of a leaf that reach on to the first key of the leaf after: not complete', async () => {
+    const tree = (high: string) =>
+      attachmentDoc({
+        attachments: [{ name: 'a.xml', inNameTree: false }, { name: 'b.xml', inNameTree: false }],
+        noNames: true,
+        catalog: '/Names << /EmbeddedFiles << /Kids [30 0 R 31 0 R] >> >>',
+        objects: [
+          { num: 30, body: `<< /Limits [{{a.xml}} {{${high}}}] /Names [{{a.xml}} ${specNum(0)} 0 R] >>` },
+          { num: 31, body: `<< /Limits [{{b.xml}} {{b.xml}}] /Names [{{b.xml}} ${specNum(1)} 0 R] >>` },
+        ],
+      });
+    expect((await report(tree('a.xml0'))).files.complete).toBe(true);
+    expect((await report(tree('b.xml'))).files.complete).toBe(false);
+  });
+
   it('a name tree whose kids loop: read, not complete', async () => {
     const bytes = attachmentDoc({
       attachments: [{ name: 'a.xml', inNameTree: false }],
@@ -1027,6 +1042,21 @@ describe('each rule of completeness, on its own', () => {
     ],
     ['an object nothing refers to whose header gives another generation than its entry', () => edit(one({}, { objects: [{ num: 45, body: '<< >>' }] }), '\n45 0 obj', '\n45 1 obj')],
     ['an object read with an earlier definition (an update rewrites /AF as it was)', () => appendUpdate(one(), { objects: [{ num: 11, body: `[${S0}]` }] })],
+    ['a /UF of more than 4 096 bytes next to a short /F', () => one({ uf: `(${'u'.repeat(4097)})` })],
+    ['an object header with two spaces before obj', () => edit(one({}, { objects: [{ num: 45, body: '<< >>' }] }), '45 0 obj\n<< >>', '45 0  obj<< >>')],
+    ['an object header with two spaces between its numbers', () => edit(one({}, { objects: [{ num: 45, body: '<< >>' }] }), '45 0 obj\n<< >>', '45  0 obj<< >>')],
+    [
+      'a /Length by reference to an object with more than 64 bytes before endobj',
+      () =>
+        doc({
+          catalog: '/Names << /EmbeddedFiles << /Names [(a.txt) 4 0 R] >> >>',
+          objects: [
+            { num: 4, body: '<< /Type /Filespec /F (a.txt) /UF (a.txt) /EF << /F 5 0 R >> >>' },
+            { num: 5, dict: '/Type /EmbeddedFile', stream: 'abc', length: '6 0 R' },
+            { num: 6, body: `${' '.repeat(70)}3` },
+          ],
+        }),
+    ],
   ];
 
   it.each(CASES)('%s', async (_name, make) => {
