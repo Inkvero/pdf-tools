@@ -264,9 +264,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       gens.add(value.gen);
       const d = hops < maxDepth ? reader.inForce(value.num) : undefined;
       // Defined nowhere, marked free, a loop or too long a chain: null here, maybe something elsewhere. (The
-      // object is also a used one without a listed definition: 'not-listed' and 'one-definition' cover it.)
+      // object is also a used one without one listed definition: 'one-definition' or 'generation' refuses it.)
       if (!d) {
-        incomplete('follow-missing');
         return { value: null, holder: undefined };
       }
       h = d;
@@ -277,8 +276,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   /** The value of `key`, which must not be repeated (readers keep the first or the last). */
   const once = (d: PdfDict, key: string): PdfValue | undefined => {
     const all = d.all(key);
-    // Covered by 'syntax' (a key written twice in any dictionary of the file is irregular); kept as the reason.
-    if (all.length > 1) incomplete('repeated-key');
+    // (A key written twice in any dictionary of the file is syntax readers read otherwise: 'syntax'.)
     return all.at(-1);
   };
   /** The bytes of a string found, decrypted; null for anything else. */
@@ -314,9 +312,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
 
   // ---- the catalog: the one the trailer names, named the same by every trailer ----
   const root = follow(reader.trailer.Root, undefined);
-  // Covered by 'repaired' (another catalog stands in) and 'trailer-roots' (a direct /Root); kept so that the
-  // description never reads another catalog than the trailer's.
-  if (root.value !== catalog || !root.holder) incomplete('root-differs');
+  // (The catalog given is the one the newest trailer's /Root leads to: 'trailer-roots' refuses a direct /Root.)
   const rootNum = reader.trailer.Root instanceof PdfRef ? reader.trailer.Root.num : undefined;
   for (const t of reader.trailerDicts()) {
     const roots = t.all('Root');
@@ -639,19 +635,12 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
         incomplete('ef-null');
         continue;
       }
-      // Covered by 'counted' (detection counts a direct value as a file of its own); kept as the reason.
-      if (!(v instanceof PdfRef)) {
-        incomplete('ef-direct');
-        continue;
-      }
+      // A direct value is no stream; detection counts it as a file of its own, so 'counted' refuses it.
+      if (!(v instanceof PdfRef)) continue;
       const target = follow(v, ef.holder);
-      // Covered by 'counted' (detection counts the object referred to); kept as the reason.
-      if (!(target.value instanceof PdfDict) || !target.value.stream || !target.holder) {
-        incomplete('target-not-stream');
-        continue;
-      }
-      // Covered by 'counted' (detection counts the first object of the chain, not the stream); kept as the reason.
-      if (target.holder.num !== v.num) incomplete('ref-chain');
+      // Not a stream: detection counts the object referred to, so 'counted' refuses it.
+      if (!(target.value instanceof PdfDict) || !target.value.stream || !target.holder) continue;
+      // (A chain of references to the stream needs an object whose value is a reference: 'syntax'.)
       if (nums.includes(target.holder.num)) continue;
       // /F and /UF leading to different streams: a reader shows one of them (pdf.js /UF), another the other.
       if (nums.length > 0) incomplete('f-uf-streams');
@@ -741,18 +730,15 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     const defs = reader.definitionsOf(num);
     const primary = defs.filter((x) => !x.alternateOf);
     // A reader that follows the cross-reference chain must find this very definition, under one generation:
-    // the one every reference, the object's header and its entry give.
-    // Not listed always comes with a generation the entry does not give, or with repair: 'generation' and
-    // 'repaired' cover it; kept as the reason.
-    if (!reader.listedInForce(num)) incomplete('not-listed');
+    // the one every reference, the object's header and its entry give. (A definition the chain does not list
+    // has no entry generation, or another definition is listed: 'generation' or 'one-definition'.)
     const gen = [...gens][0];
     if (gens.size !== 1 || reader.inForce(num)?.gen !== gen || reader.entryGeneration(num) !== gen) incomplete('generation');
     if (primary.length !== 1) {
       incomplete('one-definition');
       continue;
     }
-    // Covered by 'unresolved' (detection counts every undecodable definition); kept as the reason.
-    if (primary[0].undecodable) incomplete('undecodable');
+    // (An undecodable definition is counted as unresolved: 'unresolved'.)
     // The object stream that holds it: its data said to be in another file is not read by pdf.js.
     const container = primary[0].container?.value;
     if (container instanceof PdfDict && (EXTERNAL_DATA.some((k) => container.has(k)) || !lengthFits(container) || !integerLength(primary[0].container!))) incomplete('object-stream');
