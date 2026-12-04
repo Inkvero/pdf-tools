@@ -1726,6 +1726,20 @@ describe('the trailer /Size', () => {
     expect(r.files.complete).toBe(false);
   });
 
+  it.each([
+    ['without spaces', (n: string) => `<</Root 1 0 R/Size ${n}>>`],
+    ['with a tab before the value', (n: string) => `<< /Size\t${n} /Root 1 0 R >>`],
+    ['with CR LF before the value', (n: string) => `<< /Size\r\n${n} /Root 1 0 R >>`],
+    ['with a comment after the value', (n: string) => `<< /Size ${n}%c\n/Root 1 0 R >>`],
+    ['before a string, an array and a dictionary', (n: string) => `<< /Size ${n}/ID[<00><00>]/Root 1 0 R/X(a)/Y${n}<<>> >>`],
+  ])('a /Size written %s: complete', async (_name, trailer) => {
+    const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
+    const at = t.lastIndexOf('trailer');
+    const m = /trailer\n(<<[^\n]*>>)\n/.exec(t.slice(at))!;
+    const r = await report(latin1(t.slice(0, at) + t.slice(at).replace(m[1], trailer(sizeOf(t)[1]))));
+    expect(r.files.complete).toBe(true);
+  });
+
   it('a comment between /Size and its value in the newest trailer', async () => {
     const t = Buffer.from(invoiceDoc(FACTUR)).toString('latin1');
     const size = sizeOf(t);
