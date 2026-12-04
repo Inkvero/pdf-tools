@@ -520,6 +520,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   if (newestSize - 1 >= Math.min(Math.floor(reader.bytes.length / 3), 8388607)) incomplete('object-number');
   // An entry that points near its object (at white space or a comment before it): pypdf drops the object.
   if (!reader.entriesExact()) incomplete('xref-offset');
+  // A cross-reference stream the entries in force do not list: qpdf warns.
+  if (!reader.xrefStreamsListed()) incomplete('xref-stream');
 
   // ---- every definition in the file, read or not; every dictionary with /EF in the definitions in force ----
   const specs: Spec[] = [];

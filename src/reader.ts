@@ -236,6 +236,22 @@ export class Reader {
   trailerSize = false;
   /** The trailer of the section the chain starts from (for a cross-reference stream, its dictionary). */
   newestTrailer: PdfDict | undefined;
+  /** The sections of the chain, with the cross-reference streams of hybrid files. */
+  private chainSections: Section[] = [];
+
+  /**
+   * Whether every cross-reference stream of the chain is listed, as in use at its own offset, by the entries in
+   * force (qpdf warns when the entry for a cross-reference stream itself is missing).
+   */
+  xrefStreamsListed(): boolean {
+    for (const sec of this.chainSections) {
+      if (sec.kind !== 'stream') continue;
+      const d = this.defsAt.get(sec.offset);
+      const e = d ? this.entries.get(d.num) : undefined;
+      if (!d || !e || e.type !== 1 || e.offset !== sec.offset) return false;
+    }
+    return true;
+  }
   /** Whether startxref, a /Prev or an /XRefStm gives an offset that is not exactly that of its section. */
   chainOffsets = false;
   /**
@@ -1238,6 +1254,7 @@ export class Reader {
     }
     this.chainLength = chain.length;
     this.newestTrailer = chain[0]?.trailer;
+    this.chainSections = chain.flatMap((sec) => (sec.hybrid ? [sec, sec.hybrid] : [sec]));
 
     // The trailer: newest first, each key from the newest section that has it. Without a chain, every
     // trailer in the file, the last one first.
