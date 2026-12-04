@@ -577,16 +577,72 @@ function integerLength(reader: Reader, d: Definition): boolean {
 }
 
 /**
- * Every definition in the file, read or not: the one form for each, and, in the definitions in force, every
- * dictionary with /EF (a file specification) and every file attachment annotation.
+ * What the walk over every value of every definition finds for the description (detection walks them all once, and
+ * hands each value here): in the definitions in force, every dictionary with /EF (a file specification) and every
+ * file attachment annotation; and the rules a value breaks.
  */
-function* scanDefinitions(w: Walk): Generator<void, { specs: Spec[]; specSeen: Set<PdfDict>; attached: Found[] }, void> {
+export class Values {
+  readonly specs: Spec[] = [];
+  readonly specSeen = new Set<PdfDict>();
+  /** The /FS of every file attachment annotation in the definitions in force, with its holder. */
+  readonly attached: Found[] = [];
+  /** The rules broken by a value. */
+  readonly broken = new Set<string>();
+  private readonly reader: Reader;
+  private def: Definition | undefined;
+  private inForce = false;
+  /** References are compared with the generation of their objects only when one of either is not 0. */
+  private readonly generations: boolean;
+  constructor(reader: Reader) {
+    this.reader = reader;
+    this.generations = reader.referencesWithGenerations() || reader.defs.some((d) => d.gen !== 0);
+  }
+  /** One value of definition `def`, in the order detection walks them. */
+  visit(v: PdfValue, def: Definition): void {
+    // Further readings of a definition in force are compared with it (every holder is a used object).
+    if (def.alternateOf) return;
+    const { reader } = this;
+    if (def !== this.def) {
+      this.def = def;
+      this.inForce = reader.inForce(def.num) === def;
+    }
+    const inForce = this.inForce;
+    if (v instanceof PdfRef) {
+      // A reference whose generation is not its object's is null for readers that compare them.
+      if (inForce && this.generations) {
+        const target = reader.inForce(v.num);
+        if (target && target.gen !== v.gen) this.broken.add('reference-generation');
+      }
+    } else if (Array.isArray(v)) {
+      if (v.length > PYPDF_ENTRIES) this.broken.add('pypdf-entries');
+    } else if (v instanceof PdfDict) {
+      if (v.entries.length > PYPDF_ENTRIES) this.broken.add('pypdf-entries');
+      // One pass over the entries: a /Subtype (the last one) and an /EF.
+      let subtype: PdfValue | undefined;
+      let ef = false;
+      for (const [k, x] of v.entries) {
+        if (k === 'Subtype') subtype = x;
+        else if (k === 'EF') ef = true;
+      }
+      // A file attachment annotation, wherever it is: a reader that loads the page it is on shows its file.
+      if (inForce && subtype !== undefined && isName(peek(reader, subtype), 'FileAttachment')) this.attached.push({ value: v.get('FS') ?? null, holder: def });
+      if (ef) {
+        if (!inForce || this.specSeen.has(v)) this.broken.add('ef-elsewhere');
+        else {
+          this.specSeen.add(v);
+          this.specs.push({ dict: v, holder: def });
+        }
+      }
+    }
+  }
+}
+
+/** Every definition in the file, read or not: the one form for each. */
+function* scanDefinitions(w: Walk, values: Values): Generator<void, { specs: Spec[]; specSeen: Set<PdfDict>; attached: Found[] }, void> {
   const { reader, incomplete, tick } = w;
   const newestSize = newestSizeOf(reader);
-  const specs: Spec[] = [];
-  const specSeen = new Set<PdfDict>();
-  /** The /FS of every file attachment annotation in the definitions in force, with its holder. */
-  const attached: Found[] = [];
+  const { specs, specSeen, attached } = values;
+  for (const rule of values.broken) incomplete(rule);
   // The one form is checked in every file, also one without embedded files (a reader may refuse that file).
   for (const def of reader.defs) {
     if (tick()) yield;
@@ -609,34 +665,6 @@ function* scanDefinitions(w: Walk): Generator<void, { specs: Spec[]; specSeen: S
     // A header written as every reader reads it: the numbers, then `obj`, with only spaces, tabs and ends of
     // line between them (pdf.js takes a vertical tab or a form feed as part of a token).
     if (!def.container && !plainHeader(reader.bytes, def.offset, def.num, def.gen)) incomplete('header');
-    const inForce = reader.inForce(def.num) === def;
-    const stack: PdfValue[] = [def.value];
-    while (stack.length > 0) {
-      if (tick()) yield;
-      const v = stack.pop()!;
-      if (v instanceof PdfRef) {
-        // A reference whose generation is not its object's is null for readers that compare them.
-        if (inForce) {
-          const target = reader.inForce(v.num);
-          if (target && target.gen !== v.gen) incomplete('reference-generation');
-        }
-      } else if (Array.isArray(v)) {
-        if (v.length > PYPDF_ENTRIES) incomplete('pypdf-entries');
-        for (const x of v) if (x !== null && typeof x === 'object') stack.push(x);
-      } else if (v instanceof PdfDict) {
-        if (v.entries.length > PYPDF_ENTRIES) incomplete('pypdf-entries');
-        // A file attachment annotation, wherever it is: a reader that loads the page it is on shows its file.
-        if (inForce && isName(peek(reader, v.get('Subtype')), 'FileAttachment')) attached.push({ value: v.get('FS') ?? null, holder: def });
-        if (v.has('EF')) {
-          if (!inForce || specSeen.has(v)) incomplete('ef-elsewhere');
-          else {
-            specSeen.add(v);
-            specs.push({ dict: v, holder: def });
-          }
-        }
-        for (const [, x] of v.entries) if (x !== null && typeof x === 'object') stack.push(x);
-      }
-    }
   }
   return { specs, specSeen, attached };
 }
@@ -924,7 +952,7 @@ function* checkAgreement(
  * `unresolved` its unresolved count. Decoding counts against `maxStreamBytes` and `maxInflateBytes`; a file
  * that cannot be decoded within them, or is damaged, has the size null, and no further file is decoded.
  */
-export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted: ReadonlySet<string>, unresolved: number): Generator<void, EmbeddedFiles, void> {
+export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted: ReadonlySet<string>, unresolved: number, values: Values): Generator<void, EmbeddedFiles, void> {
   const { work } = reader;
   const maxDepth = work.limits.maxDepth;
   let complete = true;
@@ -1003,7 +1031,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   const catalogHolder = yield* checkCatalog(w, catalog);
   const listed = yield* readNameTree(w, catalog, catalogHolder);
   const associated = yield* readAssociated(w, catalog, catalogHolder);
-  const { specs, specSeen, attached } = yield* scanDefinitions(w);
+  const { specs, specSeen, attached } = yield* scanDefinitions(w, values);
   const { entries, owners } = yield* describeSpecs(w, specs, listed, associated);
   yield* checkAgreement(w, { entries, owners, listed, associated, specSeen, attached, counted });
 

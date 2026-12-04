@@ -363,6 +363,8 @@ const isCmd = (t: Token, v: string): boolean => t.k === CMD && t.v === v;
 
 /** A parser over one buffer: the file, or the decompressed data of an object stream. */
 export class Lexer {
+  /** Whether a reference with a generation other than 0 was read (the description compares generations only then). */
+  generations = false;
   private bytes: Uint8Array;
   private readonly work: Work;
   private pos = 0;
@@ -417,7 +419,7 @@ export class Lexer {
     if (odd.space) t.irregular = true;
     // A number glued to the next (`1.2.3` is 1.2 then .3 for pdf.js, one bad token for qpdf).
     // (Or to a word: `65535null` is one bad token for qpdf.)
-    if (t.k === NUM ? numberIrregular(this.bytes, t.start, t.end) || isNumberStart(this.bytes[t.end]) || (t.end < this.bytes.length && this.cls[this.bytes[t.end]] === 0) : t.k === NAME || t.k === CMD ? this.hasControl(t.start, t.end) : false) t.irregular = true;
+    if (t.k === NUM ? numberIrregular(this.bytes, t.start, t.end) || isNumberStart(this.bytes[t.end]) || (t.end < this.bytes.length && this.cls[this.bytes[t.end]] === 0) : t.k === CMD ? this.hasControl(t.start, t.end) : false) t.irregular = true;
     return t;
   }
 
@@ -523,6 +525,8 @@ export class Lexer {
     while (i < b.length && !special(b[i])) {
       const c = b[i];
       i += 1;
+      // A control byte in a name (other than white space, which ends it): readers read it differently.
+      if (isControl(c)) irregular = true;
       if (c !== 0x23) {
         out += String.fromCharCode(c);
         continue;
@@ -704,6 +708,7 @@ export class Lexer {
             this.odd = true;
             return null;
           }
+          if (gen !== 0) this.generations = true;
           return new PdfRef(t.v, gen);
         }
         return t.v;

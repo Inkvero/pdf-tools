@@ -105,7 +105,7 @@ const STEP = 256;
  * Counts the active content of every definition the reader holds. `files` receives the keys of the embedded
  * files counted: `n<num>` for a stream object, anything else for one that is not an object (see addFiles).
  */
-export function* countActive(reader: Reader, files = new Set<string>()): Generator<void, ActiveCounts, void> {
+export function* countActive(reader: Reader, files = new Set<string>(), visit?: (v: PdfValue, def: Definition) => void): Generator<void, ActiveCounts, void> {
   const { work } = reader;
   const maxDepth = work.limits.maxDepth;
   const counts = emptyCounts();
@@ -297,6 +297,7 @@ export function* countActive(reader: Reader, files = new Set<string>()): Generat
       nodes += 1;
       if (nodes % STEP === 0) yield;
       const v = stack.pop()!;
+      visit?.(v, def);
       if (Array.isArray(v)) {
         for (const x of v) if (x !== null && typeof x === 'object') stack.push(x);
       } else if (v instanceof PdfDict) {

@@ -5,7 +5,7 @@
 // (pages, version, metadata).
 
 import { countActive } from './active.ts';
-import { describeEmbeddedFiles } from './embedded.ts';
+import { describeEmbeddedFiles, Values } from './embedded.ts';
 import { intAt, isDigit } from './bytes.ts';
 import { damaged, limitError, PdfToolsError } from './errors.ts';
 import type { OptionsSnapshot } from './options.ts';
@@ -207,7 +207,9 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
   const info = readInfo(reader);
   const xmp = readXmp(reader, catalog);
   const counted = new Set<string>();
-  const active = yield* countActive(reader, counted);
+  // The walk over every value that detection makes also finds what the description of the embedded files needs.
+  const values = new Values(reader);
+  const active = yield* countActive(reader, counted, (v, def) => values.visit(v, def));
 
   let version = header.version;
   const catalogVersion = reader.resolve(catalog.get('Version'));
@@ -237,7 +239,7 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
   };
   // What follows reads nothing the inspection depends on, and runs after it is complete: what the description
   // costs (lookups that may mark the file repaired, decompression) cannot change it.
-  const embeddedFiles = yield* describeEmbeddedFiles(reader, catalog, counted, active.unresolved);
+  const embeddedFiles = yield* describeEmbeddedFiles(reader, catalog, counted, active.unresolved, values);
   const eInvoice = yield* eInvoiceClaim(xmp, () => work.checkpoint());
   return { inspection, metadata: { info: info.values, xmp, eInvoice }, embeddedFiles };
 }
