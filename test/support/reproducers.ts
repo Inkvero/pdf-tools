@@ -300,5 +300,29 @@ export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
       return attachmentDoc({ attachments: Array.from({ length: 5 }, (_, i) => ({ name: `f${i}.xml`, content: xml })) });
     },
   },
+  {
+    // A name tree 62 levels deep over 18 000 keys of 1 000 bytes, every node with /Limits: checking each key
+    // against the limits of every node above it would compare about a billion bytes.
+    name: 'a name tree 62 levels deep over 18 000 keys of 1 000 bytes',
+    make: () => {
+      const keys = Array.from({ length: 18_000 }, (_, i) => `${'k'.repeat(1_000)}${String(i).padStart(8, '0')}`);
+      const objects: { num: number; body?: string; dict?: string; stream?: string }[] = [
+        { num: 10, body: '<< /Type /Filespec /F (a.xml) /UF (a.xml) /EF << /F 11 0 R >> >>' },
+        { num: 11, dict: '/Type /EmbeddedFile /Subtype /text#2Fxml', stream: '<a/>' },
+      ];
+      const per = keys.length / 20;
+      let kids: number[] = [];
+      for (let l = 0; l < 20; l += 1) {
+        const ks = keys.slice(l * per, (l + 1) * per);
+        objects.push({ num: 1000 + l, body: `<< /Limits [(${ks[0]}) (${ks.at(-1)})] /Names [${ks.map((k) => `(${k}) 10 0 R`).join(' ')}] >>` });
+        kids.push(1000 + l);
+      }
+      for (let d = 0; d < 62; d += 1) {
+        objects.push({ num: 100 + d, body: `<< /Limits [(${keys[0]}) (${keys.at(-1)})] /Kids [${kids.map((k) => `${k} 0 R`).join(' ')}] >> ` });
+        kids = [100 + d];
+      }
+      return doc({ catalog: `/Names << /EmbeddedFiles << /Kids [${kids[0]} 0 R] >> >>`, objects });
+    },
+  },
 ];
 
