@@ -189,7 +189,8 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
       parent !== undefined &&
       isRdf(parent, 'RDF') &&
       isRdf(el, 'Description') &&
-      attrs.every((a) => !(a.uri === RDF && (a.local === 'ID' || a.local === 'nodeID' || (a.local === 'about' && a.value !== ''))));
+      // RDF/XML still reads the unqualified about and ID of older writers as rdf:about and rdf:ID.
+      attrs.every((a) => !((a.uri === RDF || (a.uri === null && (a.local === 'about' || a.local === 'ID'))) && (a.local === 'ID' || a.local === 'nodeID' || (a.local === 'about' && a.value !== ''))));
     if (about) {
       for (const a of attrs) {
         const schema = a.uri === null ? undefined : SCHEMAS.get(a.uri);
