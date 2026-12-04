@@ -2428,6 +2428,17 @@ describe('a linearization dictionary pdf.js accepts', () => {
     expect((await report(linearized('/O 3 /N 2'))).files.complete).toBe(false);
   });
 
+  it.each([
+    ['without /Type, with /Kids', '<< /Kids [] /Contents 41 0 R >>'],
+    ['of another /Type, with /Contents', '<< /Type /Foo /Contents 41 0 R >>'],
+  ])('/O a dictionary %s (pdf.js does not take it for a page)', async (_name, body) => {
+    const t = Buffer.from(invoiceDoc(FACTUR, { objects: [{ num: 40, body }, { num: 41, body: 'null' }] })).toString('latin1');
+    const lin = t.slice(0, t.lastIndexOf('\nxref\n') + 1).replace('%\xe2\xe3\xcf\xd3\n', `%\xe2\xe3\xcf\xd3\n50 0 obj\n<< /Linearized 1 /L 0000000000 /H [0 1] /E 1 /T 1 /O 40 /N 1 >>\nendobj\n`);
+    const bytes = Buffer.from(rebuildTable(lin)).toString('latin1');
+    const r = await report(latin1(bytes.replace('/L 0000000000', `/L ${String(bytes.length).padStart(10, '0')}`)));
+    expect(r.files.complete).toBe(false);
+  });
+
   it('/O an object that is not a page (pdf.js warns while it opens the file)', async () => {
     expect((await report(linearized('/O 2 /N 1'))).files.complete).toBe(false);
   });
