@@ -219,7 +219,8 @@ file, or reads an object stream whole), or one that makes a reader refuse the fi
   white space other than space, tab, CR and LF between tokens, after `obj`, before `endobj` or after `trailer` (NUL,
   form feed and vertical tab are read differently); an object whose whole value is a reference (`4 0 obj 5 0 R
   endobj`: qpdf expects `endobj` after the number, pypdf fails), an empty object (`4 0 obj endobj`), a reference
-  to object 0 or with a generation of 65535 or more, or an integer beyond 2^53 (qpdf cannot convert it, pdf.js
+  to object 0, to an object number above 8388607 (MuPDF warns as it parses it, and it parses a whole object stream
+  at once) or with a generation of 65535 or more, or an integer beyond 2^53 (qpdf cannot convert it, pdf.js
   rounds it);
 - no object has generation 65535 or more (65535 marks a free entry; qpdf does not read such an object);
 - every member of an object stream follows the same rules as an object at the top level, and its slot holds
@@ -242,7 +243,9 @@ file, or reads an object stream whole), or one that makes a reader refuse the fi
   empty line (LF or CR LF, as pdf-lib writes it), with no comment anywhere in the table;
 - every cross-reference stream has entries of types 0, 1 and 2 only (pdf.js drops another type, other readers refuse
   the section), object 0 free, no `/Index` subsection without entries (qpdf reports damage and rebuilds the file), no data said to be in another file (`/F`, `/FFilter`, `/FDecodeParms`), `/Type /XRef`, a `/Length`
-  that fits its data and exactly as much data as its entries declare; every object stream has `/Type /ObjStm`
+  that fits its data and exactly as much data as its entries declare; the Flate data of every cross-reference
+  stream and object stream is one whole zlib stream (qpdf warns about data that ends before its checksum, MuPDF
+  about data that ends early); every object stream has `/Type /ObjStm`
   (pypdf does not read one without it), no object stream holds an object of its own number, and no entry gives an
   object as held by the stream of its own number;
 - the integers of every trailer and every cross-reference stream (`/Size`, `/Prev`, `/XRefStm`, `/Length`, `/W`,
@@ -292,7 +295,8 @@ catalog's `/Names` is a dictionary and its `/AF` an array of dictionaries, if pr
 
 The name tree:
 
-- is made of dictionaries, without loops or shared nodes, no deeper than `maxDepth`; no node has both `/Kids` and
+- is made of dictionaries (`/EmbeddedFiles` null counts as no tree; any other value that is not a dictionary, at the
+  root or as a kid, makes pypdf warn), without loops or shared nodes, no deeper than `maxDepth`; no node has both `/Kids` and
   `/Names`; `/Kids` is an array of references (qpdf converts a kid written as a dictionary, and warns; a file
   specification written directly in `/Names` is read alike by every reader) and `/Names` an array of pairs of a string written directly (not a reference: pypdf
   then pairs the items otherwise) and a dictionary;
@@ -303,8 +307,8 @@ The name tree:
 - every `/Limits` string is one every reader decodes to the same text, the limits are compared with the keys by
   their bytes and by their text, and the `/Limits` of a node reach over no key of another node (a reader that
   searches by `/Limits` would look in the wrong one); no node is met twice (pdf.js reports a duplicate entry);
-- it lists each file specification once, under the file's name; it and `/AF` list only file specifications
-  described here (`/AF` may list one more than once: no reader shows a repeat differently);
+- it lists each file specification once, under the file's name, and each leads to a file described here (every
+  reader lists an entry without data too); it and `/AF` list only file specifications described here (`/AF` may list one more than once: no reader shows a repeat differently);
 - no node of it has neither a non-empty `/Names` nor a non-empty `/Kids` (qpdf warns when it lists the files).
 
 Each file specification:
