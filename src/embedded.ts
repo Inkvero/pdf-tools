@@ -149,9 +149,9 @@ function* pageTreeLoads(reader: Reader, root: PdfDict, work: Reader['work'], tic
           if (!(annot instanceof PdfDict)) return false;
           const subtype = value(annot.get('Subtype'));
           if (!(subtype instanceof PdfName) || !ANNOTATION_TYPES.has(subtype.name)) return false;
-          // An action whose /Type is not /Action: pdf.js warns.
+          // An action without the name of its type in /S, or whose /Type is not /Action: pdf.js warns.
           const action = value(annot.get('A'));
-          if (annot.has('A') && (!(action instanceof PdfDict) || (action.has('Type') && !isName(value(action.get('Type')), 'Action')))) return false;
+          if (annot.has('A') && (!(action instanceof PdfDict) || !(value(action.get('S')) instanceof PdfName) || (action.has('Type') && !isName(value(action.get('Type')), 'Action')))) return false;
           // A file attachment shows a file: its /FS must be a file specification with /EF (described here).
           if (subtype.name === 'FileAttachment') {
             const fs = value(annot.get('FS'));
