@@ -2799,3 +2799,19 @@ describe('Flate data of the file structure that is not one whole zlib stream', (
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('a file specification /Desc', () => {
+  const withDesc = (desc: string, objects: { num: number; body?: string; dict?: string; stream?: string }[] = []): Uint8Array =>
+    doc({
+      catalog: '/Names << /EmbeddedFiles << /Names [(a.xml) 20 0 R] >> >>',
+      objects: [{ num: 20, body: `<< /Type /Filespec /F (a.xml) /UF (a.xml) /Desc ${desc} /EF << /F 21 0 R >> >>` }, { num: 21, dict: '/Type /EmbeddedFile', stream: '<a/>' }, ...objects],
+    });
+
+  it('a string: complete', async () => {
+    expect((await report(withDesc('(the invoice)'))).files.complete).toBe(true);
+  });
+
+  it('a stream whose Flate data has no zlib header (pdf.js reads /Desc as it lists the files, and warns)', async () => {
+    expect((await report(withDesc('40 0 R', [{ num: 40, dict: '/Filter /FlateDecode', stream: '<x/>' }]))).files.complete).toBe(false);
+  });
+});
