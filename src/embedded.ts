@@ -370,6 +370,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     if (def.hidden) incomplete('hidden');
     // An object numbered at or above the newest /Size: qpdf ignores it, MuPDF rebuilds the file.
     if (def.num >= newestSize) incomplete('size');
+    // Generation 65535 marks a free entry: qpdf does not read an object in use with it.
+    if (def.gen >= 65535) incomplete('generation');
     // A stream /Length not written as a whole number: qpdf looks for endstream instead.
     if (!integerLength(def)) incomplete('extent');
     // A header written as every reader reads it: the numbers, then `obj`, with only spaces, tabs and ends of
