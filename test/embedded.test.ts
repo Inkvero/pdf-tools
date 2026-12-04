@@ -2610,3 +2610,34 @@ describe('an empty line before trailer', () => {
     expect((await report(withEnd(between))).files.complete).toBe(false);
   });
 });
+
+describe('an empty embedded file', () => {
+  it('has size 0, without the end of line before endstream: complete', async () => {
+    const r = await report(
+      doc({
+        catalog: '/Names << /EmbeddedFiles << /Names [(a.xml) 20 0 R] >> >>',
+        objects: [
+          { num: 20, body: '<< /Type /Filespec /F (a.xml) /UF (a.xml) /EF << /F 21 0 R >> >>' },
+          { num: 21, dict: '/Type /EmbeddedFile /Subtype /text#2Fxml', stream: '' },
+        ],
+      }),
+    );
+    expect(r.files.complete).toBe(true);
+    expect(r.files.files.map((f) => f.size)).toEqual([0]);
+  });
+
+  it('with /Length given by reference: size 0', async () => {
+    const r = await report(
+      doc({
+        catalog: '/Names << /EmbeddedFiles << /Names [(a.xml) 20 0 R] >> >>',
+        objects: [
+          { num: 20, body: '<< /Type /Filespec /F (a.xml) /UF (a.xml) /EF << /F 21 0 R >> >>' },
+          { num: 21, dict: '/Type /EmbeddedFile /Subtype /text#2Fxml', length: '22 0 R', stream: '' },
+          { num: 22, body: '0' },
+        ],
+      }),
+    );
+    expect(r.files.complete).toBe(true);
+    expect(r.files.files.map((f) => f.size)).toEqual([0]);
+  });
+});

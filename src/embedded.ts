@@ -713,8 +713,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       const length = follow(once(s, 'Length'), def).value;
       // (A /Length not written as a whole number in digits is refused for every stream above, this one too.)
       const data = s.stream!.data;
-      // The data as long as /Length says (a first reading may hold the end of line before `endstream`).
-      const extent = typeof length === 'number' && Number.isSafeInteger(length) && length >= 0 && length <= data.length;
+      // The data cut to /Length when it is shorter (a first reading may hold the end of line before `endstream`).
+      const extent = typeof length === 'number' && Number.isSafeInteger(length) && length >= 0 && length < data.length;
       // (Data whose /Length does not reach `endstream`, or with more than one end of line before it, is syntax
       // readers read otherwise: 'syntax'; a /Length that does not match the data needed repair: 'repaired'.)
       // The profile: no filter, or one whole /FlateDecode stream, written directly (not /Fl, which is meant for
@@ -758,7 +758,9 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   // ---- each stream claimed by one file specification; the files described are the files counted ----
   for (const n of owners.values()) if (n > 1) incomplete('two-specs');
   const described = new Set(entries.map((e) => `n${e.num}`));
-  if (described.size !== counted.size || [...counted].some((k) => !described.has(k))) incomplete('counted');
+  // (Each stream described is reached through an /EF that detection counts, so the files described are a part of
+  // the files counted: they are the same when every file counted is described.)
+  if ([...counted].some((k) => !described.has(k))) incomplete('counted');
 
   // ---- every object read has one reading ----
   // (Every definition is below the newest /Size, and every further reading of a definition is either syntax
@@ -772,7 +774,9 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     // the one every reference, the object's header and its entry give. (A definition the chain does not list
     // has no entry generation, or another definition is listed: 'generation' or 'one-definition'.)
     const gen = [...gens][0];
-    if (gens.size !== 1 || reader.inForce(num)?.gen !== gen || reader.entryGeneration(num) !== gen) incomplete('generation');
+    // (References under two generations: one is not the generation of the definition in force,
+    // 'reference-generation'.)
+    if (reader.inForce(num)?.gen !== gen || reader.entryGeneration(num) !== gen) incomplete('generation');
     if (primary.length !== 1) {
       incomplete('one-definition');
       continue;
