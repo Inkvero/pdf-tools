@@ -96,11 +96,7 @@ const ANNOTATION_TYPES = new Set(['Text', 'Link', 'FreeText', 'Line', 'Square', 
  * of a known /Subtype. Values are followed without being counted as read: the tree is checked, not described.
  */
 function* pageTreeLoads(reader: Reader, root: PdfDict, work: Reader['work'], tick: () => boolean): Generator<void, boolean, void> {
-  const value = (v: PdfValue | undefined): PdfValue => {
-    let x: PdfValue = v ?? null;
-    for (let hops = 0; x instanceof PdfRef && hops < 8; hops += 1) x = reader.inForce(x.num)?.value ?? null;
-    return x instanceof PdfRef ? null : x;
-  };
+  const value = (v: PdfValue | undefined): PdfValue => peek(reader, v);
   const isNumber = (x: PdfValue): x is number => typeof x === 'number';
   const box = (x: PdfValue): boolean => Array.isArray(x) && x.length === 4 && x.every((y) => isNumber(value(y))) && value(x[0]) !== value(x[2]) && value(x[1]) !== value(x[3]);
   const seen = new Set<PdfDict>();
@@ -157,10 +153,17 @@ function* pageTreeLoads(reader: Reader, root: PdfDict, work: Reader['work'], tic
   return pages > 0;
 }
 
-/** Follows references through the definitions in force (at most 8), without counting the objects as read. */
+/**
+ * Follows references through the definitions in force (at most 8), without counting the objects as read. A
+ * reference to an object the chain does not list as in use, or under another generation, is null, as readers
+ * that check it read it.
+ */
 const peek = (reader: Reader, v: PdfValue | undefined): PdfValue => {
   let x: PdfValue = v ?? null;
-  for (let hops = 0; x instanceof PdfRef && hops < 8; hops += 1) x = reader.inForce(x.num)?.value ?? null;
+  for (let hops = 0; x instanceof PdfRef && hops < 8; hops += 1) {
+    const d = reader.inForce(x.num);
+    x = d && d.gen === x.gen && reader.listedInForce(x.num) ? d.value : null;
+  }
   return x instanceof PdfRef ? null : x;
 };
 

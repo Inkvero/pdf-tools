@@ -2034,6 +2034,7 @@ describe('the page tree, as readers load it', () => {
     ['no /Resources', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>'],
     ['the page twice', '<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 >>', page()],
     ['a kid that is not a dictionary', '<< /Type /Pages /Kids [3 0 R 5] /Count 1 >>', page()],
+    ['a kid given with another generation', '<< /Type /Pages /Kids [3 1 R] /Count 1 >>', page()],
     ['an annotation without /Subtype', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', page('/Annots [<< /Rect [0 0 1 1] >>] ')],
     ['an annotation of an unknown type', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', page('/Annots [<< /Subtype /FileAttxchment /Rect [0 0 1 1] >>] ')],
   ])('%s (qpdf, MuPDF or pdf.js cannot load the page, or warn)', async (_name, root, leaf) => {
