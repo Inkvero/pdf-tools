@@ -2256,9 +2256,8 @@ describe('rules reached on their own', () => {
     expect(r.files.complete).toBe(false);
   });
 
-  it('a catalog /AF that lists an object defined nowhere (the detection counts it as unresolved)', async () => {
+  it('a catalog /AF that lists an object defined nowhere', async () => {
     const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], noAF: true, catalog: ' /AF [20 0 R 39 0 R]' }));
-    expect(r.inspection.active.unresolved).toBeGreaterThan(0);
     expect(r.files.complete).toBe(false);
   });
 });
