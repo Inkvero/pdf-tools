@@ -55,6 +55,11 @@ const WELL_FORMED: [string, string | Uint8Array, Check][] = [
   ['UTF-16BE with a byte order mark', utf16('<?xml version="1.0" encoding="UTF-16"?><a>é</a>', 'be'), ok('a')],
   ['UTF-16LE with a byte order mark, no declaration', utf16('<a>é</a>', 'le'), ok('a')],
   ['a DOCTYPE inside a comment is text', '<!-- <!DOCTYPE a> --><a/>', ok('a')],
+  ['character references at the edges of every range of characters', '<a b="&#9;&#32;">&#9;&#10;&#13;&#32;&#xD7FF;&#xE000;&#xFFFD;&#x10000;&#x10FFFF;&#1114111;</a>', ok('a')],
+  // Checked in steps of 2^20 code units: no step ends between the two halves of a pair.
+  ['1.1 million characters U+10000, over three steps', `<r>${'\u{10000}'.repeat(1_100_000)}</r>`, ok('r')],
+  ['600 000 characters U+10FFFF, over two steps', `<r>${'\u{10FFFF}'.repeat(600_000)}</r>`, ok('r')],
+  ['a pair that starts right where a step ends', `<r>${'a'.repeat(2 ** 20 - 3)}${'\u{10000}'.repeat(10)}</r>`, ok('r')],
 ];
 
 const MALFORMED: [string, string | Uint8Array, Check][] = [
@@ -112,6 +117,8 @@ const MALFORMED: [string, string | Uint8Array, Check][] = [
   ['a root name with two colons', '<a:b:c xmlns:a="urn:x"/>', BAD],
   ['a root bound to the xmlns prefix', '<xmlns:a/>', BAD],
   ['an end tag with attributes', '<a></a x="1">', BAD],
+  ['bytes before the root whose third byte is BF', new Uint8Array([0x61, 0x62, 0xbf, ...Buffer.from('<r/>')]), BAD],
+  ['a character U+F000 before the root', new Uint8Array([0xef, 0x80, 0x80, ...Buffer.from('<r/>')]), BAD],
 ];
 
 const DOCTYPES: [string, string][] = [
