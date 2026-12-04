@@ -1954,3 +1954,25 @@ describe('names and /EF entries that are present but empty or null', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('generation numbers readers treat specially', () => {
+  it('an embedded stream with generation 65535 (qpdf cannot read it)', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', streamGen: 65535, ef: '<< /F $S 65535 R /UF $S 65535 R >>' }] }));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('an embedded stream with generation 65534: complete', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml', streamGen: 65534, ef: '<< /F $S 65534 R /UF $S 65534 R >>' }] }));
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('an object nothing refers to, with generation 65535 (qpdf warns)', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR, { objects: [{ num: 40, body: '<<  /A 1  >>' }] })).toString('latin1');
+    const at = t.indexOf('\n40 0 obj') + 1;
+    const entry = `${String(at).padStart(10, '0')} 00000 n `;
+    // The header and the entry give 65535: four digits more in the header, four spaces fewer in the object.
+    expect((await report(latin1(t))).files.complete).toBe(true);
+    const r = await report(latin1(t.replace('\n40 0 obj\n<<  /A 1  >>', '\n40 65535 obj\n<</A 1>>').replace(entry, `${String(at).padStart(10, '0')} 65535 n `)));
+    expect(r.files.complete).toBe(false);
+  });
+});
