@@ -7,7 +7,7 @@
 
 import { inspect, open, PdfToolsError, type OpenOptions } from '../src/index.ts';
 import { allowance, sample, slowdown } from './support/pace.ts';
-import { REPRODUCERS, SHARED_SHAPES } from './support/reproducers.ts';
+import { LOOP_SHAPES, REPRODUCERS, SHARED_SHAPES } from './support/reproducers.ts';
 import { expectCode } from './support/tools.ts';
 
 /** Settles the call and returns the time it took and when it ended. */
@@ -129,6 +129,36 @@ describe('a value shared by reference costs once, whatever the number of uses', 
       // Twice the uses: about twice the time, not four times.
       const twice = await measure(shape.make(2 * shape.uses, shape.big));
       expect(twice.ms).toBeLessThan(3 * r.ms + allowance(100, factor, 300));
+    });
+  }
+});
+
+describe('every loop over the file gives the event loop a turn and keeps no object per item', () => {
+  for (const shape of LOOP_SHAPES) {
+    it(`${shape.name}: the event loop never held long, memory in proportion to the file`, async () => {
+      const bytes = shape.make();
+      const before = sample();
+      const r = await measure(bytes);
+      const factor = slowdown([...before, ...sample()]);
+      expect(r.gap).toBeLessThan(allowance(100, factor, 300));
+      expect(r.grew).toBeLessThan(150e6 + 20 * bytes.length);
+    });
+
+    it(`${shape.name}: an abort at 100 ms and timeoutMs 200 both settle the call within 100 ms`, async () => {
+      const bytes = shape.make();
+      const before = sample();
+      const controller = new AbortController();
+      let abortedAt = 0;
+      const timer = setTimeout(() => {
+        abortedAt = performance.now();
+        controller.abort();
+      }, 100);
+      const aborted = await settle(bytes, { signal: controller.signal });
+      clearTimeout(timer);
+      const timed = await settle(bytes, { limits: { timeoutMs: 200 } });
+      const factor = slowdown([...before, ...sample()]);
+      if (abortedAt > 0) expect(aborted.end - abortedAt).toBeLessThan(allowance(100, factor, 300));
+      expect(timed.ms).toBeLessThan(200 + allowance(100, factor, 300));
     });
   }
 });

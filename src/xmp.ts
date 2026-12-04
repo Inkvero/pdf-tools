@@ -37,6 +37,9 @@ interface Tag {
   end: number;
 }
 
+/** Where comments and processing instructions were (one for a run of them). */
+const MARK: Tag = { name: '!', attributes: [], selfClosing: true, end: 0 };
+
 /** The start tag at `at` (just after `<`), or null when it does not read as one. */
 function startTag(x: string, at: number): Tag | null {
   let i = at;
@@ -83,14 +86,23 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
   const tags: Tag[] = [];
   const texts: string[] = [];
   let i = 0;
+  let steps = 0;
   while (i < xmp.length) {
+    steps += 1;
+    if (steps % STEP === 0) {
+      yield;
+      checkpoint();
+    }
     const lt = xmp.indexOf('<', i);
     if (lt < 0) break;
     if (xmp.startsWith('<!--', lt) || xmp.startsWith('<?', lt)) {
       const end = xmp.startsWith('<!--', lt) ? xmp.indexOf('-->', lt + 4) + 3 : xmp.indexOf('?>', lt + 2) + 2;
-      // Kept as a mark, so that a property value split by a comment is not read as its first part.
-      tags.push({ name: '!', attributes: [], selfClosing: true, end });
-      texts.push('');
+      // One mark for a run of comments and processing instructions, so that a property value split by one is not
+      // read as its first part.
+      if (tags.at(-1) !== MARK) {
+        tags.push(MARK);
+        texts.push('');
+      }
       i = end;
       continue;
     }
@@ -108,10 +120,6 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
       const next = xmp.indexOf('<', tag.end);
       texts.push(xmp.slice(tag.end, next < 0 ? xmp.length : next));
       i = tag.end;
-    }
-    if (tags.length % STEP === 0) {
-      yield;
-      checkpoint();
     }
   }
 

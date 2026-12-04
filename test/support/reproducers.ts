@@ -42,6 +42,8 @@ const XMP_SHAPES: [string, () => string][] = [
   ['10 000 namespace declarations on the root, 150 000 elements', () => packet(Array.from({ length: 10_000 }, (_, i) => ` xmlns:p${i}="u:${i}"`).join(''), '<a/>'.repeat(150_000))],
   ['200 000 nested elements, each declaring a namespace', () => packet('', `${'<p:a xmlns:p="u:p">'.repeat(200_000)}${'</p:a>'.repeat(200_000)}`)],
   ['300 000 descriptions with an invoice property', () => packet('', `<rdf:Description rdf:about="" fx:DocumentType="INVOICE"/>`.repeat(300_000))],
+  ['3.9 million processing instructions', () => packet('', '<?a?>'.repeat(3_900_000))],
+  ['2.8 million comments', () => packet('', '<!---->'.repeat(2_800_000))],
 ];
 
 /**
@@ -496,3 +498,13 @@ export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
 ];
 
 
+
+/**
+ * Files made of one kind of item that a loop over the file reads, as many as fit in a small file or within the
+ * limits: each loop must give the event loop a turn and check the time and the signal as it goes, and keep no
+ * object per item it skips.
+ */
+export const LOOP_SHAPES: { name: string; make: () => Uint8Array }[] = [
+  { name: 'an XMP packet of 3.9 million processing instructions', make: () => xmpFile(packet('', '<?a?>'.repeat(3_900_000))) },
+  { name: 'an XMP packet of 2.8 million comments', make: () => xmpFile(packet('', '<!---->'.repeat(2_800_000))) },
+];
