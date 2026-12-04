@@ -2003,3 +2003,51 @@ describe('a cross-reference table without a subsection', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('the page tree, as readers load it', () => {
+  const page = (extra = ''): string => `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> ${extra}>>`;
+  /** An invoice whose page tree is objects 2 (root) and 3 (the page), written as given. */
+  const withTree = (root: string, leaf: string, more: { num: number; body: string }[] = []): Uint8Array => {
+    const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], xmp: invoiceXmp(), objects: more })).toString('latin1');
+    const r = /\n2 0 obj\n(<< \/Type \/Pages \/Kids \[3 0 R\] \/Count 1 >>)\nendobj\n3 0 obj\n(<< \/Type \/Page [^\n]*>>)\nendobj\n/.exec(t)!;
+    // Rewritten with the cross-reference table rebuilt by offsets.
+    const body = t.slice(0, r.index) + `\n2 0 obj\n${root}\nendobj\n3 0 obj\n${leaf}\nendobj\n` + t.slice(r.index + r[0].length, t.lastIndexOf('\nxref\n') + 1);
+    return rebuildTable(body);
+  };
+
+  it('one page, written plainly: complete', async () => {
+    expect((await report(withTree('<< /Type /Pages /Kids [3 0 R] /Count 1 >>', page()))).files.complete).toBe(true);
+  });
+
+  it('a /MediaBox and /Resources inherited from the root: complete', async () => {
+    expect((await report(withTree('<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 595 842] /Resources << >> >>', '<< /Type /Page /Parent 2 0 R >>'))).files.complete).toBe(true);
+  });
+
+  it.each([
+    ['no page', '<< /Type /Pages /Kids [] /Count 0 >>', page()],
+    ['no /Kids', '<< /Type /Pages /Count 1 >>', page()],
+    ['a wrong /Count', '<< /Type /Pages /Kids [3 0 R] /Count 2 >>', page()],
+    ['no /Count', '<< /Type /Pages /Kids [3 0 R] >>', page()],
+    ['a kid without /Type /Page', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>'],
+    ['no /MediaBox', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /Resources << >> >>'],
+    ['an empty /MediaBox', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 0 0] /Resources << >> >>'],
+    ['no /Resources', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>'],
+    ['the page twice', '<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 >>', page()],
+    ['a kid that is not a dictionary', '<< /Type /Pages /Kids [3 0 R 5] /Count 1 >>', page()],
+    ['an annotation without /Subtype', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', page('/Annots [<< /Rect [0 0 1 1] >>] ')],
+    ['an annotation of an unknown type', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', page('/Annots [<< /Subtype /FileAttxchment /Rect [0 0 1 1] >>] ')],
+  ])('%s (qpdf, MuPDF or pdf.js cannot load the page, or warn)', async (_name, root, leaf) => {
+    const r = await report(withTree(root, leaf));
+    expect(r.files.complete).toBe(false);
+  });
+});
+
+/** `body` (a file up to its cross-reference table) with one table listing every `N 0 obj` at its offset. */
+function rebuildTable(body: string): Uint8Array {
+  const offsets = new Map<number, number>();
+  for (const m of body.matchAll(/(?<=\n)(\d+) 0 obj\n/g)) offsets.set(Number(m[1]), m.index);
+  const size = Math.max(...offsets.keys()) + 1;
+  let table = `xref\n0 ${size}\n0000000000 65535 f \n`;
+  for (let n = 1; n < size; n += 1) table += offsets.has(n) ? `${String(offsets.get(n)).padStart(10, '0')} 00000 n \n` : '0000000000 00001 f \n';
+  return latin1(`${body}${table}trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${body.length}\n%%EOF\n`);
+}
