@@ -1885,3 +1885,37 @@ describe('the header of an object stream', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('the one form inside object streams, as at the top level', () => {
+  const asMember = (member: string): Uint8Array =>
+    doc({
+      catalog: ' /Names << /EmbeddedFiles 10 0 R >>',
+      objects: [{ num: 21, dict: '/Type /EmbeddedFile /Subtype /text#2Fxml', stream: 'abc' }],
+      objectStreams: [{ num: 60, members: [{ num: 10, body: '<< /Names [(a.xml) 20 0 R] >>' }, { num: 20, body: '<< /Type /Filespec /F (a.xml) /UF (a.xml) /EF << /F 21 0 R >> >>' }, { num: 22, body: member }] }],
+    });
+  const atTop = (body: string): Uint8Array =>
+    doc({
+      catalog: ' /Names << /EmbeddedFiles 10 0 R >>',
+      objects: [
+        { num: 10, body: '<< /Names [(a.xml) 20 0 R] >>' },
+        { num: 20, body: '<< /Type /Filespec /F (a.xml) /UF (a.xml) /EF << /F 21 0 R >> >>' },
+        { num: 21, dict: '/Type /EmbeddedFile /Subtype /text#2Fxml', stream: 'abc' },
+        { num: 22, body },
+      ],
+    });
+  const bodies = [
+    '[1 2]', '1e5', '1E5', '0x10', '1.5e3', '1 2', '1 0 R 2', '3 0 R', '<< /A 1 >> x', '(a\\qb)', '<4G>', '[1 foo 2]', '<< 1 2 >>', '[3 0R]',
+    '[1.2.3]', '[--1]', '[\u0006 1]', '<< /A#00 1 >>', '<< /A 1 /A 2 >>', 'true false', 'null', '(a) (b)', '[1]]', '<< /A 1 >> >>',
+  ];
+
+  it.each(bodies)('%j: complete at the top level exactly when complete as a member', async (body) => {
+    const top = (await report(atTop(body))).files.complete;
+    const member = (await report(asMember(body))).files.complete;
+    expect({ body, member }).toEqual({ body, member: top });
+  });
+
+  it('a member written plainly: complete', async () => {
+    expect((await report(asMember('[1 2]'))).files.complete).toBe(true);
+    expect((await report(atTop('[1 2]'))).files.complete).toBe(true);
+  });
+});
