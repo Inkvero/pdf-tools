@@ -416,7 +416,8 @@ export class Lexer {
     if (odd.flag) t.odd = true;
     if (odd.space) t.irregular = true;
     // A number glued to the next (`1.2.3` is 1.2 then .3 for pdf.js, one bad token for qpdf).
-    if (t.k === NUM ? numberIrregular(this.bytes, t.start, t.end) || isNumberStart(this.bytes[t.end]) : t.k === NAME || t.k === CMD ? this.hasControl(t.start, t.end) : false) t.irregular = true;
+    // (Or to a word: `65535null` is one bad token for qpdf.)
+    if (t.k === NUM ? numberIrregular(this.bytes, t.start, t.end) || isNumberStart(this.bytes[t.end]) || (t.end < this.bytes.length && this.cls[this.bytes[t.end]] === 0) : t.k === NAME || t.k === CMD ? this.hasControl(t.start, t.end) : false) t.irregular = true;
     return t;
   }
 
