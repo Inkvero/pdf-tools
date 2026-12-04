@@ -1517,9 +1517,17 @@ describe('file-wide syntax: every definition, read or not, has one reading', () 
     expect(r.files.complete).toBe(true);
   });
 
+  it('octal escapes from \\0 to \\377, of one to three digits, followed by any byte: complete', async () => {
+    const r = await report(withObject('<< /A (\\0\\7\\00\\07\\377\\0ab\\378\\1x) >>'));
+    expect(r.files.complete).toBe(true);
+  });
+
   it.each([
     ['a literal string with an unknown escape', '<< /A (a\\qb) >>'],
     ['a literal string with an octal escape above \\377', '<< /A (\\501) >>'],
+    ['a literal string with the octal escape \\400', '<< /A (\\400) >>'],
+    ['a literal string with the octal escape \\777', '<< /A (\\777) >>'],
+    ['a literal string with the escape \\8', '<< /A (\\8) >>'],
     ['a hex string with a character that is not a hex digit', '<< /A <4G> >>'],
     ['a control byte between tokens', '[\u0006 1]'],
     ['a control byte in a name', '<< /A\u0001b 1 >>'],
