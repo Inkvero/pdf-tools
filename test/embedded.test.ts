@@ -2400,6 +2400,17 @@ describe('page contents and outlines, as qpdf checks them', () => {
     expect(r.files.complete).toBe(false);
   });
 
+  it('an outline item that is a stream (qpdf warns)', async () => {
+    const items = [
+      { num: 40, body: '<< /Type /Outlines /First 41 0 R /Last 41 0 R /Count 1 >>' },
+      { num: 41, body: '<< /Title (a) /Parent 40 0 R /Next 42 0 R >>' },
+    ];
+    const t = Buffer.from(invoiceDoc(FACTUR, { objects: [...items, { num: 42, dict: '/N 3', stream: 'x' }] })).toString('latin1');
+    const body = t.slice(0, t.lastIndexOf('\nxref\n') + 1);
+    const r = await report(rebuildTable(body.replace('/Type /Catalog', '/Type /Catalog /Outlines 40 0 R')));
+    expect(r.files.complete).toBe(false);
+  });
+
   it('an outline without a loop: complete', async () => {
     const items = [
       { num: 40, body: '<< /Type /Outlines /First 41 0 R /Last 42 0 R /Count 2 >>' },
