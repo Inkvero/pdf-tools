@@ -673,7 +673,9 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   }
 
   // ---- every listing leads to a file specification described above ----
-  for (const spec of listed.keys()) if (!specSeen.has(spec)) incomplete('tree-not-described');
+  // Every reader lists each entry of the name tree, also one without data: each must lead to a file described.
+  const describedSpecs = new Set(entries.map((e) => e.spec.dict));
+  for (const spec of listed.keys()) if (!describedSpecs.has(spec)) incomplete('tree-not-described');
   for (const spec of associated.keys()) if (!specSeen.has(spec)) incomplete('af-not-described');
 
   // ---- each stream claimed by one file specification; the files described are the files counted ----
