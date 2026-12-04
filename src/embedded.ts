@@ -90,7 +90,7 @@ const ANNOTATION_TYPES = new Set(['Text', 'Link', 'FreeText', 'Line', 'Square', 
  * encloses an area and /Resources as a dictionary (both may be inherited), and annotations that are dictionaries
  * of a known /Subtype. Values are followed without being counted as read: the tree is checked, not described.
  */
-function* pageTreeLoads(reader: Reader, root: PdfDict, work: Reader['work'], tick: () => boolean): Generator<void, boolean, void> {
+function* pageTreeLoads(reader: Reader, root: PdfDict, work: Reader['work'], tick: () => boolean, attached: PdfDict[]): Generator<void, boolean, void> {
   const value = (v: PdfValue | undefined): PdfValue => peek(reader, v);
   const isNumber = (x: PdfValue): x is number => typeof x === 'number';
   const box = (x: PdfValue): boolean => Array.isArray(x) && x.length === 4 && x.every((y) => isNumber(value(y))) && value(x[0]) !== value(x[2]) && value(x[1]) !== value(x[3]);
@@ -156,6 +156,7 @@ function* pageTreeLoads(reader: Reader, root: PdfDict, work: Reader['work'], tic
           if (subtype.name === 'FileAttachment') {
             const fs = value(annot.get('FS'));
             if (!(fs instanceof PdfDict) || !(value(fs.get('EF')) instanceof PdfDict)) return false;
+            attached.push(fs);
           }
         }
       }
@@ -347,7 +348,9 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   const pages = follow(once(catalog, 'Pages'), catalogHolder).value;
   if (!(pages instanceof PdfDict) || pages.stream || !isName(follow(once(pages, 'Type'), undefined).value, 'Pages')) incomplete('page-tree');
   // The page tree as readers load it: qpdf checks every page, MuPDF and pdf.js load the first one.
-  if (pages instanceof PdfDict && !(yield* pageTreeLoads(reader, pages, work, tick))) incomplete('page-tree');
+  /** The file specifications of file attachment annotations: each a file the description lists (checked below). */
+  const attached: PdfDict[] = [];
+  if (pages instanceof PdfDict && !(yield* pageTreeLoads(reader, pages, work, tick, attached))) incomplete('page-tree');
   // The outline: its items, along /First and /Next, each met once (qpdf reports a loop).
   if (!(yield* outlineLoops(reader, catalog, tick))) incomplete('outlines');
   // A catalog without /Type /Catalog: pypdf looks for another object as the catalog.
@@ -750,6 +753,11 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       });
     }
   }
+
+  // ---- every file a file attachment annotation shows is a file described above ----
+  // (pdf.js shows the file of such an annotation, with no data when its /EF holds no stream.)
+  const describedSpecs = new Set(entries.map((e) => e.spec.dict));
+  for (const fs of attached) if (!describedSpecs.has(fs)) incomplete('annotation-file');
 
   // ---- every listing leads to a file specification described above ----
   for (const spec of listed.keys()) if (!specSeen.has(spec)) incomplete('tree-not-described');
