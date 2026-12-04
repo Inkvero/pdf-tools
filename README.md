@@ -200,8 +200,9 @@ lists and reads them. It does not say that pages, the page tree, the outline, fo
 other name trees, annotations other than file attachments, actions, fonts, page content, unrelated stream data or
 linearization data are valid or load without a warning in any reader. Every file attachment annotation in the file
 must give a file the name tree lists, so a reader that shows one shows no file the list lacks. When it is `false`,
-another reader may see other files or other values: do not rely on `files`. `complete` is hardened by differential tests against pdf.js, qpdf, MuPDF
-and pypdf on generated, mutated and real files; it is not a proof about every reader.
+another reader may see other files or other values: do not rely on `files`. `complete` was compared with pdf.js,
+qpdf, MuPDF and pypdf on generated, mutated and real files (the test suite runs pdf.js and qpdf; the comparison with
+all four was run outside it); it is not a proof about every reader.
 
 **What it does not promise.** It says nothing about what the files contain, beyond the XML check. It is
 conservative. These fine files report `complete: false`: **encrypted files** (their files are still listed,
@@ -291,12 +292,11 @@ declares (`/Size`, `/Index`, `/N`, `/Count`); what the data holds is counted ins
 
 The work runs in short steps and gives the event loop a turn every few milliseconds; the time limit is checked
 inside steps too. An `AbortSignal` takes effect at the next turn. With the default limits the longest step measured
-on the hostile test files was 130 ms (scanning a 19 MB string), the slowest file took 0.9 s (1.6 s with about 95 MB
-of embedded XML to measure and check), and an abort took effect at most 40 ms late (the numbers are in
-[SECURITY.md](SECURITY.md#measured-worst-cases)). On ordinary files, opening takes about 3 to 9 % longer than in
-0.1.0 without embedded files, about 23 to 25 % longer for a published e-invoice, and about 36 to 38 % longer for
-other small files with attachments (64 ms instead of 47 ms for 59 such files), for the checks behind `complete`
-and the measuring of the files. On a server, run `inspect` in a child process with its own heap
+on the hostile test files was 131 ms (scanning a 19 MB string), the slowest file took 1.27 s (1.54 s with about 95 MB
+of embedded XML to measure and check), and an abort took effect at most 4 ms late (the numbers are in
+[SECURITY.md](SECURITY.md#measured-worst-cases)). On ordinary files, opening takes about 6 to 9 % longer than in
+0.1.0 without embedded files and about 23 to 25 % longer for a published e-invoice (measured on 350 published
+files), for the checks behind `complete` and the measuring and checking of the files. On a server, run `inspect` in a child process with its own heap
 limit, as shown in [docs/server.md](docs/server.md); a worker thread keeps the main thread free but does not
 reliably contain memory exhaustion.
 
