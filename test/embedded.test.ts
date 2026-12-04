@@ -249,6 +249,14 @@ describe('what is attached, reported truthfully', () => {
     expect((await report(tree('a.xml'))).files.complete).toBe(false);
   });
 
+  it('a kid of the page tree that is not a dictionary: structure.repaired, and complete (pages are not covered)', async () => {
+    const bytes = attachmentDoc({ attachments: [{ name: 'a.xml' }] });
+    const broken = latin1(Buffer.from(bytes).toString('latin1').replace('/Kids [3 0 R] /Count 1', '/Kids [5    ] /Count 1'));
+    const r = await report(broken);
+    expect(r.inspection.structure.repaired).toBe(true);
+    expect(r.files).toEqual({ files: [file('a.xml')], complete: true });
+  });
+
   it('a name tree whose kids loop: read, not complete', async () => {
     const bytes = attachmentDoc({
       attachments: [{ name: 'a.xml', inNameTree: false }],
