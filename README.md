@@ -290,7 +290,9 @@ The work runs in short steps and gives the event loop a turn every few milliseco
 inside steps too. An `AbortSignal` takes effect at the next turn. With the default limits the longest step measured
 on the hostile test files was 130 ms (scanning a 19 MB string), the slowest file took 0.9 s (1.6 s with about 95 MB
 of embedded XML to measure and check), and an abort took effect at most 40 ms late (the numbers are in
-[SECURITY.md](SECURITY.md#measured-worst-cases)). On a server, run `inspect` in a child process with its own heap
+[SECURITY.md](SECURITY.md#measured-worst-cases)). On ordinary files, opening takes about 9 to 13 % longer than in
+0.1.0 without embedded files, and about 22 to 27 % longer for a published e-invoice, for the checks behind
+`complete`. On a server, run `inspect` in a child process with its own heap
 limit, as shown in [docs/server.md](docs/server.md); a worker thread keeps the main thread free but does not
 reliably contain memory exhaustion.
 

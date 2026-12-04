@@ -352,7 +352,9 @@ Files that are fine but report `complete: false` by these rules, so that a calle
 - a file that embeds an uncompressed PDF: the scan for object headers finds that PDF's own objects and trailer in
   the stream data, as a reader that rebuilds the file would, and reports them as hidden objects.
 
-**How it is tested, and what is left open.** Every rule has a test that breaks it alone. The differential tests
+**How it is tested, and what is left open.** A mutation run over the full test suite takes out each rule in turn,
+each flag of the reader behind a rule, and turns each comparison in the rules the other way; every one of these
+makes a test fail, except comparisons whose change cannot alter the result. The differential tests
 read every file the library calls complete with pdf.js, qpdf (`--check`, the attachment listing and each
 attachment), MuPDF and pypdf, and compare, for each name-tree entry, the key, the name each reader shows, the size
 and the SHA-256 of the data; a reader that fails to open the file, lists anything else, rebuilds or repairs the
