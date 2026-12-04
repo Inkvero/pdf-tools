@@ -2725,3 +2725,22 @@ describe('an empty embedded file', () => {
     expect(r.files.files.map((f) => f.size)).toEqual([0]);
   });
 });
+
+describe('a file specification the name tree lists, with no stream', () => {
+  it.each([
+    ['an empty /EF', '<< >>'],
+    ['an /EF whose /F is no stream', '<< /F 41 0 R >>'],
+  ])('%s (every reader lists a file without data)', async (_name, ef) => {
+    const r = await report(
+      doc({
+        catalog: '/Names << /EmbeddedFiles << /Names [(a.xml) 20 0 R] >> >>',
+        objects: [
+          { num: 20, body: `<< /Type /Filespec /F (a.xml) /UF (a.xml) /EF ${ef} >>` },
+          { num: 41, body: '<< /A 1 >>' },
+        ],
+      }),
+    );
+    expect(r.files.files).toEqual([]);
+    expect(r.files.complete).toBe(false);
+  });
+});
