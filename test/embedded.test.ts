@@ -1808,7 +1808,7 @@ describe('/Size and names, further', () => {
   });
 
   it('a file specification with no name, listed in /AF only', async () => {
-    const r = await report(attachmentDoc({ attachments: [{ name: 'a.xml', f: null, uf: null, inNameTree: false, ef: '<< /F $S 0 R >>' }] }));
+    const r = await report(attachmentDoc({ attachments: [{ name: 'a.xml', f: null, uf: null, inNameTree: false, ef: '<< /F $S 0 R >>' }], noNames: true }));
     expect(r.files.files.map((f) => f.name)).toEqual([null]);
     expect(r.files.complete).toBe(false);
   });
@@ -2401,5 +2401,23 @@ describe('page contents and outlines, as qpdf checks them', () => {
     ];
     const r = await report(edited('/Type /Catalog', '/Type /Catalog /Outlines 40 0 R', items));
     expect(r.files.complete).toBe(true);
+  });
+});
+
+describe('an object stream said to be in another file', () => {
+  const withExtra = (extra?: string): Uint8Array =>
+    doc({
+      catalog: ' /Names << /EmbeddedFiles 10 0 R >>',
+      objects: [{ num: 21, dict: '/Type /EmbeddedFile /Subtype /text#2Fxml', stream: 'abc' }],
+      objectStreams: [{ num: 60, extra, members: [{ num: 10, body: '<< /Names [(a.xml) 20 0 R] >>' }, { num: 20, body: '<< /Type /Filespec /F (a.xml) /UF (a.xml) /EF << /F 21 0 R >> >>' }] }],
+    });
+
+  it('without /F: complete', async () => {
+    expect((await report(withExtra())).files.complete).toBe(true);
+  });
+
+  it.each(['/F (data.bin)', '/FFilter /FlateDecode', '/FDecodeParms null'])('with %s (pdf.js does not read the data)', async (extra) => {
+    const r = await report(withExtra(extra));
+    expect(r.files.complete).toBe(false);
   });
 });

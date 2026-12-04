@@ -30,6 +30,8 @@ export interface ObjectStream {
   plain?: boolean;
   /** Leave out `/Type /ObjStm` (readers that follow the cross-reference stream read it all the same). */
   untyped?: boolean;
+  /** Further entries of the stream dictionary. */
+  extra?: string;
 }
 
 export interface Section {
@@ -119,7 +121,7 @@ function writeSection(w: Writer, section: Section, crypt: Encryption | undefined
     const raw = latin1(header + body);
     let data = s.plain ? raw : flate(raw);
     if (crypt) data = crypt.stream(s.num, 0, data);
-    const at = push(w, `${s.num} 0 obj\n<< ${s.untyped ? '' : '/Type /ObjStm '}/N ${s.members.length} /First ${header.length}${s.plain ? '' : ' /Filter /FlateDecode'} /Length ${data.length} >>\nstream\n`);
+    const at = push(w, `${s.num} 0 obj\n<< ${s.untyped ? '' : '/Type /ObjStm '}/N ${s.members.length} /First ${header.length}${s.plain ? '' : ' /Filter /FlateDecode'}${s.extra ? ` ${s.extra}` : ''} /Length ${data.length} >>\nstream\n`);
     push(w, data);
     push(w, '\nendstream\nendobj\n');
     w.offsets.set(s.num, { type: 1, offset: at, gen: 0 });
