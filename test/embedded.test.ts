@@ -2124,3 +2124,13 @@ describe('a /Names dictionary with /Type /Names', () => {
     expect(r.files.complete).toBe(true);
   });
 });
+
+describe('references to objects that are not in use', () => {
+  it.each([
+    ['an object defined nowhere', '<< /A 77 0 R >>'],
+    ['a free object', '<< /A 5 0 R >>'],
+  ])('to %s, in an object nothing refers to (pypdf warns, qpdf reads null)', async (_name, body) => {
+    const r = await report(invoiceDoc(FACTUR, { objects: [{ num: 40, body }] }));
+    expect(r.files.complete).toBe(false);
+  });
+});
