@@ -2202,3 +2202,39 @@ describe('more structure readers warn about', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('parents, object 0 and white space in hex strings', () => {
+  const edited = (from: string, to: string, objects: { num: number; body: string }[] = []): Uint8Array => {
+    const t = Buffer.from(invoiceDoc(FACTUR, { objects })).toString('latin1');
+    const body = t.slice(0, t.lastIndexOf('\nxref\n') + 1);
+    expect(body).toContain(from);
+    return rebuildTable(body.replace(from, to));
+  };
+
+  it('a page whose /Parent is not its page tree node (MuPDF fixes it)', async () => {
+    const r = await report(edited('/Type /Page /Parent 2 0 R', '/Type /Page /Parent 1 0 R'));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a page without /Parent (MuPDF fixes it)', async () => {
+    const r = await report(edited('/Type /Page /Parent 2 0 R', '/Type /Page'));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('two leaves whose /Limits overlap, though every key lies within its own (qpdf searches the wrong leaf)', async () => {
+    const tree = (lo2: string): Uint8Array =>
+      attachmentDoc({
+        attachments: [{ name: 'a.xml', inNameTree: false }, { name: 'c.xml', inNameTree: false }],
+        noNames: true,
+        catalog: ' /Names << /EmbeddedFiles 45 0 R >>',
+        objects: [
+          { num: 45, body: '<< /Kids [46 0 R 47 0 R] >>' },
+          { num: 46, body: `<< /Limits [(a.xml) (a.xml)] /Names [(a.xml) ${specNum(0)} 0 R] >>` },
+          { num: 47, body: `<< /Limits [${lo2} (c.xml)] /Names [(c.xml) ${specNum(1)} 0 R] >>` },
+        ],
+      });
+    expect((await report(tree('(b)'))).files.complete).toBe(true);
+    const r = await report(tree('(a)'));
+    expect(r.files.complete).toBe(false);
+  });
+});
