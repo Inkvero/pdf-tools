@@ -555,6 +555,8 @@ export class Lexer {
       out += String.fromCharCode((x << 4) | x2);
       i += 2;
     }
+    // A name of more than 127 bytes once decoded: pdf.js warns as it reads it.
+    if (out.length > 127) irregular = true;
     if (!this.qpdf && out.includes('\x0b')) this.ambiguous = true;
     this.pos = i;
     return { k: NAME, v: out, start: at, end: i, ...(irregular ? { irregular } : {}) };

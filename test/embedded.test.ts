@@ -627,6 +627,18 @@ describe('bounds', () => {
 });
 
 describe('reader limits', () => {
+  it('a name of 127 bytes anywhere in the file is complete; of 128, not (pdf.js warns as it reads it)', async () => {
+    const named = (n: string) => attachmentDoc({ attachments: [{ name: 'a.xml' }], catalog: `/X /${n}` });
+    expect((await report(named('n'.repeat(127)))).files.complete).toBe(true);
+    expect((await report(named('n'.repeat(128)))).files.complete).toBe(false);
+    // Counted once decoded: 127 bytes written as 131.
+    expect((await report(named('#41#41' + 'n'.repeat(125)))).files.complete).toBe(true);
+    expect((await report(named('#41#41' + 'n'.repeat(126)))).files.complete).toBe(false);
+    // A key of the file specification, and the media type.
+    expect((await report(attachmentDoc({ attachments: [{ name: 'a.xml', specExtra: `/${'K'.repeat(128)} 0` }] }))).files.complete).toBe(false);
+    expect((await report(attachmentDoc({ attachments: [{ name: 'a.xml', mediaType: 'x'.repeat(128) }] }))).files.complete).toBe(false);
+  });
+
   it('a file specification of 100 entries is complete; of 101, not (MuPDF loses the name and data of one past 101)', async () => {
     const junk = (n: number) => Array.from({ length: n }, (_, i) => `/A${i} 0`).join(' ');
     // Six entries of its own (/Type, /F, /UF, /AFRelationship, /Desc, /EF), and further keys that sort before them.
