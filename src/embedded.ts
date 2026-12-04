@@ -443,8 +443,9 @@ function* readNameTree(w: Walk, catalog: PdfDict, catalogHolder: Definition | un
             const t = text(follow(v, l.holder));
             return t !== null && !t.long && t.plain && !t.irregular ? t.key : null;
           };
-          const lo = Array.isArray(l.value) && l.value.length === 2 ? limit(l.value[0]) : null;
-          const hi = Array.isArray(l.value) && l.value.length === 2 ? limit(l.value[1]) : null;
+          const pair = Array.isArray(l.value) && l.value.length === 2 ? l.value : null;
+          const lo = pair === null ? null : limit(pair[0]);
+          const hi = pair === null ? null : limit(pair[1]);
           if (lo === null || hi === null || cmp(lo, hi) > 0) incomplete('tree-limits');
           else stack.push({ limits: [lo, hi], from: keys.length });
         } else if (depth > 0) {
