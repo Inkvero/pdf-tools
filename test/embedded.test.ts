@@ -1121,6 +1121,13 @@ describe('the canonical form of everything read on the way to the files', () => 
     for (const zeros of [1, 64, 70]) expect((await report(edited(`\n${S} 0 obj\n`, `\n${'0'.repeat(zeros)}${S} 0 obj\n`))).files.complete).toBe(false);
   });
 
+  it('a reference to an object found only inside a string, which no cross-reference entry lists: read, not complete', async () => {
+    // The annotation subtype is followed to object 99, defined only in the string of another object.
+    const r = await report(edited('/Type /Filespec', '/Type /Filespec /X ( 99 0 obj /FileAttachment endobj) /Subtype 99 0 R'));
+    expect(r.files.files.length).toBeGreaterThan(0);
+    expect(r.files.complete).toBe(false);
+  });
+
   it('a reference with 16 spaces between its parts, in an object stream', async () => {
     const plain = attachmentDoc({ attachments: [{ name: 'a.xml', ef: `<< /F $S${sp(1)}0 R >>` }], objectStream: true });
     const spread = attachmentDoc({ attachments: [{ name: 'a.xml', ef: `<< /F $S${sp(16)}0 R >>` }], objectStream: true });
