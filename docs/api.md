@@ -241,8 +241,10 @@ file, or reads an object stream whole), or one that makes a reader refuse the fi
   number listed (qpdf ignores an object at or above it; MuPDF rebuilds the file, also for a `/Size` out of its
   range); that highest number is below a third of the length of the file (qpdf takes no object above that, as
   every object needs at least three bytes) and below 8388607 (MuPDF rebuilds the file at 8388608 and above);
-- every in-use cross-reference entry gives the exact offset of its object's header (pypdf drops an object whose
-  entry points at white space or a comment before it);
+- every in-use cross-reference entry, in every section, gives the exact offset of its object's header and the
+  generation that header gives (pypdf drops an object whose entry points at white space or a comment before it;
+  qpdf reads every section of a file with updates); every cross-reference stream of the chain is listed as in use
+  at its own offset (qpdf warns about a missing entry for it);
 - `startxref` and every `/Prev` and `/XRefStm` give the exact offset of their section (`xref`, or the header of the
   cross-reference stream), at the start of a line (pypdf checks the byte before it);
 - the newest trailer names the catalog (`/Root`, once, by reference: qpdf reads it from that trailer only), and every
@@ -252,15 +254,18 @@ file, or reads an object stream whole), or one that makes a reader refuse the fi
   reference to an object in use under its generation, each once, each naming its node as `/Parent`; every `/Pages`
   node has a `/Kids` array and a `/Count` that is the number of pages below it; every page has a `/MediaBox` of four
   numbers that encloses an area and `/Resources` as a dictionary (both may be inherited) and no `/Kids`; there is
-  at least one page; and every annotation of a page is a dictionary of a known `/Subtype`, a file attachment with a
-  file specification that has `/EF`. Page content is not read;
+  at least one page; the `/Contents` of a page, if any, is a stream or an array of streams; and every annotation of
+  a page is a dictionary of a known `/Subtype` whose action, if any, names its type in `/S` (and, if it has a
+  `/Type`, it is `/Action`), a file attachment with a file specification that has `/EF`. Page content is not read;
+- the outline, if any, has items that are dictionaries, each reached once along `/First` and `/Next` (qpdf reports
+  a loop);
 - every name tree under `/Names` (not only `/EmbeddedFiles`) has no node without a non-empty `/Names` or `/Kids`
   (qpdf warns about one);
 - a linearization dictionary, if the first object is one, gives the length of the file as `/L` and, in `/H`, the
   offset of a hint stream (qpdf fails to check the linearization otherwise; the hint tables themselves are not
   read);
-- when a file is counted: no object in force has a header that gives another generation than its cross-reference
-  entry, no reference in a definition in force has another generation than its object, and no dictionary with
+- no object in force has a header that gives another generation than its cross-reference entry, and no reference
+  in a definition in force has another generation than its object; when a file is counted, no dictionary with
   `/EF` is found in a definition that is not in force (another revision, a hidden or a free object).
 
 **One reading of everything used.** Then the files described are exactly the embedded files
@@ -286,8 +291,9 @@ The name tree:
   node within them;
 - its keys are in strictly increasing order across the tree, both by their bytes and by their text (qpdf compares
   the text), and no two decode to the same text (pdf.js keeps one attachment per key);
-- the `/Limits` of a node reach over no key of another node (a reader that searches by `/Limits` would look in the
-  wrong one);
+- every `/Limits` string is one every reader decodes to the same text, the limits are compared with the keys by
+  their bytes and by their text, and the `/Limits` of a node reach over no key of another node (a reader that
+  searches by `/Limits` would look in the wrong one); no node is met twice (pdf.js reports a duplicate entry);
 - it lists each file specification once, under the file's name; it and `/AF` list only file specifications
   described here (`/AF` may list one more than once: no reader shows a repeat differently).
 
