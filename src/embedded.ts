@@ -140,6 +140,13 @@ function* pageTreeLoads(reader: Reader, root: PdfDict, work: Reader['work'], tic
     } else if (isName(type, 'Page')) {
       // A page with /Kids: qpdf takes it for a page tree node.
       if (!media || !res || node.has('Kids')) return false;
+      // /Contents, if any: a stream or an array of streams (qpdf warns otherwise; the content is not read).
+      const contents = node.get('Contents');
+      if (contents !== undefined) {
+        const c = value(contents);
+        const isStream = (x: PdfValue): boolean => x instanceof PdfDict && x.stream !== undefined;
+        if (!(isStream(c) || (Array.isArray(c) && c.every((x) => x instanceof PdfRef && isStream(value(x)))))) return false;
+      }
       pages += 1;
       const annots = node.get('Annots');
       if (annots !== undefined) {
@@ -180,6 +187,25 @@ const peek = (reader: Reader, v: PdfValue | undefined): PdfValue => {
   }
   return x instanceof PdfRef ? null : x;
 };
+
+/** Whether the outline, if any, has items that are dictionaries, each reached once along /First and /Next. */
+function* outlineLoops(reader: Reader, catalog: PdfDict, tick: () => boolean): Generator<void, boolean, void> {
+  if (!catalog.has('Outlines')) return true;
+  const root = peek(reader, catalog.get('Outlines'));
+  if (!(root instanceof PdfDict)) return false;
+  const seen = new Set<PdfDict>([root]);
+  const stack: (PdfValue | undefined)[] = [root.get('First')];
+  while (stack.length > 0) {
+    if (tick()) yield;
+    const v = stack.pop();
+    if (v === undefined) continue;
+    const item = peek(reader, v);
+    if (!(item instanceof PdfDict) || seen.has(item)) return false;
+    seen.add(item);
+    stack.push(item.get('Next'), item.get('First'));
+  }
+  return true;
+}
 
 /** Whether every node of every name tree under the catalog's /Names has a non-empty /Names or /Kids array. */
 function* nameTreesFilled(reader: Reader, names: PdfDict, tick: () => boolean): Generator<void, boolean, void> {
@@ -330,6 +356,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   if (!(pages instanceof PdfDict) || pages.stream || !isName(follow(once(pages, 'Type'), undefined).value, 'Pages')) incomplete('page-tree');
   // The page tree as readers load it: qpdf checks every page, MuPDF and pdf.js load the first one.
   if (pages instanceof PdfDict && !(yield* pageTreeLoads(reader, pages, work, tick))) incomplete('page-tree');
+  // The outline: its items, along /First and /Next, each met once (qpdf reports a loop).
+  if (!(yield* outlineLoops(reader, catalog, tick))) incomplete('outlines');
   // A catalog without /Type /Catalog: pypdf looks for another object as the catalog.
   if (!isName(follow(once(catalog, 'Type'), catalogHolder).value, 'Catalog')) incomplete('catalog-type');
 
