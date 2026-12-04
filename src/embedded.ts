@@ -298,12 +298,17 @@ function* readNameTree(w: Walk, catalog: PdfDict, catalogHolder: Definition | un
         }
         const { node, depth } = frame;
         // A node met twice (a loop, a kid listed twice, or one shared by two parents): pdf.js reports duplicate
-        // entries, qpdf repairs the tree. Not a node, or too deep: not walked (an empty node, or unresolved).
+        // entries, qpdf repairs the tree. Too deep: not walked (unresolved).
         if (node.value instanceof PdfDict && seen.has(node.value)) {
           incomplete('tree-node');
           continue;
         }
-        if (!(node.value instanceof PdfDict) || depth > maxDepth) continue;
+        // A node that is not a dictionary (the root, or a kid): pypdf warns, others skip it.
+        if (!(node.value instanceof PdfDict)) {
+          incomplete('tree-node');
+          continue;
+        }
+        if (depth > maxDepth) continue;
         seen.add(node.value);
         // /Limits: two strings in order, required below the root; checked when the node's subtree is done.
         const limits = once(node.value, 'Limits');
