@@ -626,6 +626,20 @@ describe('bounds', () => {
   });
 });
 
+describe('reader limits', () => {
+  it('a name tree of 1 000 entries is complete; of 1 001, not (pypdf lists no file from it)', async () => {
+    const tree = (n: number) =>
+      attachmentDoc({ attachments: Array.from({ length: n }, (_, i) => ({ name: `f${String(i).padStart(4, '0')}.txt`, content: 'x', plain: true, mediaType: null, inAF: false })), noAF: true });
+    const ok = await report(tree(1000));
+    expect(ok.files.files).toHaveLength(1000);
+    expect(ok.files.complete).toBe(true);
+    const over = await report(tree(1001));
+    expect(over.files.files).toHaveLength(1001);
+    expect(over.files.files.every((f) => f.inNameTree)).toBe(true);
+    expect(over.files.complete).toBe(false);
+  });
+});
+
 describe('long and shared values', () => {
   const name4096 = 'n'.repeat(4092) + '.xml';
   it('a name of 4 096 bytes is read; one of 4 097 bytes is not, and the report is not complete', async () => {

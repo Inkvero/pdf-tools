@@ -39,6 +39,9 @@ const EXTERNAL_DATA = ['F', 'FFilter', 'FDecodeParms'];
  */
 const MAX_TEXT = 4096;
 
+/** The most entries a name tree lists: pypdf lists no file from a longer one. */
+const MAX_ENTRIES = 1000;
+
 /** The text a report may carry however small the file, in characters (see describeSpecs). */
 const MIN_REPORT_TEXT = 1 << 20;
 
@@ -344,6 +347,7 @@ function* readNameTree(w: Walk, catalog: PdfDict, catalogHolder: Definition | un
   // Readers list the tree in order (pdf.js keeps one entry per key), or search it by /Limits; so the keys
   // must be unique (also once decoded), in order, and within the /Limits of every node above them.
   const listed = new Map<PdfDict, string[]>();
+  let entries = 0;
   const names = follow(once(catalog, 'Names'), catalogHolder);
   if (names.value instanceof PdfDict && names.value.stream) incomplete('names-not-dict');
   if (names.value instanceof PdfDict) {
@@ -444,6 +448,9 @@ function* readNameTree(w: Walk, catalog: PdfDict, catalogHolder: Definition | un
               continue;
             }
             // A key too long to be a name is not read, nor compared.
+            // pypdf lists no file at all from a tree of more than 1 000 entries (embedded_files_maximum_count).
+            entries += 1;
+            if (entries > MAX_ENTRIES) incomplete('tree-count');
             const listings = listed.get(spec) ?? [];
             listed.set(spec, listings);
             if (t.long) {
