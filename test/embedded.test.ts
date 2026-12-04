@@ -2262,3 +2262,28 @@ describe('rules reached on their own', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('cross-reference stream dictionaries, each rule on its own', () => {
+  const xrefDoc = (): string => Buffer.from(invoiceDoc(FACTUR, { xref: 'stream' })).toString('latin1');
+
+  it('a /Type other than /XRef', async () => {
+    expect((await report(latin1(xrefDoc()))).files.complete).toBe(true);
+    const r = await report(latin1(xrefDoc().replace('/Type /XRef', '/Type /XRaf')));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('data said to be in another file (/F)', async () => {
+    const r = await report(latin1(xrefDoc().replace('/Type /XRef', '/Type /XRef /F (x)')));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('data three bytes longer than its entries (part of no row)', async () => {
+    const t = xrefDoc();
+    const m = /(\d+ 0 obj\n<< \/Type \/XRef [^]*?\/Length )(\d+)( >>\nstream\n)/.exec(t)!;
+    const start = m.index + m[0].length;
+    const rows = Buffer.from(inflateSync(Buffer.from(latin1(t).subarray(start, start + Number(m[2])))));
+    const data = deflateSync(Buffer.concat([rows, Buffer.from([0, 0, 0])]));
+    const r = await report(new Uint8Array(Buffer.concat([Buffer.from(t.slice(0, m.index) + m[1] + data.length + m[3], 'latin1'), data, Buffer.from(t.slice(start + Number(m[2])), 'latin1')])));
+    expect(r.files.complete).toBe(false);
+  });
+});
