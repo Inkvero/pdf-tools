@@ -627,6 +627,18 @@ describe('bounds', () => {
 });
 
 describe('reader limits', () => {
+  it('a file specification of 100 entries is complete; of 101, not (MuPDF loses the name and data of one past 101)', async () => {
+    const junk = (n: number) => Array.from({ length: n }, (_, i) => `/A${i} 0`).join(' ');
+    // Six entries of its own (/Type, /F, /UF, /AFRelationship, /Desc, /EF), and further keys that sort before them.
+    for (const objectStream of [false, true]) {
+      const ok = await report(attachmentDoc({ attachments: [{ name: 'a.xml', specExtra: junk(94) }], objectStream }));
+      expect(ok.files.complete).toBe(true);
+      const over = await report(attachmentDoc({ attachments: [{ name: 'a.xml', specExtra: junk(95) }], objectStream }));
+      expect(over.files.files[0].name).toBe('a.xml');
+      expect(over.files.complete).toBe(false);
+    }
+  });
+
   it('a name tree of 1 000 entries is complete; of 1 001, not (pypdf lists no file from it)', async () => {
     const tree = (n: number) =>
       attachmentDoc({ attachments: Array.from({ length: n }, (_, i) => ({ name: `f${String(i).padStart(4, '0')}.txt`, content: 'x', plain: true, mediaType: null, inAF: false })), noAF: true });

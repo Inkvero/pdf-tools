@@ -39,6 +39,9 @@ const EXTERNAL_DATA = ['F', 'FFilter', 'FDecodeParms'];
  */
 const MAX_TEXT = 4096;
 
+/** The most entries of a file specification (MuPDF loses the name and the data of one of more than 101). */
+const MAX_SPEC_ENTRIES = 100;
+
 /** The most entries a name tree lists: pypdf lists no file from a longer one. */
 const MAX_ENTRIES = 1000;
 
@@ -688,6 +691,8 @@ function* describeSpecs(w: Walk, specs: Spec[], listed: Map<PdfDict, string[]>, 
     const d = spec.dict;
     if (!used.has(spec.holder.num)) used.set(spec.holder.num, new Set([spec.holder.gen]));
     if (SPEC_OTHER.some((k) => has(d, k))) incomplete('spec-other-keys');
+    // MuPDF shows neither the name nor the data of a file specification of more than 101 entries.
+    if (d.entries.length > MAX_SPEC_ENTRIES) incomplete('spec-size');
     // A stream is no file specification for pdf.js and qpdf.
     if (d.stream) incomplete('spec-stream');
     const type = once(d, 'Type');
