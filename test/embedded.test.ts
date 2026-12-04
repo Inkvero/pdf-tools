@@ -503,6 +503,13 @@ describe('the XMP declaration', () => {
     expect((await report(xmpDoc(packet(named('factur-x.xml') + other)))).eInvoice).toEqual(only('factur-x.xml'));
   });
 
+  it('an unqualified about (the older form RDF/XML still reads as rdf:about) naming another resource', async () => {
+    const other = `<rdf:Description about="urn:example:other" xmlns:fx="${FACTUR_X}"><fx:DocumentFileName>other.xml</fx:DocumentFileName></rdf:Description>`;
+    expect((await report(xmpDoc(packet(other)))).eInvoice).toBeNull();
+    const document = `<rdf:Description about="" xmlns:fx="${FACTUR_X}"><fx:DocumentFileName>factur-x.xml</fx:DocumentFileName></rdf:Description>`;
+    expect((await report(xmpDoc(packet(document)))).eInvoice).toEqual(only('factur-x.xml'));
+  });
+
   it('a prefix bound only in a sibling element is not bound', async () => {
     const body = `<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"/><rdf:Description rdf:about=""><fx:DocumentFileName>other.xml</fx:DocumentFileName></rdf:Description>`;
     expect((await report(xmpDoc(packet(body)))).eInvoice).toBeNull();
