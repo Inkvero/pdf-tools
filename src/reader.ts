@@ -588,12 +588,14 @@ export class Reader {
     // space, an end of line; the entries; then `trailer` (spaces before an end of line are allowed).
     let i = skipSpace(bytes, at + 4);
     if (lineEndAt(bytes, at + 4) !== i) this.xrefTableForm = true;
+    let subsections = 0;
     let count = 0;
     for (;;) {
       const first = intAt(bytes, i, 10);
       if (!first) break;
       const n = intAt(bytes, skipSpace(bytes, first.end), 10);
       if (!n) break;
+      subsections += 1;
       if (skipSpace(bytes, first.end) !== first.end + 1 || bytes[first.end] !== 0x20 || lineEndAt(bytes, n.end) !== skipSpace(bytes, n.end)) this.xrefTableForm = true;
       let j = skipSpace(bytes, n.end);
       let k = 0;
@@ -625,7 +627,9 @@ export class Reader {
       }
       i = j;
     }
-    if (!keywordAt(bytes, i, 'trailer') || bytes.subarray(at, i).includes(0x25)) this.xrefTableForm = true;
+    // At least one subsection header (`0 0` counts, as some producers write in an update with /XRefStm): pypdf
+    // cannot read a table without one, qpdf reports damage.
+    if (!keywordAt(bytes, i, 'trailer') || bytes.subarray(at, i).includes(0x25) || subsections === 0) this.xrefTableForm = true;
     this.work.xrefEntries(count & 4095);
     this.work.section();
     const section: Section = { kind: 'table', offset: at, entries, trailer: undefined };
