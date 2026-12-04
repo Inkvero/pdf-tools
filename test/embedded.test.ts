@@ -2051,3 +2051,64 @@ function rebuildTable(body: string): Uint8Array {
   for (let n = 1; n < size; n += 1) table += offsets.has(n) ? `${String(offsets.get(n)).padStart(10, '0')} 00000 n \n` : '0000000000 00001 f \n';
   return latin1(`${body}${table}trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${body.length}\n%%EOF\n`);
 }
+
+describe('structure qpdf, MuPDF and pdf.js warn about', () => {
+  const withObject = (body: string): Uint8Array => invoiceDoc(FACTUR, { objects: [{ num: 40, body }] });
+
+  it.each([
+    ['an empty object (qpdf treats it as null)', ''],
+    ['a reference to object 0', '[0 0 R]'],
+    ['an integer qpdf cannot convert', '[838861583886158388615]'],
+  ])('%s, nothing refers to it', async (_name, body) => {
+    const t = Buffer.from(withObject(body === '' ? 'null' : body)).toString('latin1');
+    const r = await report(body === '' ? latin1(t.replace('\n40 0 obj\nnull\nendobj', '\n40 0 obj\n     endobj')) : latin1(t));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a name tree under /Names with an empty node (qpdf warns)', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], noNames: true, catalog: ' /Names << /EmbeddedFiles 10 0 R /JavaScript << /Names [] >> >>' }));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a name tree under /Names that is not empty: complete', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], noNames: true, catalog: ' /Names << /EmbeddedFiles 10 0 R /Dests << /Names [(a) [3 0 R /Fit]] >> >>' }));
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('a file specification without /Type (qpdf warns when it shows the file)', async () => {
+    const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }] })).toString('latin1');
+    const r = await report(swap(latin1(t), '<< /Type /Filespec /F', '<<                /F'));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a catalog /Names given as a stream', async () => {
+    const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], noNames: true, catalog: ' /Names 45 0 R', objects: [{ num: 45, dict: '/EmbeddedFiles 10 0 R', stream: 'x' }] }));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it.each(['%PDF-9.9', '%PDF-0.0', '%PDF-1.8'])('a header with version %s (readers warn)', async (header) => {
+    const r = await report(swap(invoiceDoc(FACTUR), '%PDF-1.7', header));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it.each(['%PDF-1.0', '%PDF-1.4', '%PDF-2.0'])('a header with version %s: complete', async (header) => {
+    const r = await report(swap(invoiceDoc(FACTUR), '%PDF-1.7', header));
+    expect(r.files.complete).toBe(true);
+  });
+
+  it.each([
+    ['a slash inside', 'a/b.xml'],
+    ['a slash at the end', 'x.xml/'],
+  ])('a file name with %s (pdf.js shows what follows the last slash)', async (_name, name) => {
+    const r = await report(attachmentDoc({ attachments: [{ name }] }));
+    expect(r.files.files.map((f) => f.name)).toEqual([name]);
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('a linearization dictionary that does not describe the file (qpdf fails to check it)', async () => {
+    const t = Buffer.from(invoiceDoc(FACTUR, { objects: [{ num: 40, body: '<< /A 1 >>' }] })).toString('latin1');
+    // The first object becomes a linearization dictionary with the right /L, but no hint stream.
+    const r = await report(rebuildTable(t.slice(0, t.lastIndexOf('\nxref\n') + 1).replace('%\xe2\xe3\xcf\xd3\n', `%\xe2\xe3\xcf\xd3\n50 0 obj\n<< /Linearized 1 /L 0 /H [0 0] /O 3 /E 0 /N 1 /T 0 >>\nendobj\n`)));
+    expect(r.files.complete).toBe(false);
+  });
+});
