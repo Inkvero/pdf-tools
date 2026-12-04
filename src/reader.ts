@@ -1175,15 +1175,17 @@ export class Reader {
   }
 
   /**
-   * Whether every in-use entry of every cross-reference section gives the exact offset of a header of its object
-   * (pypdf drops an object whose entry points at white space or a comment before it).
+   * Whether every in-use entry of every cross-reference section gives the exact offset of a header of its object,
+   * under its generation (pypdf drops an object whose entry points at white space or a comment before it; qpdf
+   * rebuilds a file whose entry gives another generation, in any section).
    */
   entriesExact(): boolean {
     for (const section of this.sections) {
       for (const [num, e] of section.entries) {
         if (e.type !== 1) continue;
         const d = this.defsAt.get(e.offset);
-        if (!d || d.num !== num) return false;
+        // (Under the generation its header gives, too: qpdf reads every section of a hybrid file.)
+        if (!d || d.num !== num || d.gen !== e.gen) return false;
       }
     }
     return true;
