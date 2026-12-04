@@ -1991,3 +1991,15 @@ describe('object numbers large for the size of the file', () => {
     expect(r.files.complete).toBe(true);
   });
 });
+
+describe('a cross-reference table without a subsection', () => {
+  it('in an update (pypdf cannot open the file, qpdf reports damage)', async () => {
+    const base = invoiceDoc(FACTUR);
+    const t = Buffer.from(base).toString('latin1');
+    const prev = Number(/startxref\n(\d+)/.exec(t.slice(t.lastIndexOf('startxref')))![1]);
+    const size = /\/Size (\d+)/.exec(t.slice(t.lastIndexOf('trailer')))![1];
+    const at = base.length;
+    const r = await report(latin1(`${t}xref\ntrailer\n<< /Size ${size} /Root 1 0 R /Prev ${prev} >>\nstartxref\n${at}\n%%EOF\n`));
+    expect(r.files.complete).toBe(false);
+  });
+});
