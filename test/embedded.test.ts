@@ -1832,3 +1832,32 @@ describe('an object whose whole value is a reference', () => {
     expect(r.files.complete).toBe(false);
   });
 });
+
+describe('an update that redefines or frees an object stream', () => {
+  const page = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> >>';
+  const base = (): Uint8Array => attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], xmp: invoiceXmp(), objectStream: true });
+
+  it('the stream is left as it is: complete', async () => {
+    const r = await report(appendUpdate(base(), { objects: [{ num: 3, body: page }] }));
+    expect(r.files.complete).toBe(true);
+  });
+
+  it.each([
+    ['a number', '5'],
+    ['null', 'null'],
+    ['a dictionary', '<< /A 1 >>'],
+  ])('redefined as %s (readers no longer find the objects it held)', async (_name, body) => {
+    const r = await report(appendUpdate(base(), { objects: [{ num: 60, body }] }));
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('freed by the update', async () => {
+    const t = Buffer.from(appendUpdate(base(), { objects: [{ num: 3, body: page }] })).toString('latin1');
+    const last = t.lastIndexOf('\nxref\n');
+    const m = /xref\n3 1\n(\d{10} 00000 n \n)/.exec(t.slice(last))!;
+    // The update also lists object 60 as free.
+    const freed = t.slice(0, last) + t.slice(last).replace(m[0], `xref\n3 1\n${m[1]}60 1\n0000000000 00001 f \n`);
+    const r = await report(latin1(freed));
+    expect(r.files.complete).toBe(false);
+  });
+});
