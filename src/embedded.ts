@@ -456,7 +456,11 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
         if (kids !== undefined) {
           const list = follow(kids, node.holder);
           // (A /Kids that is no array leaves the node without kids: 'name-tree-empty' or 'kids-and-names'.)
-          if (Array.isArray(list.value)) for (let i = list.value.length - 1; i >= 0; i -= 1) stack.push({ node: follow(list.value[i], list.holder), depth: depth + 1 });
+          if (Array.isArray(list.value)) {
+            // Kids by reference: qpdf converts a kid written as a direct dictionary, and warns.
+            if (list.value.some((k) => !(k instanceof PdfRef))) incomplete('tree-node');
+            for (let i = list.value.length - 1; i >= 0; i -= 1) stack.push({ node: follow(list.value[i], list.holder), depth: depth + 1 });
+          }
         }
         if (items !== undefined) {
           const list = follow(items, node.holder);
