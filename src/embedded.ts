@@ -150,6 +150,9 @@ function* pageTreeLoads(reader: Reader, root: PdfDict, work: Reader['work'], tic
           if (!(annot instanceof PdfDict)) return false;
           const subtype = value(annot.get('Subtype'));
           if (!(subtype instanceof PdfName) || !ANNOTATION_TYPES.has(subtype.name)) return false;
+          // An action whose /Type is not /Action: pdf.js warns.
+          const action = value(annot.get('A'));
+          if (annot.has('A') && (!(action instanceof PdfDict) || (action.has('Type') && !isName(value(action.get('Type')), 'Action')))) return false;
           // A file attachment shows a file: its /FS must be a file specification with /EF (described here).
           if (subtype.name === 'FileAttachment') {
             const fs = value(annot.get('FS'));
@@ -374,13 +377,17 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   if (names.value instanceof PdfDict) {
     const tree = follow(once(names.value, 'EmbeddedFiles'), names.holder);
     if (tree.value !== null) {
-      type Frame = { node: Found; depth: number } | { limits: [Uint8Array, Uint8Array]; from: number };
+      // Keys and limits are compared by their bytes (the format) and by their text (as qpdf compares them): a
+      // key is a pair of both, and `a` comes before `b` only when it does in both orders.
+      type Key = { bytes: Uint8Array; text: Buffer };
+      const keyOf = (bytes: Uint8Array, text: string): Key => ({ bytes, text: Buffer.from(text, 'utf8') });
+      const cmp = (a: Key, b: Key): number => Math.max(compareBytes(a.bytes, b.bytes), Buffer.compare(a.text, b.text));
+      type Frame = { node: Found; depth: number } | { limits: [Key, Key]; from: number };
       const stack: Frame[] = [{ node: tree, depth: 0 }];
       const seen = new Set<PdfDict>();
-      const keys: Uint8Array[] = [];
-      let lastText: Buffer | undefined;
+      const keys: Key[] = [];
       /** High limits of nodes done, each checked against the next key. */
-      const pendingHigh: Uint8Array[] = [];
+      const pendingHigh: Key[] = [];
       while (stack.length > 0) {
         if (tick()) yield;
         const frame = stack.pop()!;
@@ -388,10 +395,10 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
           // The keys below the node are keys[from..]: in order (else 'tree-order'), so the first and the last
           // must lie within the limits. One comparison each per node keeps the check linear in the key bytes.
           const [lo, hi] = frame.limits;
-          if (frame.from < keys.length && (compareBytes(lo, keys[frame.from]) > 0 || compareBytes(keys[keys.length - 1], hi) > 0)) incomplete('tree-limits');
+          if (frame.from < keys.length && (cmp(lo, keys[frame.from]) > 0 || cmp(keys[keys.length - 1], hi) > 0)) incomplete('tree-limits');
           // Limits that reach over the keys of another node: a reader that searches by /Limits looks in the wrong
           // node. Every key before the node is below its low limit, every key after it above its high one.
-          if (frame.from > 0 && compareBytes(keys[frame.from - 1], lo) >= 0) incomplete('tree-limits');
+          if (frame.from > 0 && cmp(keys[frame.from - 1], lo) >= 0) incomplete('tree-limits');
           pendingHigh.push(hi);
           continue;
         }
@@ -404,9 +411,17 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
         const limits = once(node.value, 'Limits');
         if (limits !== undefined) {
           const l = follow(limits, node.holder);
-          const lo = Array.isArray(l.value) && l.value.length === 2 ? keyBytes(follow(l.value[0], l.holder)) : null;
-          const hi = Array.isArray(l.value) && l.value.length === 2 ? keyBytes(follow(l.value[1], l.holder)) : null;
-          if (lo === null || hi === null || compareBytes(lo, hi) > 0) incomplete('tree-limits');
+          // Each limit a string every reader decodes to the same text, as a key must be.
+          const limit = (v: PdfValue): Key | null => {
+            const found = follow(v, l.holder);
+            const b = keyBytes(found);
+            if (b === null) return null;
+            const text = textOf(b);
+            return plainText(b, text) && !(found.value instanceof PdfString && found.value.irregular()) ? keyOf(b, text) : null;
+          };
+          const lo = Array.isArray(l.value) && l.value.length === 2 ? limit(l.value[0]) : null;
+          const hi = Array.isArray(l.value) && l.value.length === 2 ? limit(l.value[1]) : null;
+          if (lo === null || hi === null || cmp(lo, hi) > 0) incomplete('tree-limits');
           else stack.push({ limits: [lo, hi], from: keys.length });
         } else if (depth > 0) {
           incomplete('tree-limits');
@@ -440,14 +455,13 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
             // Covered by the key having to be the file name, whose text is checked the same way; kept so that
             // a key is never trusted on its own.
             if ((ascii === null && !plainText(bytes, key)) || (keyFound.value instanceof PdfString && keyFound.value.irregular())) incomplete('key-encoding');
-            if (keys.length > 0 && compareBytes(keys[keys.length - 1], bytes) >= 0) incomplete('tree-order');
-            // In the order of the text too: qpdf compares keys as text, not as bytes.
-            const textBytes = Buffer.from(key, 'utf8');
-            if (lastText !== undefined && Buffer.compare(lastText, textBytes) >= 0) incomplete('tree-order');
-            lastText = textBytes;
-            for (const hi of pendingHigh) if (compareBytes(hi, bytes) >= 0) incomplete('tree-limits');
+            // In order by the bytes and by the text (qpdf compares keys as text).
+            const k = keyOf(bytes, key);
+            if (keys.length > 0 && compareBytes(keys[keys.length - 1].bytes, bytes) >= 0) incomplete('tree-order');
+            if (keys.length > 0 && Buffer.compare(keys[keys.length - 1].text, k.text) >= 0) incomplete('tree-order');
+            for (const hi of pendingHigh) if (cmp(hi, k) >= 0) incomplete('tree-limits');
             pendingHigh.length = 0;
-            keys.push(bytes);
+            keys.push(k);
             const listings = listed.get(spec) ?? [];
             listings.push(key);
             listed.set(spec, listings);
