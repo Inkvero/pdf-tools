@@ -1919,3 +1919,21 @@ describe('the one form inside object streams, as at the top level', () => {
     expect((await report(atTop('[1 2]'))).files.complete).toBe(true);
   });
 });
+
+describe('a /Length given by reference to a member of an object stream', () => {
+  const withLength = (length: string): Uint8Array =>
+    doc({
+      catalog: ' /Names << /EmbeddedFiles 10 0 R >>',
+      objects: [{ num: 21, dict: '/Type /EmbeddedFile /Subtype /text#2Fplain', stream: 'abc', length: '23 0 R' }],
+      objectStreams: [{ num: 60, members: [{ num: 10, body: '<< /Names [(a.txt) 20 0 R] >>' }, { num: 20, body: '<< /Type /Filespec /F (a.txt) /UF (a.txt) /EF << /F 21 0 R >> >>' }, { num: 23, body: length }] }],
+    });
+
+  it('written in digits: complete', async () => {
+    expect((await report(withLength('3'))).files.complete).toBe(true);
+  });
+
+  it.each(['3.0', '+3', '03.'])('written %s (qpdf ignores it and reads to endstream)', async (length) => {
+    const r = await report(withLength(length));
+    expect(r.files.complete).toBe(false);
+  });
+});
