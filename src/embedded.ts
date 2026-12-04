@@ -99,7 +99,20 @@ const compareBytes = (a: Uint8Array, b: Uint8Array): number => Buffer.compare(a,
 
 
 /** A date as the format writes it: D:YYYY, then optionally MM, DD, HH, mm, SS, and Z or an offset HH'mm. */
-const PDF_DATE = /^D:\d{4}(?:\d{2}(?:\d{2}(?:\d{2}(?:\d{2}(?:\d{2}(?:Z|[+-]\d{2}(?:'\d{2}'?)?)?)?)?)?)?)?$/;
+const PDF_DATE = /^D:(\d{4})(?:(\d{2})(?:(\d{2})(?:(\d{2})(?:(\d{2})(?:(\d{2})(?:Z|[+-](\d{2})(?:'(\d{2})'?)?)?)?)?)?)?)?$/;
+
+/**
+ * Whether `text` is a date as the format writes it with every field in range: the year from 1970 (MuPDF warns
+ * about an earlier one), the month 01 to 12, the day 01 to 31, the hour 00 to 23, minutes and seconds 00 to 59, an
+ * offset of at most 14 hours and 59 minutes (MuPDF warns about any field out of range).
+ */
+function plainDate(text: string): boolean {
+  const m = PDF_DATE.exec(text);
+  if (m === null) return false;
+  const [, year, month, day, hour, minute, second, offsetHours, offsetMinutes] = m.map((x) => (x === undefined ? undefined : Number(x)));
+  const within = (v: number | undefined, lo: number, hi: number): boolean => v === undefined || (v >= lo && v <= hi);
+  return (year as number) >= 1970 && within(month, 1, 12) && within(day, 1, 31) && within(hour, 0, 23) && within(minute, 0, 59) && within(second, 0, 59) && within(offsetHours, 0, 14) && within(offsetMinutes, 0, 59);
+}
 
 /**
  * Follows references through the definitions in force (at most 8), without counting the objects as read. A
@@ -667,7 +680,7 @@ function* describeSpecs(w: Walk, specs: Spec[], listed: Map<PdfDict, string[]>, 
         const date = once(params, key);
         if (date === undefined) continue;
         const t = text(follow(date, def));
-        if (t === null || t.long || !PDF_DATE.test(t.text)) incomplete('params-date');
+        if (t === null || t.long || !plainDate(t.text)) incomplete('params-date');
       }
     }
     let mediaType: string | null = null;

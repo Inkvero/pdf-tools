@@ -2464,7 +2464,17 @@ describe('more structure readers warn about', () => {
     ['garbage at the end', '(D:20260507202906<)'],
     ['no year', '(D:)'],
     ['not a date', '(yesterday)'],
-  ])('an embedded file /Params date with %s (MuPDF warns)', async (_name, date) => {
+    ['month 13', '(D:202613)'],
+    ['month 00', '(D:202600)'],
+    ['day 32', '(D:20260132)'],
+    ['day 00', '(D:20260100)'],
+    ['hour 24', '(D:2026013124)'],
+    ['minute 60', '(D:202601312360)'],
+    ['second 60', '(D:20260131235960)'],
+    ['a year before 1970', '(D:1969)'],
+    ['an offset of more than 14 hours', "(D:20260131235959+15'00')"],
+    ['offset minutes of 60', "(D:20260131235959+01'60')"],
+  ])('an embedded file /Params date with %s (MuPDF warns, or may)', async (_name, date) => {
     const r = await report(edited(`/Params << /Size ${XML_SIZE} >>`, `/Params << /Size ${XML_SIZE} /ModDate ${date} >>`));
     expect(r.files.complete).toBe(false);
   });
@@ -2472,6 +2482,9 @@ describe('more structure readers warn about', () => {
   it('embedded file /Params dates written in full and in part: complete', async () => {
     const r = await report(edited(`/Params << /Size ${XML_SIZE} >>`, `/Params << /Size ${XML_SIZE} /ModDate (D:20260507202906+01'00') /CreationDate (D:2026) >>`));
     expect(r.files.complete).toBe(true);
+    for (const date of ["(D:19700101000000Z)", "(D:99991231235959-14'00')", "(D:20261231235959+14'59')"]) {
+      expect((await report(edited(`/Params << /Size ${XML_SIZE} >>`, `/Params << /Size ${XML_SIZE} /ModDate ${date} >>`))).files.complete).toBe(true);
+    }
   });
 
   it('a cross-reference subsection header with spaces before its end of line (MuPDF reports a broken subsection)', async () => {
