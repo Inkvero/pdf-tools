@@ -72,11 +72,6 @@ function plainEnding(b: Uint8Array, at: number | undefined): boolean {
 /** Byte order of two strings, as name-tree keys are sorted. */
 const compareBytes = (a: Uint8Array, b: Uint8Array): number => Buffer.compare(a, b);
 
-/** Whether `data` past `n` is at most one end of line (the end of line before `endstream`). */
-const eolAfter = (data: Uint8Array, n: number): boolean => {
-  const tail = data.subarray(n);
-  return tail.length === 0 || (tail.length === 1 && (tail[0] === 0x0a || tail[0] === 0x0d)) || (tail.length === 2 && tail[0] === 0x0d && tail[1] === 0x0a);
-};
 
 /** A date as the format writes it: D:YYYY, then optionally MM, DD, HH, mm, SS, and Z or an offset HH'mm. */
 const PDF_DATE = /^D:\d{4}(?:\d{2}(?:\d{2}(?:\d{2}(?:\d{2}(?:\d{2}(?:Z|[+-]\d{2}(?:'\d{2}'?)?)?)?)?)?)?)?$/;
@@ -257,7 +252,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   // ---- the profile: a file that is not encrypted, starts with %PDF- at byte 0 (offsets from there) ----
   // Encryption and bytes before the header are where readers were seen to differ most (padding of partial
   // cipher blocks, offsets counted from the file or from the header): such a file is never complete.
-  if (reader.security || reader.trailer.Encrypt !== undefined || reader.trailerDicts().some((t) => t.has('Encrypt'))) incomplete('encrypted');
+  // (The security handler and the trailer's /Encrypt both come from a trailer dictionary.)
+  if (reader.trailerDicts().some((t) => t.has('Encrypt'))) incomplete('encrypted');
   // The header line in its one form: `%PDF-` and a version of one digit, a point and one digit, then an end of line.
   // The versions every reader knows: 1.0 to 1.7 and 2.0 (MuPDF and pdf.js warn about others).
   if (reader.headerOffset !== 0 || !/^%PDF-(?:1\.[0-7]|2\.0)(?:\r\n|\n|\r)/.test(Buffer.from(reader.bytes.subarray(0, 16)).toString('latin1'))) incomplete('header-offset');
@@ -266,8 +262,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   if (unresolved !== 0) incomplete('unresolved');
   // A file that had to be repaired is read from what a rebuilding reader finds, which another reader may not.
   if (reader.repaired) incomplete('repaired');
-  // An object whose header and entry give different generations is missing for qpdf and pdf.js.
-  if (reader.entryGenerationsDiffer()) incomplete('entry-generation');
+  // (An entry that gives another generation than the header it points at is refused below, for every
+  // section: 'xref-offset'.)
   let nodes = 0;
   const tick = (): boolean => {
     nodes += 1;
@@ -325,12 +321,6 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     return dict.has('Length') && plainIntegers(dict, reader.bytes.subarray(d.offset, dict.stream.start), ['Length']);
   };
 
-  /** Whether a structural stream has one /Length, a number (or a reference to one) that is the length of its data. */
-  const lengthFits = (d: PdfDict): boolean => {
-    const all = d.all('Length');
-    const v = all.length === 1 ? reader.resolve(all[0]) : undefined;
-    return typeof v === 'number' && d.stream !== undefined && eolAfter(d.stream.data, v) && v <= d.stream.data.length;
-  };
 
   // ---- the catalog: the one the trailer names, named the same by every trailer ----
   const root = follow(reader.trailer.Root, undefined);
@@ -384,7 +374,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   if (reader.chainOffsets) incomplete('xref-offset');
   for (const t of reader.trailerDicts()) {
     if (!t.stream) continue;
-    if (EXTERNAL_DATA.some((k) => t.has(k)) || !lengthFits(t) || t.all('Type').length !== 1 || !isName(t.get('Type'), 'XRef')) incomplete('xref-stream');
+    // (A /Length that does not fit the data needed repair, or is read otherwise: 'repaired' or 'syntax'.)
+    if (EXTERNAL_DATA.some((k) => t.has(k)) || t.all('Type').length !== 1 || !isName(t.get('Type'), 'XRef')) incomplete('xref-stream');
   }
   // (Syntax readers read differently in a cross-reference stream dictionary, and its /Length written otherwise than
   // in digits, are refused with every other definition below.)
@@ -722,7 +713,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       const length = follow(once(s, 'Length'), def).value;
       // (A /Length not written as a whole number in digits is refused for every stream above, this one too.)
       const data = s.stream!.data;
-      const extent = typeof length === 'number' && Number.isSafeInteger(length) && length >= 0 && length <= data.length && eolAfter(data, length);
+      // The data as long as /Length says (a first reading may hold the end of line before `endstream`).
+      const extent = typeof length === 'number' && Number.isSafeInteger(length) && length >= 0 && length <= data.length;
       // (Data whose /Length does not reach `endstream`, or with more than one end of line before it, is syntax
       // readers read otherwise: 'syntax'; a /Length that does not match the data needed repair: 'repaired'.)
       // The profile: no filter, or one whole /FlateDecode stream, written directly (not /Fl, which is meant for

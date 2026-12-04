@@ -1534,16 +1534,6 @@ export class Reader {
     return d.container !== undefined && d.container.num === e.stream && d.index === e.index;
   }
 
-  /** Whether some in-use entry of the cross-reference chain leads to a definition that gives another generation. */
-  entryGenerationsDiffer(): boolean {
-    for (const [num, e] of this.entries) {
-      if (e.type !== 1) continue;
-      const d = this.defsAt.get(e.offset) ?? (this.headerOffset > 0 ? this.defsAt.get(e.offset + this.headerOffset) : undefined);
-      if (d && d.num === num && d.gen !== e.gen) return true;
-    }
-    return false;
-  }
-
   /**
    * The generation the in-use cross-reference entry of `num` gives: 0 for an object in an object stream;
    * undefined for no entry, a free one, or one whose fields are not written in 10 and 5 digits.
