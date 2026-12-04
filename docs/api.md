@@ -389,11 +389,11 @@ Files that are fine but report `complete: false` by these rules, so that a calle
 
 **How it is tested, and what is left open.** A mutation run over every line of the library this release changes
 (each rule taken out, each flag of the reader behind a rule turned off, each comparison and logical operator turned
-the other way: 1 068 mutants) was run against the test suite, leaving out the budget tests and every assertion about
-how long something took. 891 of them make a test fail or never end. 177 do not: many change only how often the time
-limit is checked, an internal cache or the order of a list, a check another rule always makes first, or what is
-refused in a file already refused; the others are not covered by a test, so this section promises no more than the
-rules as written. The tests in the repository compare the list with pdf.js on every fuzzed file pdf.js opens, and
+the other way: 1 069 mutants) was run against the test suite, leaving out the budget tests and every assertion about
+how long something took. 955 of them make a test fail or never end. Of the 114 that do not, 105 cannot change a
+result: they change how often the time limit is checked, a cache or the order of a list, a bound that reads one
+past the end of the data, or a condition another rule always decides first; 8 only make the library refuse more
+files; and 1 changes only the name reported for a name that is already not complete. The tests in the repository compare the list with pdf.js on every fuzzed file pdf.js opens, and
 run qpdf and pdf.js on generated files; every file the library calls complete was also read with pdf.js, qpdf,
 MuPDF and pypdf in checks run outside the test suite. Counted as a disagreement: a reader that fails to open the
 file; any difference in the name-tree key, the name a reader shows,
