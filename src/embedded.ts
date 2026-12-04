@@ -303,8 +303,8 @@ function* readNameTree(w: Walk, catalog: PdfDict, catalogHolder: Definition | un
           incomplete('tree-node');
           continue;
         }
-        // A node that is not a dictionary (the root, or a kid): pypdf warns, others skip it.
-        if (!(node.value instanceof PdfDict)) {
+        // A node that is not a dictionary (the root, or a kid), or a stream: pypdf warns, pdf.js and qpdf skip it.
+        if (!(node.value instanceof PdfDict) || node.value.stream) {
           incomplete('tree-node');
           continue;
         }
@@ -536,6 +536,8 @@ function* describeSpecs(w: Walk, specs: Spec[], listed: Map<PdfDict, string[]>, 
     const d = spec.dict;
     if (!used.has(spec.holder.num)) used.set(spec.holder.num, new Set([spec.holder.gen]));
     if (SPEC_OTHER.some((k) => d.has(k))) incomplete('spec-other-keys');
+    // A stream is no file specification for pdf.js and qpdf.
+    if (d.stream) incomplete('spec-stream');
     const type = once(d, 'Type');
     // /Type /Filespec: qpdf warns about a file specification without it when it shows the file.
     const t = type === undefined ? undefined : follow(type, spec.holder).value;
