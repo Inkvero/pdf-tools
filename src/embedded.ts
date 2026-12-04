@@ -133,6 +133,8 @@ function* pageTreeLoads(reader: Reader, root: PdfDict, work: Reader['work'], tic
         if (!(kids[i] instanceof PdfRef)) return false;
         const kid = value(kids[i]);
         if (!(kid instanceof PdfDict)) return false;
+        // Each kid names this node as its /Parent: MuPDF fixes any other.
+        if (value(kid.get('Parent')) !== node) return false;
         stack.push({ node: kid, media, resources: res, depth: depth + 1 });
       }
     } else if (isName(type, 'Page')) {
@@ -390,6 +392,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
       const keys: Uint8Array[] = [];
       const texts = new Set<string>();
       let lastText: Buffer | undefined;
+      /** High limits of nodes done, each checked against the next key. */
+      const pendingHigh: Uint8Array[] = [];
       while (stack.length > 0) {
         if (tick()) yield;
         const frame = stack.pop()!;
@@ -398,6 +402,10 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
           // must lie within the limits. One comparison each per node keeps the check linear in the key bytes.
           const [lo, hi] = frame.limits;
           if (frame.from < keys.length && (compareBytes(lo, keys[frame.from]) > 0 || compareBytes(keys[keys.length - 1], hi) > 0)) incomplete('tree-limits');
+          // Limits that reach over the keys of another node: a reader that searches by /Limits looks in the wrong
+          // node. Every key before the node is below its low limit, every key after it above its high one.
+          if (frame.from > 0 && compareBytes(keys[frame.from - 1], lo) >= 0) incomplete('tree-limits');
+          pendingHigh.push(hi);
           continue;
         }
         const { node, depth } = frame;
@@ -453,6 +461,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
             if (lastText !== undefined && Buffer.compare(lastText, textBytes) >= 0) incomplete('tree-order');
             lastText = textBytes;
             if (texts.has(key)) incomplete('tree-duplicate');
+            for (const hi of pendingHigh) if (compareBytes(hi, bytes) >= 0) incomplete('tree-limits');
+            pendingHigh.length = 0;
             keys.push(bytes);
             texts.add(key);
             const listings = listed.get(spec) ?? [];
