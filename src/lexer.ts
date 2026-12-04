@@ -214,7 +214,7 @@ export function spaceOnly(b: Uint8Array, start: number, end: number): boolean {
 }
 
 /** Whether `b` from `start` to `end` is digits only. */
-function digitsOnly(b: Uint8Array, start: number, end: number): boolean {
+export function digitsOnly(b: Uint8Array, start: number, end: number): boolean {
   for (let i = start; i < end; i += 1) if (!isDigit(b[i])) return false;
   return end > start;
 }

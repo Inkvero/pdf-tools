@@ -183,7 +183,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
     const text = (from: number, to: number): string => Buffer.from(reader.bytes.subarray(from, to)).toString('latin1');
     if (v instanceof PdfRef) {
       const target = reader.inForce(v.num);
-      if (!target || target.container) return target !== undefined;
+      if (!target) return false;
+      if (target.container) return target.digits === true;
       // The object's text after its header, up to endobj: a whole number only.
       const body = /^\d+[ \t\r\n]+\d+[ \t\r\n]+obj([\s\S]*?)endobj/.exec(text(target.offset, target.offset + 64));
       return body !== null && /^\s*\d+\s*$/.test(body[1]);

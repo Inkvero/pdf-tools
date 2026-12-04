@@ -16,7 +16,7 @@ import { endsToken, offsetsOf, firstAtLeast, intAt, isDelimiter, isDigit, isWhit
 import { decryptStream, openSecurity, revisionOf, type SecurityHandler } from './crypt.ts';
 import { damaged, PdfToolsError } from './errors.ts';
 import { decode, filtersOf } from './filters.ts';
-import { Lexer, mergeEnds, pdfNumber, plainGap, spaceOnly, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
+import { digitsOnly, Lexer, mergeEnds, pdfNumber, plainGap, spaceOnly, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
 import { isName, PdfDict, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
@@ -41,6 +41,8 @@ export interface Definition {
   syntax?: boolean;
   /** Syntax in it that readers read differently (see ValueReading in lexer.ts). */
   irregular?: boolean;
+  /** For a member of an object stream: its value is a whole number written in digits only. */
+  digits?: boolean;
 }
 
 /** A cross-reference entry; for an object in use, `odd` when its fields are not written in 10 and 5 digits. */
@@ -1411,6 +1413,7 @@ export class Reader {
       let odd: boolean;
       let alternateValue: PdfValue | undefined;
       let irregular = false;
+      let digits = false;
       try {
         const r = lexer.valueAt(offset, { lengths: this.lengthsOf });
         ({ value, alternate: alternateValue } = r);
@@ -1423,6 +1426,7 @@ export class Reader {
         // Anything but white space after the value in its slot: pdf.js ignores it, MuPDF fails on the stream (a
         // top-level object would lack its `endobj`).
         if (r.valueEnd <= slotEnd && !spaceOnly(data, r.valueEnd, slotEnd)) irregular = true;
+        digits = typeof value === 'number' && digitsOnly(data, skipSpace(data, offset), r.valueEnd);
       } catch (error) {
         if (error instanceof PdfToolsError) throw error;
         throw damaged('an object in an object stream cannot be read', d.offset);
@@ -1435,7 +1439,7 @@ export class Reader {
       // A member read from the second reading of the stream is a further reading of the member at the same
       // index in the first: it adds only what it has beyond that one.
       const earlier = alternate ? this.firstReading.get(`${d.num} ${d.offset} ${i}`) : undefined;
-      const member: Definition = { num, gen: 0, value, offset: d.offset, order: d.order + (i + 1) / (pairs.length + 2), hidden: d.hidden || alternate, container: d, index: i, ...(odd ? { undecodable: true } : {}), ...(earlier ? { alternateOf: earlier } : {}), ...(irregular ? { irregular: true } : {}) };
+      const member: Definition = { num, gen: 0, value, offset: d.offset, order: d.order + (i + 1) / (pairs.length + 2), hidden: d.hidden || alternate, container: d, index: i, ...(odd ? { undecodable: true } : {}), ...(earlier ? { alternateOf: earlier } : {}), ...(irregular ? { irregular: true } : {}), ...(digits ? { digits } : {}) };
       this.addDefinition(member);
       if (!alternate) this.firstReading.set(`${d.num} ${d.offset} ${i}`, member);
       if (alternateValue !== undefined) this.addDefinition({ ...member, value: alternateValue, hidden: true, undecodable: false, alternateOf: member, syntax: true });
