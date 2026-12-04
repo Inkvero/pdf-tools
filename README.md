@@ -193,7 +193,10 @@ file, read or not: no hidden object, no repair, nothing `unresolved`, and every 
 number, stream, cross-reference section and trailer written in the one form every reader reads alike. Then one
 reading of everything used: the files described are exactly the files counted, the trailers agree on the catalog,
 and every object, key, name and stream read on the way has one reading only.
-[docs/api.md](docs/api.md#embeddedfiles) lists every rule. When it is `false`, another reader may see other files
+[docs/api.md](docs/api.md#embeddedfiles) lists every rule. The promise is about structure and attachments: every
+reader opens the file without repair or structural warning, loads its page tree, and lists the same files with the
+same bytes. Content is not covered: font programs, page content streams, the data of unrelated streams and
+linearization hint tables are not read, and a reader may warn about them in a complete file. When it is `false`, another reader may see other files
 or other values: do not rely on `files`. `complete` is hardened by differential tests against pdf.js, qpdf, MuPDF
 and pypdf on generated, mutated and real files; it is not a proof about every reader.
 
