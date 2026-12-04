@@ -761,6 +761,12 @@ describe('reader limits', () => {
     expect((await report(sized(75_000_001), { limits })).files.complete).toBe(false);
   });
 
+  it('a tab in the last object of an object stream: not complete', async () => {
+    const members = (last: string) => [{ num: 41, body: '<< /A 1 >>' }, { num: 42, body: last }];
+    expect((await report(doc({ catalog: '/X 41 0 R', objectStreams: [{ num: 60, members: members('[1 2]') }] }))).files.complete).toBe(true);
+    expect((await report(doc({ catalog: '/X 41 0 R', objectStreams: [{ num: 60, members: members('[1\t2]') }] }))).files.complete).toBe(false);
+  });
+
   it('with raised limits: a stream of 75 000 000 bytes as written is complete; one byte more, not (pypdf refuses its /Length)', async () => {
     const limits = { maxBytes: 200_000_000, timeoutMs: 60_000 };
     const sized = (n: number) => doc({ objects: [{ num: 40, dict: '/Type /XObject', stream: new Uint8Array(n).fill(0x20) }] });
@@ -1102,6 +1108,10 @@ describe('the canonical form of everything read on the way to the files', () => 
     ['a reference with two spaces between its parts', `/Names [(a.xml) ${S} 0 R]`, `/Names [(a.xml) ${S}  0 R]`],
     ['a reference split by line ends, in /EF', `/F ${T} 0 R`, `/F ${T}\n\n\n\n0\r\n\r\nR`],
     ['a reference whose generation has 41 digits', `/F ${T} 0 R`, `/F ${T} ${'0'.repeat(41)} R`],
+    ['a reference with a line end between the object number and the generation', `/F ${T} 0 R`, `/F ${T}\n0 R`],
+    ['a reference with a line end before R', `/F ${T} 0 R`, `/F ${T} 0\nR`],
+    ['an integer of 20 digits, beyond what every reader holds exactly', '/Type /Filespec', '/Type /Filespec /X 99999999999999999999'],
+    ['a comment of 129 bytes', '/Type /Filespec', `/Type /Filespec %${'c'.repeat(128)}\n`],
     ['a number of 48 characters in the file specification (pypdf refuses it)', '/Type /Filespec', `/Type /Filespec /X ${'0'.repeat(47)}1`],
     ['a real number of 50 characters', '/Type /Filespec', `/Type /Filespec /X 0.${'0'.repeat(47)}1`],
     ['a number with a leading zero', '/Type /Filespec', '/Type /Filespec /X 007'],
@@ -1115,6 +1125,32 @@ describe('the canonical form of everything read on the way to the files', () => 
     const r = await report(edited(from, to));
     expect(r.files.files.length).toBeGreaterThan(0);
     expect(r.files.complete).toBe(false);
+  });
+
+  it.each([
+    ['tokens without white space between them', '/Type /Filespec', '/Type/Filespec/X(a)/Y<41>/Z[1(a)2<41>]/W<</A 1>>'],
+    ['two comments of 128 bytes', '/Type /Filespec', `/Type %${'c'.repeat(127)}\n%${'c'.repeat(127)}\n/Filespec`],
+    ['a stream whose data holds a tab, digits and a leading zero', '/Type /Filespec', '/Type /Filespec'],
+  ])('%s: complete', async (_name, from, to) => {
+    const content = '007\t+1 1.\n';
+    const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'a.xml', content, plain: true }] })).toString('latin1');
+    expect(t).toContain(from);
+    const r = await report(rebuildTable(t.slice(0, t.lastIndexOf('\nxref\n') + 1).replace(from, to)));
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('a plain dictionary as the last object before the cross-reference table: complete', async () => {
+    const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'a.xml' }] })).toString('latin1');
+    const r = await report(rebuildTable(`${t.slice(0, t.lastIndexOf('\nxref\n') + 1)}90 0 obj\n<< /A 1 >>\nendobj\n`));
+    expect(r.files.complete).toBe(true);
+  });
+
+  it('a tab in any object of an object stream, the last one included: not complete', async () => {
+    const plain = Buffer.from(attachmentDoc({ attachments: [{ name: 'a.xml' }], objectStream: true })).toString('latin1');
+    expect((await report(latin1(plain))).files.complete).toBe(true);
+    const tab = '/X [1\t2]';
+    expect((await report(attachmentDoc({ attachments: [{ name: 'a.xml' }], objectStream: true, catalog: tab }))).files.complete).toBe(false);
+    expect((await report(attachmentDoc({ attachments: [{ name: 'a.xml', specExtra: tab }], objectStream: true }))).files.complete).toBe(false);
   });
 
   it('an object header with leading zeros, of a file specification (pypdf warns at 64, fails at 70)', async () => {
