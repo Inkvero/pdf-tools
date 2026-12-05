@@ -141,6 +141,9 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
     role: 'rdf' | 'node' | 'property' | 'resource' | 'other';
     /** The xml:lang in scope. */
     lang: string;
+    /** For a property element: how many node elements it holds, and whether it has rdf:resource (then it holds none). */
+    nodes: number;
+    resource: boolean;
   }
   const scope = new Map<string, string[]>([['xml', [XML_NAMESPACE]]]);
   const lookup = (prefix: string): string | undefined => scope.get(prefix)?.at(-1);
@@ -212,6 +215,8 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
     if (attrs.some((a) => a.uri === XML_NAMESPACE && a.local === 'base')) return null;
     const lang = attrs.find((a) => a.uri === XML_NAMESPACE && a.local === 'lang')?.value ?? parent?.lang ?? '';
     const parseType = attrs.find((a) => a.uri === RDF && a.local === 'parseType')?.value;
+    // A property of parseType Literal (or any other than Resource): not a shape read here.
+    if (parseType !== undefined && parseType !== 'Resource' && (parent?.role === 'node' || parent?.role === 'resource')) return null;
     const role: Open['role'] = isRdf(el, 'RDF')
       ? 'rdf'
       : parent === undefined || parent.role === 'other'
@@ -223,6 +228,27 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
             : parseType === undefined
               ? 'property'
               : 'other';
+    // Only the shape of RDF/XML producers write is read, so that no packet an RDF/XML parser rejects gives a claim:
+    // node elements (rdf:Description, a container, a typed node) with rdf:about; property elements (rdf:li only in
+    // a container) with rdf:resource, rdf:datatype or rdf:parseType Resource; one node at most in a
+    // property. Anything else in the RDF namespace (rdf:ID, rdf:nodeID, rdf:bagID, rdf:aboutEach, an rdf:li
+    // attribute, rdf:parseType Literal, a node element where a property belongs) and unqualified attributes
+    // (an unqualified about too: not every RDF/XML parser takes it) make it null.
+    if (role !== 'rdf' && role !== 'other') {
+      const container = parent !== undefined && parent.uri === RDF && (parent.local === 'Bag' || parent.local === 'Seq' || parent.local === 'Alt');
+      if (el.uri === RDF) {
+        const allowed = role === 'node' ? el.local === 'Description' || el.local === 'Bag' || el.local === 'Seq' || el.local === 'Alt' : el.local === 'li' && container;
+        if (!allowed) return null;
+      } else if (role !== 'node' && container) return null;
+      for (const a of attrs) {
+        if (a.uri === RDF) {
+          const ok = role === 'node' ? a.local === 'about' : a.local === 'resource' || a.local === 'datatype' || (a.local === 'parseType' && a.value === 'Resource');
+          if (!ok) return null;
+        } else if (a.uri === null) return null;
+      }
+      if (role === 'node' && parent?.role === 'property' && ++parent.nodes > 1) return null;
+      if (role === 'node' && parent?.role === 'property' && parent.resource) return null;
+    }
     if (role === 'node') {
       // Any subject other than the document an absolute URI, so that it is never the document whatever the base.
       for (const a of attrs) {
@@ -251,7 +277,7 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
       }
     }
     if (tag.selfClosing) unbind(bound);
-    else stack.push({ ...el, bound, about, role, lang });
+    else stack.push({ ...el, bound, about, role, lang, nodes: 0, resource: attrs.some((a) => a.uri === RDF && a.local === 'resource') });
   }
   if (rdfRoots > 1 || values.size !== 1) return null;
   const [[schema, props]] = values;

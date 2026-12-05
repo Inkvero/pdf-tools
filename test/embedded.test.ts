@@ -540,7 +540,6 @@ describe('the XMP declaration', () => {
     ['attributes separated by a tab, a line feed and a carriage return', `<rdf:Description\trdf:about=""\nxmlns:fx="${FACTUR_X}"\r${Object.entries(FACTUR.props).map(([n, v]) => `fx:${n}="${v}"`).join('\n')}/>`],
     ['attributes in single quotes', `<rdf:Description rdf:about='' xmlns:fx='${FACTUR_X}' ${Object.entries(FACTUR.props).map(([n, v]) => `fx:${n}='${v}'`).join(' ')}/>`],
     ['properties in the default namespace', `<rdf:Description rdf:about="">${Object.entries(FACTUR.props).map(([n, v]) => `<${n} xmlns="${FACTUR_X}">${v}</${n}>`).join('')}</rdf:Description>`],
-    ['an unqualified nodeID (an ordinary attribute)', props(' nodeID="n"')],
     ['properties with xml:lang', props('', (n, v) => `<fx:${n} xml:lang="x-default">${v}</fx:${n}>`)],
     ['another description about an absolute URI', `${props()}<rdf:Description rdf:about="uuid:3e8c" xmlns:fx="${FACTUR_X}"><fx:Note>x</fx:Note></rdf:Description>`],
     ['an xmpMM history entry about the document, as some producers write it', props('', (n, v) => (n === 'Version' ? `<fx:Other><rdf:Seq><rdf:li><rdf:Description rdf:about=""><fx:Note>x</fx:Note></rdf:Description></rdf:li></rdf:Seq></fx:Other><fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
@@ -558,6 +557,16 @@ describe('the XMP declaration', () => {
     ['an rdf:about that is a relative reference', `${props()}<rdf:Description rdf:about="#d" xmlns:fx="${FACTUR_X}"><fx:DocumentType>ORDER</fx:DocumentType></rdf:Description>`],
     ['a description about the document nested in a property', props('', (n, v) => (n === 'Version' ? `<fx:Other><rdf:Description rdf:about=""><fx:DocumentType>ORDER</fx:DocumentType></rdf:Description></fx:Other><fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
     ['one property twice with one value, in two languages', props('', (n, v) => `<fx:${n}>${v}</fx:${n}><fx:${n} xml:lang="de">${v}</fx:${n}>`)],
+    ['an unqualified attribute other than about (no shape producers write)', props(' nodeID="n"')],
+    ['rdf:about with rdf:nodeID', props(' rdf:nodeID="n"')],
+    ['one rdf:ID twice', `${props()}<rdf:Description rdf:ID="a"/><rdf:Description rdf:ID="a"/>`],
+    ['rdf:resource with rdf:nodeID', props('', (n, v) => (n === 'Version' ? `<fx:Other rdf:resource="x" rdf:nodeID="b"/><fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
+    ['rdf:li as an attribute', props(' rdf:li="x"')],
+    ['rdf:aboutEach', `${props()}<rdf:Description rdf:aboutEach="#b"/>`],
+    ['rdf:bagID', props(' rdf:bagID="b"')],
+    ['a node element directly in a node element', props('', (n, v) => (n === 'Version' ? `<rdf:Description><fx:Note>x</fx:Note></rdf:Description><fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
+    ['two node elements in one property', props('', (n, v) => (n === 'Version' ? `<fx:Other><rdf:Description/><rdf:Description/></fx:Other><fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
+    ['an rdf:ID that is not a name', `${props()}<rdf:Description rdf:ID="1a"/>`],
     ['a description without rdf:about (a blank node, not the document)', `<rdf:Description xmlns:fx="${FACTUR_X}">${Object.entries(FACTUR.props).map(([n, v]) => `<fx:${n}>${v}</fx:${n}>`).join('')}</rdf:Description>`],
     ['a description with rdf:ID', props(' rdf:ID="d"')],
     ['a description with rdf:nodeID', props(' rdf:nodeID="d"')],
@@ -605,11 +614,11 @@ describe('the XMP declaration', () => {
     expect((await report(xmpDoc(packet(named('factur-x.xml') + other)))).eInvoice).toEqual(only('factur-x.xml'));
   });
 
-  it('an unqualified about (the older form RDF/XML still reads as rdf:about) naming another resource', async () => {
+  it('an unqualified about (an older form not every RDF/XML parser takes): no declaration, whatever it names', async () => {
     const other = `<rdf:Description about="urn:example:other" xmlns:fx="${FACTUR_X}"><fx:DocumentFileName>other.xml</fx:DocumentFileName></rdf:Description>`;
     expect((await report(xmpDoc(packet(other)))).eInvoice).toBeNull();
     const document = `<rdf:Description about="" xmlns:fx="${FACTUR_X}"><fx:DocumentFileName>factur-x.xml</fx:DocumentFileName></rdf:Description>`;
-    expect((await report(xmpDoc(packet(document)))).eInvoice).toEqual(only('factur-x.xml'));
+    expect((await report(xmpDoc(packet(document)))).eInvoice).toBeNull();
   });
 
   it('a prefix bound only in a sibling element is not bound', async () => {
