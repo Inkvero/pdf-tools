@@ -25,7 +25,10 @@ export interface PdfObject {
 /** Objects stored in one object stream. */
 export interface ObjectStream {
   num: number;
-  members: { num: number; body: string }[];
+  /** The members; `unlisted` ones get no cross-reference entry (free, or shadowed by an object of the same number). */
+  members: { num: number; body: string; unlisted?: boolean }[];
+  /** Written before the header of numbers (for tests of what may stand there). */
+  prefix?: string;
   /** Write the stream without compression. */
   plain?: boolean;
   /** Leave out `/Type /ObjStm` (readers that follow the cross-reference stream read it all the same). */
@@ -119,9 +122,9 @@ function writeSection(w: Writer, section: Section, crypt: Encryption | undefined
       const member = `${plainStrings(m.body)}\n`;
       header += `${m.num} ${body.length} `;
       body += member;
-      w.offsets.set(m.num, { type: 2, stream: s.num, index });
+      if (!m.unlisted) w.offsets.set(m.num, { type: 2, stream: s.num, index });
     });
-    header += '\n';
+    header = `${s.prefix ?? ''}${header}\n`;
     const raw = latin1(header + body);
     let data = s.plain ? raw : flate(raw);
     if (s.cut) data = data.subarray(0, data.length - 4);

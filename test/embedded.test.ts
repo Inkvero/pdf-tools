@@ -764,6 +764,34 @@ describe('reader limits', () => {
     expect((await report(sized(75_000_001), { limits })).files.complete).toBe(false);
   });
 
+  it('a comment before the header of numbers of an object stream (pypdf reads no offset): not complete', async () => {
+    const members = [{ num: 41, body: '<< /A 1 >>' }];
+    expect((await report(doc({ catalog: '/X 41 0 R', objectStreams: [{ num: 60, members }] }))).files.complete).toBe(true);
+    expect((await report(doc({ catalog: '/X 41 0 R', objectStreams: [{ num: 60, members, prefix: '%x\n' }] }))).files.complete).toBe(false);
+  });
+
+  it.each([
+    ['1 001 comments', `${'%c\n'.repeat(1001)}null`],
+    ['a number of 301 characters', `${'0'.repeat(300)}1`],
+    ['a reference with 30 spaces', `5${' '.repeat(30)}0 R`],
+  ])('a member no entry lists (free, or shadowed by an object of its number) with %s: not complete, pypdf parses every member', async (_name, body) => {
+    const members = (last: string) => [{ num: 41, body: '<< /A 1 >>' }, { num: 42, body: last, unlisted: true }];
+    expect((await report(doc({ catalog: '/X 41 0 R', objectStreams: [{ num: 60, members: members('null') }] }))).files.complete).toBe(true);
+    expect((await report(doc({ catalog: '/X 41 0 R', objectStreams: [{ num: 60, members: members(body) }] }))).files.complete).toBe(false);
+    const shadowed = doc({ catalog: '/X 41 0 R', objects: [{ num: 42, body: 'null' }], objectStreams: [{ num: 60, members: members(body) }] });
+    expect((await report(shadowed)).files.complete).toBe(false);
+  });
+
+  it('an older definition of an object, superseded by an update, with 70 leading zeros in its header (pypdf reads it again): not complete', async () => {
+    const base = (zeros: number): Uint8Array => {
+      const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'a.xml' }], objects: [{ num: 40, body: '<< /A 1 >>' }] })).toString('latin1');
+      return rebuildTable(t.slice(0, t.lastIndexOf('\nxref\n') + 1).replace('\n40 0 obj\n', `\n${'0'.repeat(zeros)}40 0 obj\n`));
+    };
+    const update = { objects: [{ num: 40, body: '<< /A 2 >>' }] };
+    expect((await report(appendUpdate(base(0), update))).files.complete).toBe(true);
+    expect((await report(appendUpdate(base(70), update))).files.complete).toBe(false);
+  });
+
   it('a tab in the last object of an object stream: not complete', async () => {
     const members = (last: string) => [{ num: 41, body: '<< /A 1 >>' }, { num: 42, body: last }];
     expect((await report(doc({ catalog: '/X 41 0 R', objectStreams: [{ num: 60, members: members('[1 2]') }] }))).files.complete).toBe(true);

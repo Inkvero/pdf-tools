@@ -660,9 +660,10 @@ function* scanDefinitions(w: Walk, values: Values): Generator<void, { specs: Spe
     // A header written as every reader reads it: the numbers, then `obj`, with only spaces, tabs and ends of
     // line between them (pdf.js takes a vertical tab or a form feed as part of a token).
     if (!def.container && !plainHeader(reader.bytes, def.offset, def.num, def.gen)) incomplete('header');
-    // Every object in force in the canonical form, also one that leads to no file: a reader opening the file reads
-    // the page tree and the objects of an object stream it parses, and may refuse the file over any of them.
-    if (reader.inForce(def.num) === def && !canonicalDefinition(reader, def)) incomplete('form');
+    // Every definition in the canonical form, in force or not, also one that leads to no file: a reader opening the
+    // file reads the page tree, parses every member of an object stream it opens (free and shadowed ones too), and
+    // reads again the header of an object an update replaces or frees; it may refuse the file over any of them.
+    if (!canonicalDefinition(reader, def)) incomplete('form');
   }
   return { specs, specSeen, attached };
 }

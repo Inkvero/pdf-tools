@@ -52,6 +52,31 @@ export function plainNumber(b: Uint8Array, from: number, to: number): boolean {
 }
 
 /**
+ * Whether the header of numbers of an object stream, the data before `first`, is written as producers write it:
+ * whole numbers in plain digits (at most 10), each followed by one space or one end of line, and nothing but up to
+ * MAX_SPACE bytes of white space after the last; no comment (pypdf reads no offset after one).
+ */
+export function plainObjectStreamHeader(b: Uint8Array, first: number): boolean {
+  let i = 0;
+  while (i < first) {
+    const start = i;
+    while (i < first && isDigit(b[i])) i += 1;
+    if (i === start) {
+      // Only white space after the last number.
+      if (first - i > MAX_SPACE) return false;
+      for (; i < first; i += 1) if (!isSpace(b[i])) return false;
+      return true;
+    }
+    if (!plainDigits(b, start, i, 10)) return false;
+    // One separator: a space, LF, CR or CR LF.
+    if (b[i] === 0x0d && b[i + 1] === 0x0a) i += 2;
+    else if (isSpace(b[i])) i += 1;
+    else return false;
+  }
+  return true;
+}
+
+/**
  * The white space and comments from `from` to `to` (between a header's `obj` and the value): -1 when they are not
  * in the canonical form, else how many comments they hold.
  */

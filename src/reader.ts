@@ -15,7 +15,7 @@
 import { endsToken, offsetsOf, firstAtLeast, intAt, isDelimiter, isDigit, isWhite, keywordAt, skipSpace } from './bytes.ts';
 import { decryptStream, openSecurity, revisionOf, type SecurityHandler } from './crypt.ts';
 import { damaged, PdfToolsError } from './errors.ts';
-import { canonicalText, MAX_COMMENTS } from './canonical.ts';
+import { MAX_COMMENTS, plainObjectStreamHeader } from './canonical.ts';
 import { decode, filtersOf, flateIsWhole } from './filters.ts';
 import { digitsOnly, Lexer, mergeEnds, pdfNumber, plainGap, spaceOnly, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
 import { isName, PdfDict, PdfRef, PdfString, type PdfValue } from './values.ts';
@@ -1511,7 +1511,7 @@ export class Reader {
       if ((i & 4095) === 4095) this.work.checkpoint();
     }
     // The header of numbers in the canonical form (the first reading of the stream is the one readers make).
-    if (!alternate) d.membersPlain = canonicalText(data, 0, first);
+    if (!alternate) d.membersPlain = plainObjectStreamHeader(data, first);
     const lexer = (this.streamLexer ??= new Lexer(data, this.work));
     lexer.reset(data);
     for (let i = 0; i < pairs.length; i += 1) {
