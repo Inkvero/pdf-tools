@@ -1139,6 +1139,21 @@ describe('the canonical form of everything read on the way to the files', () => 
     expect(r.files.complete).toBe(true);
   });
 
+  it('a trailer closed right after a reference: complete when the reference is in its form, not otherwise', async () => {
+    const t = Buffer.from(edited('/Type /Filespec', '/Type /Filespec')).toString('latin1');
+    expect(t).toContain('/Root 1 0 R >>');
+    expect((await report(latin1(t.replace('/Root 1 0 R >>', '/Root 1 0 R>> ')))).files.complete).toBe(true);
+    expect((await report(latin1(t.replace('/Root 1 0 R >>', '/Root 1  0 R>>')))).files.complete).toBe(false);
+  });
+
+  it('a stream /Length with a line end before its number: complete', async () => {
+    const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'a.xml' }] })).toString('latin1');
+    const body = t.slice(0, t.lastIndexOf('\nxref\n') + 1);
+    expect(body).toContain('/Length ');
+    expect((await report(rebuildTable(body.replaceAll('/Length ', '/Length\n')))).files.complete).toBe(true);
+    expect((await report(rebuildTable(body.replaceAll('/Length ', '/Length\r\n')))).files.complete).toBe(true);
+  });
+
   it('a plain dictionary as the last object before the cross-reference table: complete', async () => {
     const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'a.xml' }] })).toString('latin1');
     const r = await report(rebuildTable(`${t.slice(0, t.lastIndexOf('\nxref\n') + 1)}90 0 obj\n<< /A 1 >>\nendobj\n`));
