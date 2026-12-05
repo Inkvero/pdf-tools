@@ -14,7 +14,8 @@ const config: ViteUserConfig = defineConfig({
       },
       {
         extends: true,
-        test: { name: 'timed', environment: 'node', globals: true, include: TIMED, fileParallelism: false, sequence: { groupOrder: 1 } },
+        // (gc exposed so that a memory measurement starts from a collected heap, not from what earlier files left.)
+        test: { name: 'timed', environment: 'node', globals: true, include: TIMED, fileParallelism: false, execArgv: ['--expose-gc'], sequence: { groupOrder: 1 } },
       },
     ],
   },

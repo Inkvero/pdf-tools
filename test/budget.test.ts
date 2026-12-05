@@ -96,6 +96,8 @@ describe('expensive small files, default limits', () => {
  * much the resident memory grew at most.
  */
 async function measure(bytes: Uint8Array): Promise<{ ms: number; gap: number; grew: number; complete: boolean | undefined }> {
+  // From a collected heap, when the runner exposes gc: what earlier tests left is not counted as growth.
+  (globalThis as { gc?: () => void }).gc?.();
   const base = process.memoryUsage().rss;
   let peak = base;
   let gap = 0;
