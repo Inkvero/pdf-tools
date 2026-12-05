@@ -20,6 +20,10 @@ const SCHEMAS = new Map<string, EInvoiceClaim['schema']>([
   ['urn:ferd:pdfa:CrossIndustryDocument:invoice:1p0#', 'zugferd-1.0'],
 ]);
 const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
+/** A language tag of the plain form: letters, then subtags of letters and digits, each of 1 to 8. */
+const LANGUAGE = /^[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*$/;
+/** A character outside printable ASCII, or one RFC 3986 allows nowhere in an address. One class: no backtracking. */
+const NOT_ADDRESS = /[^\x21-\x7e]|[<>"{}|\\^`]/;
 const XML_NAMESPACE = 'http://www.w3.org/XML/1998/namespace';
 const PROPERTIES = ['DocumentType', 'DocumentFileName', 'Version', 'ConformanceLevel'] as const;
 type Property = (typeof PROPERTIES)[number];
@@ -149,6 +153,8 @@ export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void
     /** For a property element: how many node elements it holds, and whether it has rdf:resource (then it holds none). */
     nodes: number;
     resource: boolean;
+    /** For a property element: it has property attributes (then it holds nothing). */
+    attributes: boolean;
     /** For a property element: text other than white space in it, and elements in it. */
     text: boolean;
     children: number;
@@ -204,7 +210,7 @@ export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void
         if (closed.role === 'rdf') inRdf -= 1;
         // A property element holds one of: text, one node element, nothing with rdf:resource, property elements
         // with parseType Resource; never two of them.
-        if (closed.role === 'property' && ((closed.resource && (closed.children > 0 || closed.text)) || (closed.children > 0 && closed.text))) return null;
+        if (closed.role === 'property' && (((closed.resource || closed.attributes) && (closed.children > 0 || closed.text)) || (closed.children > 0 && closed.text))) return null;
       }
       if (!content(text)) return null;
       continue;
@@ -245,6 +251,7 @@ export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void
     if (attrs.some((a) => a.uri === XML_NAMESPACE && a.local === 'base')) return null;
     const lang = attrs.find((a) => a.uri === XML_NAMESPACE && a.local === 'lang')?.value ?? parent?.lang ?? '';
     const parseType = attrs.find((a) => a.uri === RDF && a.local === 'parseType')?.value;
+    let propertyAttributes = false;
     // A property of parseType Literal (or any other than Resource): not a shape read here.
     if (parseType !== undefined && parseType !== 'Resource' && (parent?.role === 'node' || parent?.role === 'resource')) return null;
     const role: Open['role'] = isRdf(el, 'RDF')
@@ -264,6 +271,19 @@ export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void
     // property. Anything else in the RDF namespace (rdf:ID, rdf:nodeID, rdf:bagID, rdf:aboutEach, an rdf:li
     // attribute, rdf:parseType Literal, a node element where a property belongs) and unqualified attributes
     // (an unqualified about too: not every RDF/XML parser takes it) make it null.
+    // Inside rdf:RDF: language tags of the plain form, addresses in printable ASCII without the characters RFC 3986
+    // allows nowhere, no element without a namespace, no unqualified attribute (on rdf:RDF either).
+    if (role !== 'other') {
+      for (const a of attrs) {
+        if (a.uri === XML_NAMESPACE && a.local === 'lang' && !LANGUAGE.test(a.value)) return null;
+        if (a.uri === RDF && (a.local === 'about' || a.local === 'resource' || a.local === 'datatype')) {
+          const v = xmlValue(a.value, true);
+          if (v === null || NOT_ADDRESS.test(v)) return null;
+        }
+        if (role === 'rdf' && a.uri === null) return null;
+      }
+      if (role !== 'rdf' && el.uri === null) return null;
+    }
     if (role !== 'rdf' && role !== 'other') {
       const container = parent !== undefined && parent.uri === RDF && (parent.local === 'Bag' || parent.local === 'Seq' || parent.local === 'Alt');
       if (el.uri === RDF) {
@@ -279,6 +299,12 @@ export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void
       if (role === 'node' && parent?.role === 'property' && ++parent.nodes > 1) return null;
       if (role === 'node' && parent?.role === 'property' && parent.resource) return null;
       if (parseType === 'Resource' && attrs.some((a) => a.uri === RDF && a.local === 'resource')) return null;
+      // Property attributes (attributes of other namespaces than RDF and XML) only on an empty property element
+      // without parseType or datatype.
+      if ((role === 'property' || role === 'resource') && attrs.some((a) => a.uri !== RDF && a.uri !== XML_NAMESPACE && a.uri !== null)) {
+        if (parseType !== undefined || attrs.some((a) => a.uri === RDF && a.local === 'datatype')) return null;
+        propertyAttributes = true;
+      }
     }
     if (role === 'node') {
       // Any subject other than the document an absolute URI, so that it is never the document whatever the base.
@@ -312,7 +338,7 @@ export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void
       unbind(bound);
       if (!content(text)) return null;
     } else {
-      stack.push({ ...el, bound, about, role, lang, nodes: 0, resource: attrs.some((a) => a.uri === RDF && a.local === 'resource'), text: false, children: 0 });
+      stack.push({ ...el, bound, about, role, lang, nodes: 0, resource: attrs.some((a) => a.uri === RDF && a.local === 'resource'), attributes: propertyAttributes, text: false, children: 0 });
       if (role === 'rdf') inRdf += 1;
       if (!content(text)) return null;
     }

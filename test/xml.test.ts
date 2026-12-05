@@ -43,13 +43,17 @@ const WELL_FORMED: [string, string | Uint8Array, Check][] = [
   ['a prefixed root', '<inv:Invoice xmlns:inv="urn:example:invoice"><inv:Line/></inv:Invoice>', ok('Invoice', 'urn:example:invoice')],
   ['a default namespace', '<a xmlns="urn:example:y"><b/></a>', ok('a', 'urn:example:y')],
   ['an empty default namespace', '<a xmlns=""/>', ok('a')],
-  ['a namespace with references', '<a xmlns="urn:&#x61;&amp;b"/>', ok('a', 'urn:a&b')],
   ['the xml prefix', '<a xml:lang="de">x</a>', ok('a')],
   ['non-ASCII text and attribute values', '<cafe ete="ü">ß – 😀</cafe>', ok('cafe')],
   ['a byte order mark', new Uint8Array([0xef, 0xbb, 0xbf, ...Buffer.from('<a/>')]), ok('a')],
   ['an encoding declared in capitals', '<?xml version="1.0" encoding="UTF-8"?><a/>', ok('a')],
   ['prefixes bound on inner elements', '<a xmlns:p="urn:p"><b xmlns:q="urn:q"><p:c q:d="1"/></b></a>', ok('a')],
   ['a namespace with a percent escape and a fragment', '<a xmlns="http://example.com/a%20b#c"/>', ok('a', 'http://example.com/a%20b#c')],
+  ['a namespace name of 2 048 bytes', `<a xmlns="urn:${'x'.repeat(2044)}"/>`, ok('a', `urn:${'x'.repeat(2044)}`)],
+  ['names of 1 024 bytes', `<${'a'.repeat(1024)} ${'b'.repeat(1024)}="1"/>`, ok('a'.repeat(1024))],
+  ['200 levels of nesting', `${'<a>'.repeat(200)}${'</a>'.repeat(200)}`, ok('a')],
+  ['1 024 attributes on one element', `<a ${Array.from({ length: 1024 }, (_, i) => `b${i}="1"`).join(' ')}/>`, ok('a')],
+  ['an xml:id that is a name', '<a xml:id="a1"/>', ok('a')],
   ['the xml prefix on an inner attribute', '<a><b xml:lang="de"/></a>', ok('a')],
   [']] and > in text', '<a>]] > ] ]></a>'.replace(']]>', ']] >'), ok('a')],
   ['character references beyond the BMP', '<a>&#x1F600;&#128512;</a>', ok('a')],
@@ -140,6 +144,20 @@ const MALFORMED: [string, string | Uint8Array, Check][] = [
   ['a namespace with white space', '<p:a xmlns:p="urn:a\tb\r\nc"/>', BAD],
   ['a namespace with a character reference to a tab', '<a xmlns="urn:a&#9;b"/>', BAD],
   ['a namespace with a bad percent escape', '<a xmlns="urn:%zz"/>', BAD],
+  ['a namespace with a character RFC 3986 does not allow', '<a xmlns="urn:[x]"/>', BAD],
+  ['a namespace with an empty scheme', '<a xmlns:p=":x"/>', BAD],
+  ['a namespace with a reference', '<a xmlns="urn:&#x41;"/>', BAD],
+  ['a namespace with references', '<a xmlns="urn:&#x61;&amp;b"/>', BAD],
+  ['a namespace name of 2 049 bytes', `<a xmlns="urn:${'x'.repeat(2045)}"/>`, BAD],
+  ['an element name of 1 025 bytes', `<${'a'.repeat(1025)}/>`, BAD],
+  ['an attribute name of 1 025 bytes', `<a ${'b'.repeat(1025)}="1"/>`, BAD],
+  ['201 levels of nesting', `${'<a>'.repeat(201)}${'</a>'.repeat(201)}`, BAD],
+  ['1 025 attributes on one element', `<a ${Array.from({ length: 1025 }, (_, i) => `b${i}="1"`).join(' ')}/>`, BAD],
+  ['an xml:id that is not a name', '<a xml:id="1"/>', BAD],
+  ['an xml:id with a colon', '<a xml:id="p:a"/>', BAD],
+  ['a prefix used after the element that bound it has ended', '<r><a xmlns:p="urn:p"></a><p:b/></r>', BAD],
+  ['a prefix used after the empty element that bound it', '<r><a xmlns:p="urn:p"/><p:b/></r>', BAD],
+  ['a processing instruction target with a colon', '<?a:b x?><r/>', BAD],
   ['the xml prefix bound to another namespace', '<a xmlns:xml="urn:x"/>', BAD],
   ['the xmlns namespace bound', '<a xmlns:p="http://www.w3.org/2000/xmlns/"/>', BAD],
   ['a processing instruction target outside ASCII', '<a><?pé x?></a>', BAD],
@@ -199,9 +217,9 @@ describe('which files are checked', () => {
 });
 
 describe('the XML check, bounded', () => {
-  it('100 000 levels of nesting', async () => {
+  it('100 000 levels of nesting: outside the subset read, refused at once', async () => {
     const deep = `${'<a>'.repeat(100_000)}${'</a>'.repeat(100_000)}`;
-    expect(await check(deep)).toEqual(ok('a'));
+    expect(await check(deep)).toEqual(BAD);
     expect(await check(`${'<a>'.repeat(100_000)}${'</a>'.repeat(99_999)}`)).toEqual(BAD);
   });
 
@@ -288,6 +306,17 @@ function stricterByDesign(text: string): boolean {
   const markup = text.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g, '');
   const names = [...markup.matchAll(/<\??\/?([^ \t\r\n/>?]+)/g), ...markup.matchAll(/<[^>]*?[ \t\r\n]([^ \t\r\n=<>"']+)[ \t\r\n]*=/g)].map((m) => m[1]);
   if (names.some((n) => !/^[A-Za-z_][A-Za-z0-9._-]*$/.test(n))) return true;
+  // Limits: depth, name length, attributes per element; xml:id a name; namespace names without references.
+  let depth = 0;
+  for (const m of markup.matchAll(/<(\/?)[^!?][^>]*?(\/?)>/g)) {
+    if (m[1]) depth -= 1;
+    else if (!m[2]) depth += 1;
+    if (depth > 200) return true;
+  }
+  if (names.some((n) => n.length > 1024)) return true;
+  if ([...markup.matchAll(/<[^>]*>/g)].some((t) => (t[0].match(/=/g) ?? []).length > 1024)) return true;
+  if ([...markup.matchAll(/xml:id[ \t\r\n]*=[ \t\r\n]*("([^"]*)"|'([^']*)')/g)].some((m) => !/^[A-Za-z_][A-Za-z0-9._-]*$/.test(m[2] ?? m[3]))) return true;
+  if ([...markup.matchAll(/xmlns(?::[^ \t\r\n=]*)?[ \t\r\n]*=[ \t\r\n]*("([^"]*)"|'([^']*)')/g)].some((m) => (m[2] ?? m[3]).includes('&') || (m[2] ?? m[3]).length > 2048 || /[[\]]/.test(m[2] ?? m[3]) || (m[2] ?? m[3]).startsWith(':'))) return true;
   // Namespace names: URI references in ASCII only.
   if ([...markup.matchAll(/xmlns(?::[^ \t\r\n=]*)?[ \t\r\n]*=[ \t\r\n]*("([^"]*)"|'([^']*)')/g)].some((m) => !/^(?:[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=]|%[0-9A-Fa-f]{2})*$/.test(unref(m[2] ?? m[3])))) return true;
   const rootTag = /<([^\s/>!?]+)([^>]*)>/.exec(text.replace(/<!--[^]*?-->|<\?[^]*?\?>/g, ''));

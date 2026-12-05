@@ -2116,6 +2116,8 @@ describe('the e-invoice declaration is read only from the subset of XML every pa
     ['one byte order mark', bytes([0xef, 0xbb, 0xbf], packet())],
     ['an encoding declared UTF-8 in capitals', `<?xml version="1.0" encoding="UTF-8"?>${packet()}`],
     ['a comment and a processing instruction outside rdf:RDF', `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>${packet(desc, '', '<!--c-->', '<?pi x?>')}<?xpacket end="w"?>`],
+    ['xml:lang x-default and de-CH inside rdf:RDF', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:Note xml:lang="x-default">x</fx:Note><fx:Note2 xml:lang="de-CH">y</fx:Note2></rdf:Description>`)],
+    ['an rdf:resource in printable ASCII, and property attributes on an empty property', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:Other rdf:resource="urn:u"/><fx:More fx:a="1"/></rdf:Description>`)],
     ['text values outside ASCII', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:DocumentFileName>facturé.xml</fx:DocumentFileName></rdf:Description>`)],
   ])('%s: read', async (_name, xmp) => {
     expect((await read(xmp))?.documentType).toBe('INVOICE');
@@ -2137,6 +2139,18 @@ describe('the e-invoice declaration is read only from the subset of XML every pa
     ['a no-break space in a node element', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}">\u00a0<fx:DocumentType>INVOICE</fx:DocumentType></rdf:Description>`)],
     ['an unbound prefix outside rdf:RDF', packet(desc, '', '<un:a/>')],
     ['two attributes with one expanded name outside rdf:RDF', packet(desc, '', '<x:a xmlns:p="urn:p" xmlns:q="urn:p" p:b="1" q:b="2"/>')],
+    ['an empty xml:lang inside rdf:RDF', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:Note xml:lang="">x</fx:Note></rdf:Description>`)],
+    ['an xml:lang that is not a language tag', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:Note xml:lang="a_b">x</fx:Note></rdf:Description>`)],
+    ['an xml:lang with a subtag of 9 letters', packet(desc, ' xml:lang="abcdefghi"')],
+    ['an rdf:about with a space on another node', packet(`${desc}<rdf:Description rdf:about="urn:a&#x20;b"/>`)],
+    ['an rdf:resource with a vertical bar', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:Other rdf:resource="urn:a|b"/></rdf:Description>`)],
+    ['an rdf:datatype with a space', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:Note rdf:datatype="a b">x</fx:Note></rdf:Description>`)],
+    ['a node element without a namespace', packet(`${desc}<Description xmlns="" rdf:about=""/>`)],
+    ['an unqualified attribute on rdf:RDF', packet(desc, ' foo="1"')],
+    ['property attributes on a property with text', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:Other fx:a="1">t</fx:Other></rdf:Description>`)],
+    ['property attributes on a property with a node', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:Other fx:a="1"><rdf:Description/></fx:Other></rdf:Description>`)],
+    ['property attributes with parseType Resource', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:Other fx:a="1" rdf:parseType="Resource"/></rdf:Description>`)],
+    ['property attributes with a datatype', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:Other fx:a="1" rdf:datatype="urn:t"/></rdf:Description>`)],
   ])('%s: no declaration', async (_name, xmp) => {
     expect(await read(xmp)).toBeNull();
   });

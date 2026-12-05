@@ -25,8 +25,21 @@ const NAME = /[A-Za-z_:][A-Za-z0-9._:-]*/y;
 /** A qualified name in the subset read: one or two parts, each starting with a letter or `_`. */
 const QNAME = /^[A-Za-z_][A-Za-z0-9._-]*(?::[A-Za-z_][A-Za-z0-9._-]*)?$/;
 const XMLNS_NAMESPACE = 'http://www.w3.org/2000/xmlns/';
-/** A namespace name in the subset read: a URI reference in ASCII (no white space, `%` only before two hex digits). */
-const URI = /^(?:[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=]|%[0-9A-Fa-f]{2})*$/;
+/**
+ * A character not allowed in a namespace name of the subset read: outside printable ASCII, or one RFC 3986 allows
+ * nowhere in a URI (space, `<`, `>`, `"`, `{`, `}`, `|`, `\`, `^`, a backquote, and the brackets, which this check
+ * does not tell apart from their use in an address). One character class: no backtracking, whatever the length.
+ */
+const NOT_URI = /[^\x21-\x7e]|[<>"{}|\\^`[\]]/;
+/** A `%` not followed by two hex digits. */
+const BAD_ESCAPE = /%(?![0-9A-Fa-f]{2})/;
+/** Limits of the subset read, well above what producers write: bytes of a namespace name as written, of a name, levels of nesting, attributes of one element. */
+const MAX_NAMESPACE = 2048;
+const MAX_NAME = 1024;
+const MAX_DEPTH = 200;
+const MAX_ATTRIBUTES = 1024;
+/** An xml:id: a name without a colon. */
+const ID = /^[A-Za-z_][A-Za-z0-9._-]*$/;
 /** A character that is not a Char. */
 const ILLEGAL = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
 /** The XML declaration: version 1.0, then optional encoding and standalone, in this order. */
@@ -241,7 +254,7 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
     // A start tag. After the root element has ended, no other may start.
     if (rooted && open.length === 0) return notWellFormed();
     const tag = name(i + 1);
-    if (!tag || !QNAME.test(tag)) return notWellFormed();
+    if (!tag || tag.length > MAX_NAME || !QNAME.test(tag) || open.length >= MAX_DEPTH) return notWellFormed();
     let j = i + 1 + tag.length;
     /** The namespace declarations of this element. */
     let declared: [string, string][] | null = null;
@@ -262,7 +275,7 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
       // Attributes are separated by whitespace.
       if (j === before) return notWellFormed();
       const key = name(j);
-      if (!key || !QNAME.test(key) || names.has(key)) return notWellFormed();
+      if (!key || key.length > MAX_NAME || !QNAME.test(key) || names.has(key) || names.size >= MAX_ATTRIBUTES) return notWellFormed();
       names.add(key);
       j = skipSpace(j + key.length);
       if (text.charCodeAt(j) !== 0x3d) return notWellFormed();
@@ -273,15 +286,20 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
       if (close < 0) return notWellFormed();
       if (!(yield* contentOk(text, j + 1, close, true, due))) return notWellFormed();
       if (!rooted) values.set(key, text.slice(j + 1, close));
-      if (key === 'xmlns' || key.startsWith('xmlns:')) (declared ??= []).push([key === 'xmlns' ? '' : key.slice(6), text.slice(j + 1, close)]);
+      if (key === 'xmlns' || key.startsWith('xmlns:')) {
+        // A namespace name: at most MAX_NAMESPACE bytes as written, with no reference in it (decided before any is expanded).
+        if (close - j - 1 > MAX_NAMESPACE || text.indexOf('&', j + 1) < close && text.indexOf('&', j + 1) >= 0) return notWellFormed();
+        (declared ??= []).push([key === 'xmlns' ? '' : key.slice(6), text.slice(j + 1, close)]);
+      }
+      if (key === 'xml:id' && !ID.test(text.slice(j + 1, close))) return notWellFormed();
       j = close + 1;
     }
     // Namespaces, on every element: the declarations kept to the rules for xml and xmlns, every prefix used bound,
     // no two attributes with one expanded name.
     let prefixes: string[] | null = null;
     for (const [prefix, raw] of declared ?? []) {
-      const uri = xmlValue(raw, true);
-      if (uri === null || !URI.test(uri) || prefix === 'xmlns' || (prefix !== '' && uri === '') || uri === XMLNS_NAMESPACE || (uri === XML_NAMESPACE) !== (prefix === 'xml')) {
+      const uri = raw;
+      if (NOT_URI.test(uri) || BAD_ESCAPE.test(uri) || uri.startsWith(':') || prefix === 'xmlns' || (prefix !== '' && uri === '') || uri === XMLNS_NAMESPACE || (uri === XML_NAMESPACE) !== (prefix === 'xml')) {
         unbind(prefixes);
         return notWellFormed();
       }
