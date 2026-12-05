@@ -12,7 +12,7 @@
 
 import type { EInvoiceClaim } from './types.ts';
 import { OverBudget, Scan } from './scan.ts';
-import { checkXml, decodeText, xmlValue } from './xml.ts';
+import { checkText, decodeText, xmlValue } from './xml.ts';
 
 /** The namespaces of the invoice properties, compared exactly: Factur-X 1.0 and ZUGFeRD 2.1 and later share one. */
 const SCHEMAS = new Map<string, EInvoiceClaim['schema']>([
@@ -31,6 +31,11 @@ const RAW_SPACE = /[\t\n\r]/;
 const NOT_ADDRESS = /[^\x21-\x7e]|[<>"{}|\\^`]/;
 const XML_NAMESPACE = 'http://www.w3.org/XML/1998/namespace';
 const PROPERTIES = ['DocumentType', 'DocumentFileName', 'Version', 'ConformanceLevel'] as const;
+/**
+ * The longest value, as written, the reading decodes (a namespace name, rdf:about, rdf:resource, rdf:datatype, a
+ * property of the declaration): a longer one gives no declaration, decided before it is decoded.
+ */
+const MAX_VALUE = 4096;
 const PROPERTY_NAMES: ReadonlySet<string> = new Set(PROPERTIES);
 type Property = (typeof PROPERTIES)[number];
 
@@ -91,13 +96,18 @@ export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void
   // checked on every element, within its limits.
   const xmp = decodeText(packet);
   if (xmp === null) return null;
-  const xml = yield* checkXml(packet, checkpoint);
-  if (!xml.wellFormed) return null;
   // All reading of the packet's text goes through one Scan (see scan.ts): charged, yielding as the work is done,
   // and ending with no declaration past the work budget.
   const scan = new Scan(xmp, checkpoint);
   seen?.(scan);
   try {
+    // No invoice namespace written out in the packet: no declaration, and nothing to parse. (One written with a
+    // character reference gives none either: a conservative null.)
+    const n = xmp.length;
+    if (![...SCHEMAS.keys()].some((uri) => scan.find(uri, 0, n) >= 0)) return null;
+    // (The packet's text is decoded once, for the check and for the reading.)
+    const xml = yield* checkText(xmp, checkpoint);
+    if (!xml.wellFormed) return null;
     return yield* claim(scan);
   } catch (error) {
     if (error instanceof OverBudget) return null;
@@ -108,9 +118,6 @@ export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void
 function* claim(scan: Scan): Generator<void, EInvoiceClaim | null, void> {
   const xmp = scan.text;
   const n = xmp.length;
-  // No invoice namespace written out in the packet: no declaration, and nothing to parse. (One written with a
-  // character reference gives none either: a conservative null.)
-  if (![...SCHEMAS.keys()].some((uri) => scan.find(uri, 0, n) >= 0)) return null;
   // The tags, one at a time with the text after each, read one ahead: nothing is kept per tag.
   let i = 0;
   /** The next tag and the text after it; MARK for a run of comments and processing instructions; null at the end, or for something not read. */
@@ -237,7 +244,7 @@ function* claim(scan: Scan): Generator<void, EInvoiceClaim | null, void> {
     const bound: string[] = [];
     for (const [k, v] of tag.attributes) {
       if (k === 'xmlns' || k.startsWith('xmlns:')) {
-        const uri = yield* xmlValue(v, true, scan);
+        const uri = v.length > MAX_VALUE ? null : yield* xmlValue(v, true, scan);
         if (uri === null) return null;
         const prefix = k === 'xmlns' ? '' : scan.part(k, 6);
         let list = scope.get(prefix);
@@ -296,7 +303,7 @@ function* claim(scan: Scan): Generator<void, EInvoiceClaim | null, void> {
     if (role !== 'other') {
       for (const a of attrs) {
         if (a.uri === RDF && (a.local === 'about' || a.local === 'resource' || a.local === 'datatype')) {
-          const v = yield* xmlValue(a.value, true, scan);
+          const v = a.value.length > MAX_VALUE ? null : yield* xmlValue(a.value, true, scan);
           if (v === null || scan.fits(NOT_ADDRESS, v, v.length)) return null;
         }
         if (role === 'rdf' && a.uri === null) return null;
@@ -344,7 +351,7 @@ function* claim(scan: Scan): Generator<void, EInvoiceClaim | null, void> {
         if (!schema) continue;
         // A value as written with a raw tab or end of line: not every RDF/XML parser normalises it.
         if (PROPERTY_NAMES.has(a.local) && scan.fits(RAW_SPACE, a.value, a.value.length)) return null;
-        if (!add(schema, a.local, yield* xmlValue(a.value, true, scan), lang)) return null;
+        if (a.value.length > MAX_VALUE || !add(schema, a.local, yield* xmlValue(a.value, true, scan), lang)) return null;
       }
     }
     if (parent?.about) {
@@ -353,7 +360,7 @@ function* claim(scan: Scan): Generator<void, EInvoiceClaim | null, void> {
         // A plain value: the text up to the matching end tag, nothing in between, no attribute but xml:lang, and no
         // raw carriage return (not every RDF/XML parser turns it into a line feed).
         const plain = !tag.selfClosing && following?.tag.name === `/${tag.name}` && attrs.every((a) => a.uri === XML_NAMESPACE && a.local === 'lang');
-        if (!plain || scan.index(text, '\r') >= 0 || !add(schema, el.local, yield* xmlValue(text, false, scan), lang)) return null;
+        if (!plain || text.length > MAX_VALUE || scan.index(text, '\r') >= 0 || !add(schema, el.local, yield* xmlValue(text, false, scan), lang)) return null;
       }
     }
     if (parent?.role === 'property') parent.children += 1;

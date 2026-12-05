@@ -2128,6 +2128,7 @@ describe('the e-invoice declaration is read only from the subset of XML the chec
     ['a tab written as a reference in a property attribute', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}" fx:DocumentType="INVOICE" fx:Version="1&#9;0"/>`)],
     ['xml:lang x-default and de-CH inside rdf:RDF', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:Note xml:lang="x-default">x</fx:Note><fx:Note2 xml:lang="de-CH">y</fx:Note2></rdf:Description>`)],
     ['an rdf:resource in printable ASCII, and property attributes on an empty property', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:Other rdf:resource="urn:u"/><fx:More fx:a="1"/></rdf:Description>`)],
+    ['a property value of 4 096 characters', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:Version>${'1'.repeat(4096)}</fx:Version></rdf:Description>`)],
     ['text values outside ASCII', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:DocumentFileName>facturé.xml</fx:DocumentFileName></rdf:Description>`)],
   ])('%s: read', async (_name, xmp) => {
     expect((await read(xmp))?.documentType).toBe('INVOICE');
@@ -2151,6 +2152,8 @@ describe('the e-invoice declaration is read only from the subset of XML the chec
     ['two attributes with one expanded name outside rdf:RDF', packet(desc, '', '<x:a xmlns:p="urn:p" xmlns:q="urn:p" p:b="1" q:b="2"/>')],
     ['a raw CR in a property value', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE\r\nX</fx:DocumentType></rdf:Description>`)],
     ['a raw tab in a property value written as an attribute', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}" fx:DocumentType="IN\tVOICE"/>`)],
+    ['a raw carriage return in a property value written as an attribute', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}" fx:DocumentType="IN\rVOICE"/>`)],
+    ['a property value of 4 097 characters', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>${'x'.repeat(4097)}</fx:DocumentType></rdf:Description>`)],
     ['a raw line feed in a property value written as an attribute', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}" fx:DocumentType="IN\nVOICE"/>`)],
     ['an xml:lang that is not a language tag on x:xmpmeta', packet(desc, '', '', '').replace('<x:xmpmeta ', '<x:xmpmeta xml:lang="a_b" ')],
     ['an xml:lang starting with a digit', packet(desc, ' xml:lang="1a"')],

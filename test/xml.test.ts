@@ -55,6 +55,10 @@ const WELL_FORMED: [string, string | Uint8Array, Check][] = [
   ['1 024 attributes on one element', `<a ${Array.from({ length: 1024 }, (_, i) => `b${i}="1"`).join(' ')}/>`, ok('a')],
   ['an xml:id that is a name', '<a xml:id="a1"/>', ok('a')],
   ['a processing instruction target of 1 024 bytes', `<?${'p'.repeat(1024)} x?><a/>`, ok('a')],
+  ['a character reference with leading zeros', '<a>&#000000065;</a>', ok('a')],
+  ['a character reference of 64 characters as written', `<a>&#${'0'.repeat(61)}65;</a>`, ok('a')],
+  ['an XML declaration of 256 characters', `<?xml version="1.0"${' '.repeat(256 - 21)}?><a/>`, ok('a')],
+  ['a character outside the BMP across the boundary of a check step', `<a>${'x'.repeat(65_536 - 4)}\u{1F600}</a>`, ok('a')],
   ['the xml prefix on an inner attribute', '<a><b xml:lang="de"/></a>', ok('a')],
   [']] and > in text', '<a>]] > ] ]></a>'.replace(']]>', ']] >'), ok('a')],
   ['character references beyond the BMP', '<a>&#x1F600;&#128512;</a>', ok('a')],
@@ -146,6 +150,8 @@ const MALFORMED: [string, string | Uint8Array, Check][] = [
   ['a namespace with a character reference to a tab', '<a xmlns="urn:a&#9;b"/>', BAD],
   ['a namespace with a bad percent escape', '<a xmlns="urn:%zz"/>', BAD],
   ['a namespace with a percent escape of one hex digit', '<a xmlns="urn:%4"/>', BAD],
+  ['a character reference of 65 characters as written', `<a>&#${'0'.repeat(62)}65;</a>`, BAD],
+  ['an XML declaration of 257 characters', `<?xml version="1.0"${' '.repeat(257 - 21)}?><a/>`, BAD],
   ['a namespace with a space', '<a xmlns="urn:a b"/>', BAD],
   ['a processing instruction target of 1 025 bytes', `<?${'p'.repeat(1025)} x?><a/>`, BAD],
   ['a namespace with a character RFC 3986 does not allow', '<a xmlns="urn:[x]"/>', BAD],
@@ -310,6 +316,8 @@ function stricterByDesign(text: string): boolean {
   const markup = text.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g, '');
   const names = [...markup.matchAll(/<\??\/?([^ \t\r\n/>?]+)/g), ...markup.matchAll(/<[^>]*?[ \t\r\n]([^ \t\r\n=<>"']+)[ \t\r\n]*=/g)].map((m) => m[1]);
   if (names.some((n) => !/^[A-Za-z_][A-Za-z0-9._-]*$/.test(n))) return true;
+  // Limits: references and the declaration in characters as written.
+  if (/&[^;&]{65,};/.test(text) || decl.length > 256) return true;
   // Limits: depth, name length, attributes per element; xml:id a name; namespace names without references.
   let depth = 0;
   for (const m of markup.matchAll(/<(\/?)[^!?][^>]*?(\/?)>/g)) {

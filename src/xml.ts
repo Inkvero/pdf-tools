@@ -121,28 +121,35 @@ function* contentOk(scan: Scan, from: number, to: number, attribute: boolean): G
 export function* xmlValue(raw: string, attribute: boolean, scan: Scan): Generator<void, string | null, void> {
   // Most values hold nothing to decode or normalise.
   if (!scan.fits(attribute ? TO_NORMALISE : TO_DECODE, raw, raw.length)) return raw;
-  let out = '';
+  // The result is built from runs: each unchanged run taken whole, each replacement added, all joined once.
+  const parts: string[] = [];
+  let run = 0;
   for (let k = 0; k < raw.length; k += 1) {
     scan.charge(1);
     if (scan.due()) yield;
     const c = raw.charCodeAt(k);
+    let replaced: string | null;
+    const from = k;
     if (c === 0x26) {
       const semi = scan.index(scan.part(raw, k + 1, Math.min(raw.length, k + 2 + MAX_REFERENCE)), ';');
-      const ch = semi < 0 ? null : referenced(scan.part(raw, k + 1, k + 1 + semi), scan);
-      if (ch === null) return null;
-      out += ch;
+      replaced = semi < 0 ? null : referenced(scan.part(raw, k + 1, k + 1 + semi), scan);
+      if (replaced === null) return null;
       k += 1 + semi;
     } else if (c === 0x0d) {
       // An end of line is one line feed, CR LF included.
       if (raw.charCodeAt(k + 1) === 0x0a) k += 1;
-      out += attribute ? ' ' : '\n';
+      replaced = attribute ? ' ' : '\n';
     } else if (attribute && (c === 0x0a || c === 0x09)) {
-      out += ' ';
+      replaced = ' ';
     } else {
-      out += String.fromCharCode(c);
+      continue;
     }
+    if (from > run) parts.push(scan.part(raw, run, from));
+    parts.push(replaced);
+    run = k + 1;
   }
-  return out;
+  if (run < raw.length) parts.push(scan.part(raw, run));
+  return parts.join('');
 }
 /** The longest run of plain content read at once (the checkpoint comes between runs). */
 const PLAIN_RUN = 1 << 14;
@@ -160,6 +167,11 @@ const CHUNK = 1 << 16;
 export function* checkXml(bytes: Uint8Array, checkpoint: () => void, seen?: (scan: Scan) => void): Generator<void, XmlCheck, void> {
   const text = decodeText(bytes);
   if (text === null) return notWellFormed();
+  return yield* checkText(text, checkpoint, seen);
+}
+
+/** The well-formedness of a document already decoded by decodeText (see checkXml). */
+export function* checkText(text: string, checkpoint: () => void, seen?: (scan: Scan) => void): Generator<void, XmlCheck, void> {
   const scan = new Scan(text, checkpoint);
   seen?.(scan);
   try {

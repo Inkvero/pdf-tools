@@ -63,15 +63,57 @@ describe('the work of the XML check and the XMP reading: charged, bounded, linea
   });
 });
 
+/** Methods that read or search a string; outside the Scan only on the allowed lines below. */
+const METHODS = 'indexOf|lastIndexOf|includes|search|match|matchAll|replace|replaceAll|split|slice|substring|substr|test|exec|startsWith|endsWith|charCodeAt|codePointAt|charAt|at|trim|trimStart|trimEnd|toLowerCase|toUpperCase|normalize|padStart|padEnd|call|apply|localeCompare|concat|repeat';
+/** Names the two files give to strings of the text. */
+const STRINGS = 'xmp|text|raw|s|value|v|t|name|tag|key|uri|ref|digits|target|qname|local|prefix|packet';
+
+/** The lines of `source` (comments removed, a call split over lines joined) that read a string other than through the Scan. */
+function rawReads(source: string): string[] {
+  const src = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '').replace(/\s+(\??\.)/g, '$1');
+  const lineOf = (i: number): string => src.slice(src.lastIndexOf('\n', i) + 1, src.indexOf('\n', i) < 0 ? undefined : src.indexOf('\n', i)).trim();
+  const hits: string[] = [];
+  for (const m of src.matchAll(new RegExp(`(\\??\\.)(${METHODS})\\(`, 'g'))) {
+    // `scan.method(` is the Scan itself; `.at(-1)` reads the last entry of an array.
+    if (/(^|[^\w.$])scan$/.test(src.slice(0, m.index))) continue;
+    if (m[2] === 'at' && src.startsWith('(-1)', m.index + m[0].length - 1)) continue;
+    hits.push(lineOf(m.index));
+  }
+  const others = [new RegExp(`\\b(${STRINGS})\\s*\\[`, 'g'), new RegExp(`\\.\\.\\.\\s*(${STRINGS})\\b`, 'g'), /\bArray\.from\(/g, /\bnew RegExp\(/g, new RegExp(`for\\s*\\(\\s*(?:const|let|var)\\s+\\w+\\s+of\\s+(?:${STRINGS})\\s*\\)`, 'g')];
+  for (const re of others) for (const m of src.matchAll(re)) hits.push(lineOf(m.index));
+  return hits;
+}
+
+/** Lines allowed to read a string directly, each on a string already taken through the Scan and short. */
+const ALLOWED: [RegExp, string][] = [
+  [/^if \(ref\.startsWith\('#'\)\) \{$|^const hex = ref\.startsWith\('#x'\);$/, 'a reference, at most 64 characters, taken'],
+  [/^while \(first < digits\.length - 1 && digits\.charCodeAt\(first\) === 0x30\) first \+= 1;$/, 'the digits of a reference, at most 64'],
+  [/^const c = raw\.charCodeAt\(k\);$|^if \(raw\.charCodeAt\(k \+ 1\) === 0x0a\) k \+= 1;$/, 'xmlValue: one character per step, each charged before it is read'],
+  [/^const qualified = \(s: string\): boolean => \(s\.charCodeAt\(0\) !== 0x3a/, 'one character of a name'],
+  [/^const encoding = \(m\[1\] \?\? m\[2\]\)\?\.toLowerCase\(\);$/, 'an encoding name inside a declaration of at most 256 characters'],
+  [/target\.toLowerCase\(\) === 'xml'/, 'a processing-instruction target of at most 1 024 bytes'],
+  [/(key|k|tag)\.startsWith\('xmlns:'\)/, 'a name of at most 1 024 bytes, six characters compared'],
+  [/uri\.startsWith\(':'\)/, 'a namespace name of at most 2 048 bytes, one character compared'],
+  [/^if \(v !== null && v !== v\.trim\(\)\) return null;$/, 'a namespace name of at most 2 048 bytes'],
+  [/scan\.take\(lt \+ 2, end\)\.trim\(\)/, 'an end tag, taken and charged'],
+  [/^if \(tag\.name\.startsWith\('\/'\)\) \{$/, 'a tag name, taken and charged, one character compared'],
+];
+
 describe('the text is read only through the Scan', () => {
-  it('src/xml.ts and src/xmp.ts make no search, slice or pattern call of their own', () => {
+  it('src/xml.ts and src/xmp.ts read no string directly but on the allowed lines', () => {
     for (const file of ['../src/xml.ts', '../src/xmp.ts']) {
-      const source = readFileSync(new URL(file, import.meta.url), 'utf8')
-        .replace(/\/\*[\s\S]*?\*\//g, '')
-        .replace(/\/\/.*$/gm, '');
-      const raw = [...source.matchAll(/(\w+)\.(indexOf|lastIndexOf|includes|search|match|matchAll|replace|replaceAll|split|slice|substring|substr|test|exec)\(/g)].filter((m) => m[1] !== 'scan');
-      expect(raw.map((m) => m[0]), file).toEqual([]);
+      const raw = rawReads(readFileSync(new URL(file, import.meta.url), 'utf8')).filter((line) => !ALLOWED.some(([re]) => re.test(line)));
+      expect(raw, file).toEqual([]);
     }
+  });
+
+  it.each([
+    "xmp.indexOf('<', i)", "scan.text.indexOf('<', i)", 'text.slice(a, b)', "scan.take(0, n).indexOf(';')", "xmp?.indexOf('<')", '/[<]/.test(xmp)', 'RE.exec(xmp)',
+    "xmp['indexOf']('<')", "String.prototype.indexOf.call(xmp, '<')", "xmp.startsWith('<', i)", "xmp.endsWith('>')", 'while (xmp.charCodeAt(i) !== 60) i++',
+    'for (const c of xmp) {}', "xmp[i] === '<'", 'xmp.at(i)', 'xmp.trim()', 'xmp.toLowerCase()', 'xmp.codePointAt(i)', '[...xmp].length', 'Array.from(xmp)',
+    '(xmp).slice(1)', 'xmp\n.slice(1)', 'xmp .slice(1)', "scan.text.split('<')", "new RegExp('<').test(xmp)",
+  ])('the guard catches %j', (line) => {
+    expect(rawReads(line).length).toBeGreaterThan(0);
   });
 });
 
@@ -104,5 +146,18 @@ describe('the budget stops every way of reading the text', () => {
       expect(scan.count).toBeLessThanOrEqual(scan.budget + largest);
     }
     expect(thrown).toBeInstanceOf(OverBudget);
+  });
+});
+
+describe('past the budget the reading ends, failing closed', () => {
+  it('an XMP packet whose reading would pass the budget (properties full of references) gives no declaration', () => {
+    const value = '&#9;'.repeat(1000);
+    const doc = packet(`<fx:DocumentType>${value}</fx:DocumentType>`.repeat(50)).replace('<fx:DocumentType>INVOICE</fx:DocumentType>', '');
+    const scans: Scan[] = [];
+    expect(drive(eInvoiceClaim(bytes(doc), () => {}, (s) => scans.push(s)))).toBeNull();
+    expect(scans[0].count).toBeGreaterThan(scans[0].budget);
+    // The same packet with half as many references per property stays within the budget and is read.
+    const half = packet(`<fx:DocumentType>${'&#9;'.repeat(500)}${'x'.repeat(2000)}</fx:DocumentType>`.repeat(50)).replace('<fx:DocumentType>INVOICE</fx:DocumentType>', '');
+    expect(drive(eInvoiceClaim(bytes(half), () => {}))).not.toBeNull();
   });
 });
