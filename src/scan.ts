@@ -19,7 +19,8 @@ export class Scan {
   /** The work charged so far. */
   count = 0;
   readonly text: string;
-  private readonly budget: number;
+  /** The work allowed: past it every method throws OverBudget. */
+  readonly budget: number;
   private readonly checkpoint: () => void;
   private next = STEP;
 
@@ -45,7 +46,7 @@ export class Scan {
 
   /** The character code at `i`. */
   code(i: number): number {
-    this.count += 1;
+    if ((this.count += 1) > this.budget) throw new OverBudget();
     return this.text.charCodeAt(i);
   }
 

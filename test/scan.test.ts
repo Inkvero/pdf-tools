@@ -5,7 +5,7 @@
 // so they assert work, not time.
 
 import { readFileSync } from 'node:fs';
-import { WORK_BASE, WORK_PER_CHAR, type Scan } from '../src/scan.ts';
+import { OverBudget, Scan, WORK_BASE, WORK_PER_CHAR } from '../src/scan.ts';
 import { checkXml } from '../src/xml.ts';
 import { eInvoiceClaim } from '../src/xmp.ts';
 import { FACTUR_X } from './support/attachments.ts';
@@ -72,5 +72,37 @@ describe('the text is read only through the Scan', () => {
       const raw = [...source.matchAll(/(\w+)\.(indexOf|lastIndexOf|includes|search|match|matchAll|replace|replaceAll|split|slice|substring|substr|test|exec)\(/g)].filter((m) => m[1] !== 'scan');
       expect(raw.map((m) => m[0]), file).toEqual([]);
     }
+  });
+});
+
+describe('the budget stops every way of reading the text', () => {
+  const text = 'abc de<f>&g; ]]x'.repeat(4);
+  const calls: [string, (s: Scan) => unknown, number][] = [
+    ['code', (s) => s.code(3), 1],
+    ['at', (s) => s.at('de', 4), 2],
+    ['find', (s) => s.find('x', 0, text.length), text.length],
+    ['take', (s) => s.take(0, 8), 8],
+    ['run', (s) => s.run(0, 8, () => true), 9],
+    ['spaces', (s) => s.spaces(3, 8), 9],
+    ['nameEnd', (s) => s.nameEnd(0, 8), 9],
+    ['plainEnd', (s) => s.plainEnd(0, 8), 9],
+    ['index', (s) => s.index('abcdef', 'f'), 6],
+    ['part', (s) => s.part('abcdef', 1, 5), 4],
+    ['match', (s) => s.match(/c/, 'abcdef', 16), 6],
+    ['fits', (s) => s.fits(/c/, 'abcdef', 16), 6],
+  ];
+
+  it.each(calls)('%s: called again and again, it ends with OverBudget, the count never far past the budget', (_name, call, largest) => {
+    const scan = new Scan(text, () => {});
+    let thrown: unknown;
+    for (let k = 0; k < 10_000_000 && thrown === undefined; k += 1) {
+      try {
+        call(scan);
+      } catch (error) {
+        thrown = error;
+      }
+      expect(scan.count).toBeLessThanOrEqual(scan.budget + largest);
+    }
+    expect(thrown).toBeInstanceOf(OverBudget);
   });
 });
