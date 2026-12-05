@@ -89,8 +89,8 @@ export function canonicalHeader(b: Uint8Array, at: number): boolean {
 }
 
 /**
- * Whether the text of one object from `from` (after its header, or a trailer after its keyword) to `to` is in the
- * canonical form, up to `endobj`, `stream` or the end of the outermost dictionary of a trailer: white space only
+ * Whether the text from `from` to `to` (the header of numbers of an object stream, or a trailer after its keyword,
+ * up to the end of its outermost dictionary) is in the canonical form: white space only
  * space, LF and CR, in runs of at most MAX_SPACE bytes; at most MAX_COMMENTS short comments; every number in its plain form; every reference
  * `num gen R` with one space between its parts and the numbers in plain digits.
  */
@@ -177,9 +177,7 @@ export function canonicalText(b: Uint8Array, from: number, to: number, trailer =
       n1s = n2s = -1;
       continue;
     }
-    // A keyword: the end of the object, or true, false, null.
-    const word = Buffer.from(b.buffer, b.byteOffset + start, i - start).toString('latin1');
-    if (word === 'endobj' || word === 'stream') return true;
+    // A keyword (true, false, null).
     n1s = n2s = -1;
   }
   return !trailer;
