@@ -1154,6 +1154,17 @@ describe('the canonical form of everything read on the way to the files', () => 
     expect((await report(rebuildTable(body.replaceAll('/Length ', '/Length\r\n')))).files.complete).toBe(true);
   });
 
+  it('white space after endstream is not part of the form, which ends at stream: complete', async () => {
+    const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'a.xml' }] })).toString('latin1');
+    const body = t.slice(0, t.lastIndexOf('\nxref\n') + 1);
+    expect((await report(rebuildTable(body.replaceAll('endstream', `endstream${' '.repeat(9)}`)))).files.complete).toBe(true);
+  });
+
+  it('numbers glued together: not complete', async () => {
+    expect((await report(edited('/Type /Filespec', '/Type /Filespec /X [1.2.3]'))).files.complete).toBe(false);
+    expect((await report(edited('/Type /Filespec', '/Type /Filespec /X [5null]'))).files.complete).toBe(false);
+  });
+
   it('a plain dictionary as the last object before the cross-reference table: complete', async () => {
     const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'a.xml' }] })).toString('latin1');
     const r = await report(rebuildTable(`${t.slice(0, t.lastIndexOf('\nxref\n') + 1)}90 0 obj\n<< /A 1 >>\nendobj\n`));
