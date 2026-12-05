@@ -9,6 +9,7 @@ import { SaxesParser } from 'saxes';
 import { open, type EmbeddedFile, type OpenOptions } from '../src/index.ts';
 import { attachmentDoc, type Attachment } from './support/attachments.ts';
 import { expectCode } from './support/tools.ts';
+import { allowance, sample, slowdown } from './support/pace.ts';
 
 type Check = EmbeddedFile['xml'];
 
@@ -184,9 +185,11 @@ describe('the XML check, bounded', () => {
   it('a flat document of 19 MB within the default time limit', async () => {
     const item = '<item id="1" kind="x">text &amp; more</item>\n';
     const doc = `<?xml version="1.0"?><list xmlns="urn:example:list">${item.repeat(Math.floor(19_000_000 / item.length))}</list>`;
+    const before = sample();
     const started = performance.now();
     expect(await check(doc)).toEqual(ok('list', 'urn:example:list'));
-    expect(performance.now() - started).toBeLessThan(10_000);
+    const elapsed = performance.now() - started;
+    expect(elapsed).toBeLessThan(allowance(10_000, slowdown([...before, ...sample()]), 30_000));
   });
 
   /** Six documents of 18 MB, each quick to decompress and slow to check: made before the clock starts. */

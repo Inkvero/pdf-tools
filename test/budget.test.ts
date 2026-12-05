@@ -10,6 +10,9 @@ import { allowance, sample, slowdown } from './support/pace.ts';
 import { LOOP_SHAPES, REPRODUCERS, SHARED_SHAPES } from './support/reproducers.ts';
 import { expectCode } from './support/tools.ts';
 
+/** The median of `values`. */
+const median = (values: number[]): number => [...values].sort((a, b) => a - b)[values.length >> 1];
+
 /** Settles the call and returns the time it took and when it ended. */
 async function settle(bytes: Uint8Array, options?: OpenOptions): Promise<{ ms: number; end: number; error?: PdfToolsError }> {
   const start = performance.now();
@@ -126,9 +129,15 @@ describe('a value shared by reference costs once, whatever the number of uses', 
       expect(r.ms).toBeLessThan(allowance(150 + 150 * mb, factor, 2_000));
       expect(r.gap).toBeLessThan(allowance(100, factor, 300));
       expect(r.grew).toBeLessThan(150e6 + 40 * bytes.length);
-      // Twice the uses: about twice the time, not four times.
-      const twice = await measure(shape.make(2 * shape.uses, shape.big));
-      expect(twice.ms).toBeLessThan(3 * r.ms + allowance(100, factor, 300));
+      // Twice the uses: about twice the time, not four times (medians of three interleaved measurements each).
+      const doubled = shape.make(2 * shape.uses, shape.big);
+      const once: number[] = [r.ms];
+      const twice: number[] = [];
+      for (let i = 0; i < 3; i += 1) {
+        twice.push((await measure(doubled)).ms);
+        if (i < 2) once.push((await measure(bytes)).ms);
+      }
+      expect(median(twice)).toBeLessThan(3 * median(once) + allowance(100, factor, 300));
     });
   }
 });
@@ -166,14 +175,17 @@ describe('every loop over the file gives the event loop a turn and keeps no obje
 describe('a value written once is read once, however many objects use the object that holds it', () => {
   it('one /Params dictionary by reference in 20 000 streams: long dates cost about what short ones do', async () => {
     const shape = SHARED_SHAPES.find((x) => x.name.startsWith('one /Params dictionary by reference, with two long dates'))!;
-    const timed = async (big: number): Promise<number> => {
-      const bytes = shape.make(20_000, big);
-      const times: number[] = [];
-      for (let i = 0; i < 3; i += 1) times.push((await measure(bytes)).ms);
-      return times.sort((a, b) => a - b)[1];
-    };
-    const short = await timed(12);
-    const long = await timed(4_090);
+    // Medians of five measurements each, the two kinds interleaved.
+    const shortBytes = shape.make(20_000, 12);
+    const longBytes = shape.make(20_000, 4_090);
+    const shorts: number[] = [];
+    const longs: number[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      shorts.push((await measure(shortBytes)).ms);
+      longs.push((await measure(longBytes)).ms);
+    }
+    const short = median(shorts);
+    const long = median(longs);
     // 20 000 uses of 8 kB of dates would be 160 MB of text decoded again and again.
     expect(long).toBeLessThan(1.5 * short + 50);
   });

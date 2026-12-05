@@ -21,6 +21,7 @@ import {
   utf16Hex,
   ZUGFERD_2,
 } from './support/attachments.ts';
+import { allowance, sample, slowdown } from './support/pace.ts';
 import { expectCode } from './support/tools.ts';
 
 const XML_SIZE = Buffer.byteLength(INVOICE_XML);
@@ -701,9 +702,11 @@ describe('bounds', () => {
     attachmentDoc({ attachments: Array.from({ length: n }, (_, i) => ({ name: `f${i}.bin`, content: new Uint8Array(size), mediaType: null })) });
 
   it('repeated huge attachments: decoding stops at the budget, the call ends', async () => {
+    const before = sample();
     const started = performance.now();
     const r = await report(many(30, 10_000_000));
-    expect(performance.now() - started).toBeLessThan(10_000);
+    const elapsed = performance.now() - started;
+    expect(elapsed).toBeLessThan(allowance(10_000, slowdown([...before, ...sample()]), 30_000));
     expect(r.files.files).toHaveLength(30);
     expect(r.files.files.filter((f) => f.size === 10_000_000).length).toBe(10);
     expect(r.files.files.slice(10).every((f) => f.size === null)).toBe(true);
