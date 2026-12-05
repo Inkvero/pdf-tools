@@ -567,6 +567,24 @@ describe('the XMP declaration', () => {
     ['a node element directly in a node element', props('', (n, v) => (n === 'Version' ? `<rdf:Description><fx:Note>x</fx:Note></rdf:Description><fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
     ['two node elements in one property', props('', (n, v) => (n === 'Version' ? `<fx:Other><rdf:Description/><rdf:Description/></fx:Other><fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
     ['an rdf:ID that is not a name', `${props()}<rdf:Description rdf:ID="1a"/>`],
+    ['two attributes with one expanded name', `<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}" xmlns:f2="${FACTUR_X}" fx:DocumentType="INVOICE" f2:DocumentType="INVOICE"/>`],
+    ['an element name with two colons', props('', (n, v) => (n === 'Version' ? `<fx:a:b>x</fx:a:b><fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
+    ['an attribute name with two colons', props(' fx:a:b="x"')],
+    ['an attribute name ending in a colon', props(' fx:="x"')],
+    ['the prefix xml bound to another namespace', props(' xmlns:xml="urn:x"')],
+    ['the XML namespace bound to another prefix', props(' xmlns:x2="http://www.w3.org/XML/1998/namespace"')],
+    ['the prefix xmlns declared', props(' xmlns:xmlns="urn:x"')],
+    ['the xmlns namespace bound to a prefix', props(' xmlns:x3="http://www.w3.org/2000/xmlns/"')],
+    ['a prefix bound to no namespace', props(' xmlns:e=""')],
+    ['an undeclared prefix on an element', props('', (n, v) => (n === 'Version' ? `<un:a>x</un:a><fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
+    ['text inside a node element', props('', (n, v) => (n === 'Version' ? `text<fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
+    ['text inside rdf:RDF', `text${props()}`],
+    ['rdf:resource with text', props('', (n, v) => (n === 'Version' ? `<fx:Other rdf:resource="x">t</fx:Other><fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
+    ['rdf:resource with a node element', props('', (n, v) => (n === 'Version' ? `<fx:Other rdf:resource="x"><rdf:Description/></fx:Other><fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
+    ['text and a node element in one property', props('', (n, v) => (n === 'Version' ? `<fx:Other>t<rdf:Description/></fx:Other><fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
+    ['parseType Resource with text', props('', (n, v) => (n === 'Version' ? `<fx:Other rdf:parseType="Resource">t</fx:Other><fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
+    ['parseType Resource with rdf:resource', props('', (n, v) => (n === 'Version' ? `<fx:Other rdf:parseType="Resource" rdf:resource="x"/><fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
+    ['text after a comment inside a node element', props('', (n, v) => (n === 'Version' ? `<!--c-->text<fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
     ['a description without rdf:about (a blank node, not the document)', `<rdf:Description xmlns:fx="${FACTUR_X}">${Object.entries(FACTUR.props).map(([n, v]) => `<fx:${n}>${v}</fx:${n}>`).join('')}</rdf:Description>`],
     ['a description with rdf:ID', props(' rdf:ID="d"')],
     ['a description with rdf:nodeID', props(' rdf:nodeID="d"')],
@@ -603,7 +621,7 @@ describe('the XMP declaration', () => {
   const only = (file: string): EInvoiceClaim => ({ schema: 'factur-x', documentType: null, documentFileName: file, version: null, conformanceLevel: null });
 
   it('a property nested in the value of another property is not the document\'s', async () => {
-    const nested = `<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:subject><rdf:Bag><rdf:li><fx:DocumentFileName>other.xml</fx:DocumentFileName></rdf:li></rdf:Bag></dc:subject></rdf:Description>`;
+    const nested = `<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:subject><rdf:Bag><rdf:li rdf:parseType="Resource"><fx:DocumentFileName>other.xml</fx:DocumentFileName></rdf:li></rdf:Bag></dc:subject></rdf:Description>`;
     expect((await report(xmpDoc(packet(nested)))).eInvoice).toBeNull();
     expect((await report(xmpDoc(packet(named('factur-x.xml') + nested)))).eInvoice).toEqual(only('factur-x.xml'));
   });
