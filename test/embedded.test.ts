@@ -1265,6 +1265,50 @@ describe('the canonical form of everything read on the way to the files', () => 
     });
   });
 
+  describe('the edges of the canonical form, in trailers, object stream headers and after obj', () => {
+    const trailer = async (extra: string): Promise<boolean> => {
+      const t = Buffer.from(edited('/Type /Filespec', '/Type /Filespec')).toString('latin1');
+      expect(t).toContain('/Root 1 0 R >>');
+      return (await report(latin1(t.replace('/Root 1 0 R >>', extra)))).files.complete;
+    };
+
+    it.each([
+      ['every delimiter right after a number, written without white space', '/Root 1 0 R/X[1(a)2<41>3[4]5<</A 6>>7/N 8%c\n]>>'],
+      ['8 spaces between two tokens', `/Root 1 0 R${' '.repeat(8)}>>`],
+      ['two comments, one of 128 bytes', `/Root 1 0 R %${'c'.repeat(127)}\n%d\n>>`],
+    ])('a trailer with %s: complete', async (_name, extra) => {
+      expect(await trailer(extra)).toBe(true);
+    });
+
+    it.each([
+      ['9 spaces between two tokens', `/Root 1 0 R${' '.repeat(9)}>>`],
+      ['a comment of 129 bytes', `/Root 1 0 R %${'c'.repeat(128)}\n>>`],
+      ['a number glued to a word', '/Root 1 0 R /X 1.5a >>'],
+      ['a negative number with a leading zero', '/Root 1 0 R /X -07 >>'],
+      ['a real with two points', '/Root 1 0 R /X .5.5 >>'],
+      ['a reference with two spaces before R', '/Root 1 0  R >>'],
+      ['a reference with a line end before R', '/Root 1 0\nR >>'],
+      ['a reference with a line end before the generation', '/Root 1\n0 R >>'],
+      ['an R without its numbers', '/Root 1 0 R /X R >>'],
+      ['a brace', '/Root 1 0 R /X {} >>'],
+    ])('a trailer with %s: not complete', async (_name, extra) => {
+      expect(await trailer(extra)).toBe(false);
+    });
+
+    it('an object stream header ending in 8 bytes of white space, or with CR LF separators: complete; 9 bytes: not', async () => {
+      const members = [{ num: 41, body: '<< /A 1 >>' }];
+      const with_ = async (o: { separator?: string; headerEnd?: string }) => (await report(doc({ catalog: '/X 41 0 R', objectStreams: [{ num: 60, members, ...o }] }))).files.complete;
+      expect(await with_({ headerEnd: `${' '.repeat(7)}\n` })).toBe(true);
+      expect(await with_({ separator: '\r\n' })).toBe(true);
+      expect(await with_({ headerEnd: `${' '.repeat(8)}\n` })).toBe(false);
+    });
+
+    it('8 spaces, or a comment of 128 bytes, between obj and the value: complete', async () => {
+      expect((await report(edited(`\n${S} 0 obj\n`, `\n${S} 0 obj\n${' '.repeat(7)}`))).files.complete).toBe(true);
+      expect((await report(edited(`\n${S} 0 obj\n`, `\n${S} 0 obj\n%${'c'.repeat(127)}\n`))).files.complete).toBe(true);
+    });
+  });
+
   it('a plain dictionary as the last object before the cross-reference table: complete', async () => {
     const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'a.xml' }] })).toString('latin1');
     const r = await report(rebuildTable(`${t.slice(0, t.lastIndexOf('\nxref\n') + 1)}90 0 obj\n<< /A 1 >>\nendobj\n`));
