@@ -120,10 +120,14 @@ undeclared prefix, the prefixes `xml` and `xmlns` or their namespaces bound othe
 namespace, two attributes with one expanded name), and for any packet outside the RDF/XML content model: text other
 than white space in `rdf:RDF` or a node element, and a property element holding more than one of text, a node
 element, `rdf:resource`, or property elements with `rdf:parseType="Resource"`. These cases were checked against
-lxml, expat, rdflib and pyoxigraph on 53 000 generated packets, also packets they reject: for every packet the
-library reports a declaration for, all four accepted it and the two RDF parsers gave the document exactly those
-values. A value is given only for packets in this subset: one outside it gives `null`, even where a parser reads
-it.
+lxml 6.2.1, expat 2.7.4, rdflib 7.6.0 and pyoxigraph 0.5.13 on generated packets, also packets they reject: for every packet the
+library reports a declaration for that a parser accepted, that parser gave the document exactly those values. A
+value is given only for packets in this subset (inside `rdf:RDF` also: language tags of letters and digits in
+subtags of 1 to 8, `rdf:about`, `rdf:resource` and `rdf:datatype` in printable ASCII without a space or any of
+`<` `>` `"` `{` `}` `|` `\` `^` and a backquote, no element without a namespace, no unqualified attribute, and
+property attributes only on an empty property element): one outside it gives `null`, even where a parser reads
+it. A parser may still refuse a packet in the subset for reasons outside it (its own limits, or a stricter grammar
+of addresses or language tags).
 
 ## `EmbeddedFiles`
 
@@ -154,9 +158,10 @@ Text from the file; treat it as untrusted input.
 | `doctype` | `boolean`: the data has a DOCTYPE declaration; a document with one is never reported as well-formed (its internal subset is not read: no entity is expanded, no external subset fetched) |
 | `root` | `null \| { name, namespace }`: when the document is well-formed, the root element's local name and namespace URI (`null` for none), the namespace as a conforming parser reports it: references decoded, white space normalised (XML 1.0, 3.3.3). Text from the file |
 
-The check accepts only a subset of XML 1.0, the one every parser reads alike: UTF-8 only (one byte order mark at most; an XML declaration, if any, naming UTF-8), names in ASCII (letters, digits, `_`, `.` and `-`, starting with a letter or `_`; at most one colon, between two non-empty parts), and namespaces checked on every element: every prefix bound, namespace names that are URI references in ASCII, the `xml` and `xmlns` prefixes and namespaces kept to their own, no prefix bound to an empty name, no two attributes with one expanded name. A document outside
-the subset (UTF-16, a name with a character outside ASCII, a namespace error on any element) is reported as not
-well-formed, though some parsers read it. It
+The check is this library's own reading of a stated subset of XML 1.0: UTF-8 only (one byte order mark at most; an XML declaration, if any, naming UTF-8), names in ASCII (letters, digits, `_`, `.` and `-`, starting with a letter or `_`; at most one colon, between two non-empty parts), namespaces checked on every element (every prefix bound, the `xml` and `xmlns` prefixes and namespaces kept to their own, no prefix bound to an empty name, no two attributes with one expanded name), namespace names of at most 2 048 bytes as written, with no reference, in printable ASCII, without a space or any of `<` `>` `"` `{` `}` `|` `\` `^` a backquote `[` `]`, without a `%` that is not followed by two hex digits, and not starting with a colon; names of at most 1 024 bytes, at most 200 levels of nesting and 1 024 attributes on an element; an `xml:id` that is a name without a colon. A document outside
+the subset (UTF-16, a name with a character outside ASCII, a namespace error on any element, a document past a
+limit) is reported as not well-formed, though parsers may read it. A parser with limits of its own or a stricter
+grammar (size limits, address or language-tag grammars) may refuse a document the check accepts. It
 requires: an XML declaration, if any, at the very start, with version `1.0` (XML 1.1 is not accepted), then
 optionally `encoding` and `standalone`; legal characters (the Char production) in text and attribute values;
 exactly one root element, with only comments, processing instructions and whitespace around it; matching start and

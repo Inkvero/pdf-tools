@@ -220,10 +220,11 @@ and, for XML, checked once: up to about 95 MB of XML from a file of a few hundre
 about 2 s on the machine of the measurements, and 2.8 to 3.5 s with other heavy work running). A caller with a time limit tighter than that may see `TIMEOUT` on such a file where 0.1 did not.
 
 The XML check is strict and reads no DTD: a document with a DOCTYPE is never well-formed (`doctype: true`), so no
-entity is expanded and nothing is fetched. It accepts only a subset of XML 1.0, the one every parser reads alike: UTF-8
-only, names in ASCII, namespaces checked on every element ([docs/api.md](docs/api.md) states it in full). A
-document outside the subset (UTF-16, a name with a character outside ASCII) is reported as not well-formed, though
-some parsers read it. No schema is applied. A malformed document is reported as such, never as an error. `complete` does not depend on it.
+entity is expanded and nothing is fetched. It is this library's own reading of a stated subset of XML 1.0: UTF-8 only, names
+in ASCII, namespaces checked on every element, and limits on sizes and nesting ([docs/api.md](docs/api.md) states
+it in full). A document outside the subset (UTF-16, a name with a character outside ASCII, a document past a limit)
+is reported as not well-formed, though parsers may read it; a parser with limits of its own or a stricter grammar
+may refuse a document the check accepts. No schema is applied. A malformed document is reported as such, never as an error. `complete` does not depend on it.
 
 ### E-invoices
 
@@ -296,8 +297,7 @@ on the hostile test files was 131 ms (scanning a 19 MB string), the slowest file
 of embedded XML to measure and check), and an abort took effect at most 4 ms late (the numbers are in
 [SECURITY.md](SECURITY.md#measured-worst-cases)). On ordinary files, opening takes about 11 to 19 % longer than in
 0.1.0 without embedded files (median and total over the published files without any; files of 10 000 to 40 000
-generated objects take 20 to 28 % longer) and about 30 % longer for a published e-invoice (median and total; a tenth
-of them take 65 % longer or more), for the checks behind `complete` and the measuring and checking of the files. On a server, run `inspect` in a child process with its own heap
+generated objects take 20 to 28 % longer) and about 30 to 40 % longer for a published e-invoice (median and total; a tenth of them take 50 to 70 % longer or more), for the checks behind `complete` and the measuring and checking of the files. On a server, run `inspect` in a child process with its own heap
 limit, as shown in [docs/server.md](docs/server.md); a worker thread keeps the main thread free but does not
 reliably contain memory exhaustion.
 

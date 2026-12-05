@@ -5,9 +5,9 @@
 // processing instructions, CDATA sections, start and end tags with their attributes, character data with the
 // five predefined entities and character references, legal characters and names. A document with a DOCTYPE is
 // never well-formed here: its internal subset is not read, so no entity is ever expanded and no external
-// subset fetched. Only a subset of XML is read as well-formed, the one every parser reads alike: UTF-8 (one byte
-// order mark at most), names in ASCII (letters, digits, `_`, `.`, `-`; one colon at most, between two non-empty
-// parts that start with a letter or `_`), and namespaces resolved and checked on every element.
+// subset fetched. This check's own reading of a stated subset of XML 1.0 is what is called well-formed: UTF-8 (one
+// byte order mark at most), names in ASCII (letters, digits, `_`, `.`, `-`; one colon at most, between two non-empty
+// parts that start with a letter or `_`), namespaces resolved and checked on every element, and the limits below.
 //
 // One pass, no recursion (open elements are kept on a list), every search moves forward, so the time is linear
 // in the size of the document; it yields and checks the budget every few thousand steps.

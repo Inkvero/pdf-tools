@@ -82,8 +82,8 @@ function startTag(x: string, at: number): Tag | null {
  */
 export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void): Generator<void, EInvoiceClaim | null, void> {
   if (packet === null) return null;
-  // The packet's own bytes, in the subset of XML every parser reads alike (see xml.ts): UTF-8, names in ASCII,
-  // namespaces checked on every element.
+  // The packet's own bytes, in the subset of XML the check of xml.ts reads: UTF-8, names in ASCII, namespaces
+  // checked on every element, within its limits.
   const xmp = decodeText(packet);
   if (xmp === null) return null;
   // No invoice namespace written out in the packet: no declaration, and nothing to parse. (One written with a
