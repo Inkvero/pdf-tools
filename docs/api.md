@@ -108,8 +108,14 @@ properties in more than one of the namespaces; a property with two values, or on
 `xml:base` anywhere; a subject (`rdf:about`) that is neither empty nor an absolute URI (white space, or a relative
 reference, may name the document); a packet that is not well-formed XML (the check of embedded XML files, which
 reads no DTD) or that holds a CDATA section, an unbound prefix, a name that starts with a colon, or more than one
-`rdf:RDF`; or a property element that is not a plain text value. Each of these cases was checked against an RDF
-parser: where the library reports a declaration, the parser gives the document exactly those values.
+`rdf:RDF`; or a property element that is not a plain text value. It is also `null` for a packet whose bytes are not
+valid in its encoding (UTF-8, or UTF-16 with a byte order mark), and for any packet outside the shape of RDF/XML
+producers write: node elements (`rdf:Description`, `rdf:Bag`, `rdf:Seq`, `rdf:Alt` or a typed node) with
+`rdf:about`; property elements with `rdf:resource`, `rdf:datatype` or `rdf:parseType="Resource"`, `rdf:li` only in a
+container, at most one node element in a property; nothing else in the RDF namespace (`rdf:ID`, `rdf:nodeID`,
+`rdf:bagID`, `rdf:aboutEach`, `rdf:li` as an attribute, `rdf:parseType="Literal"`), and no unqualified attribute.
+Each case was checked against rdflib and pyoxigraph on generated packets, also packets they reject: where the
+library reports a declaration, both parsers accept the packet and give the document exactly those values.
 
 ## `EmbeddedFiles`
 
@@ -286,9 +292,11 @@ file, or reads an object stream whole), or one that makes a reader refuse the fi
   in a definition in force has another generation than its object; when a file is counted, no dictionary with
   `/EF` is found in a definition that is not in force (another revision, a hidden or a free object).
 
-**The canonical token form.** Every object in force (also one that leads to no file: a reader opening the file
-reads the page tree and parses whole object streams), its object header, the object stream that holds it, and the
-trailers and cross-reference streams of the chain must be written as producers write them, well inside the fixed
+**The canonical token form.** Every definition a cross-reference entry of the chain leads to, in force or not (also
+one that leads to no file, or one an update replaces or frees: a reader opening the file reads the page tree, and
+pypdf reads again the headers of replaced and freed objects), every member of every object stream read (free and
+shadowed ones too: pypdf parses all of them), the object headers, and the trailers and cross-reference streams of the
+chain must be written as producers write them, well inside the fixed
 windows of every reader's tokenizer (pypdf reads a reference within 20 bytes and a number within 64, and skips at
 most 1 000 comments):
 
@@ -298,8 +306,13 @@ most 1 000 comments):
   digits (`0.5`, `.5`); no plus sign, no point at the end;
 - references written `num gen R` with one space between the parts, the object number in at most 7 digits and the
   generation in at most 5, without leading zeros;
-- object headers `num gen obj` with the numbers in digits without leading zeros, and the headers in an object
-  stream in the same plain digits.
+- object headers `num gen obj` with the numbers in digits without leading zeros; the header of numbers of an object
+  stream in plain digits, each followed by one space or one end of line, with no comment;
+- no two keys of one dictionary that pypdf decodes to the same text (it decodes name bytes as UTF-8, else GBK,
+  else Latin-1);
+- every string the description reads (names, keys, `/Limits`) in its written form: a literal string with no raw CR
+  or LF, no backslash before a line end and only the defined escapes, or a hex string of an even number of hex
+  digits without white space.
 
 Of 352 published files, the most any of them writes is a run of 7 white-space bytes, 1 comment, a number of 16
 characters and a reference of 8 bytes.
