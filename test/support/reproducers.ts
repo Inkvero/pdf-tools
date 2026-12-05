@@ -232,12 +232,6 @@ function sharedCases(): { name: string; make: () => Uint8Array }[] {
 /** The files: each small, each expensive for a careless reader. */
 export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
   {
-    // Every member of one object stream a string with an escape readers read differently: each string's end and
-    // escapes must be found once, not again for every member read after it.
-    name: 'an object stream of 60 000 strings with an undefined escape',
-    make: () => doc({ catalog: '/X 100 0 R', objectStreams: [{ num: 99, members: Array.from({ length: 60_000 }, (_, i) => ({ num: 100 + i, body: '(\\q)' })) }] }),
-  },
-  {
     // 40 cross-reference streams of 499 000 one-byte entries each, from about 500 bytes of compressed zeros.
     name: 'many cross-reference streams with large /Index',
     make: () => {
@@ -516,6 +510,12 @@ export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
     },
   },
   ...sharedCases(),
+  {
+    // Every member of one object stream a string with an escape readers read differently: each string's end and
+    // escapes must be found once, not again for every member read after it.
+    name: 'an object stream of 60 000 strings with an undefined escape',
+    make: () => doc({ catalog: '/X 100 0 R', objectStreams: [{ num: 99, members: Array.from({ length: 60_000 }, (_, i) => ({ num: 100 + i, body: '(\\q)' })) }] }),
+  },
 ];
 
 
