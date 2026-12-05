@@ -142,7 +142,26 @@ function decodeString(raw: Uint8Array): Uint8Array {
 
 /** Whether a hex string holds a character that is neither a hex digit nor white space (pdf.js skips it, qpdf does not). */
 function hexIrregular(raw: Uint8Array): boolean {
-  for (const c of raw) if (hexDigit(c) < 0 && !isPlainSpace(c)) return true;
+  // The written form: hex digits only, an even number of them (no white space, no odd last digit that readers
+  // complete differently).
+  for (const c of raw) if (hexDigit(c) < 0) return true;
+  return raw.length % 2 === 1;
+}
+
+/**
+ * Whether a literal string is outside its written form: a raw CR or LF in it (MuPDF and qpdf read a CR or CR LF
+ * as LF, pdf.js and pypdf keep it), a backslash before a line end (pypdf takes two line ends after it as one), or
+ * an escape readers read differently.
+ */
+function literalIrregular(raw: Uint8Array): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const c = raw[i];
+    if (c === 0x0d || c === 0x0a) return true;
+    if (c === 0x5c) {
+      if (escapeIrregular(raw, i) || raw[i + 1] === 0x0d || raw[i + 1] === 0x0a) return true;
+      i += 1;
+    }
+  }
   return false;
 }
 
@@ -801,7 +820,7 @@ export class Lexer {
         return new PdfName(t.v);
       case STR: {
         const raw = this.bytes.subarray(t.a, t.b);
-        return new PdfString(() => decodeString(raw), undefined, raw.length);
+        return new PdfString(() => decodeString(raw), () => literalIrregular(raw), raw.length);
       }
       case HEX: {
         const raw = this.bytes.subarray(t.a, t.b);

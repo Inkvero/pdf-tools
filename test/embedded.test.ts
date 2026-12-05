@@ -1228,6 +1228,34 @@ describe('the canonical form of everything read on the way to the files', () => 
     expect((await report(edited('/Type /Filespec', '/Type /Filespec /A#E9 1 /B#E9 2'))).files.complete).toBe(true);
   });
 
+  describe('strings the description reads, in their written form', () => {
+    /** The invoice with every `(a.xml)` (the key, /F and /UF) written as `name`. */
+    const named = (name: string): Uint8Array => {
+      const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'a.xml' }] })).toString('latin1');
+      expect(t).toContain('(a.xml)');
+      return rebuildTable(t.slice(0, t.lastIndexOf('\nxref\n') + 1).replaceAll('(a.xml)', name));
+    };
+    const u16 = (between: string): string => `(\xfe\xff\x00a${between}\x00b\x00.\x00x\x00m\x00l)`;
+
+    it.each([
+      ['a raw CR inside a UTF-16 name (MuPDF and qpdf read LF)', u16('\r\r')],
+      ['a raw CR LF inside a UTF-16 name', u16('\r\n\r\n')],
+      ['a backslash and two line ends (pypdf swallows both)', u16('\\\n\n\\\n\n')],
+      ['a raw LF inside a name', '(a\nb.xml)'],
+      ['a backslash before a line end', '(a\\\nb.xml)'],
+      ['a hex string with white space', '<61 2e 78 6d 6c>'],
+      ['a hex string of an odd number of digits', '<612e786d6c6>'],
+    ])('%s: not complete', async (_name, name) => {
+      const r = await report(named(name));
+      expect(r.files.files.length).toBe(1);
+      expect(r.files.complete).toBe(false);
+    });
+
+    it('a name written plainly, with the defined escapes, or as one hex string: complete', async () => {
+      for (const name of ['(a.xml)', '(a\\(1\\).xml)', '(a\\101.xml)', '<612e786d6c>', u16('')]) expect((await report(named(name))).files.complete).toBe(true);
+    });
+  });
+
   it('a plain dictionary as the last object before the cross-reference table: complete', async () => {
     const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'a.xml' }] })).toString('latin1');
     const r = await report(rebuildTable(`${t.slice(0, t.lastIndexOf('\nxref\n') + 1)}90 0 obj\n<< /A 1 >>\nendobj\n`));

@@ -26,7 +26,7 @@ export class PdfString {
   bytes(): Uint8Array {
     return this.decode();
   }
-  /** Whether readers may decode it differently: a hex string with characters that are not hex digits. */
+  /** Whether it is written outside its written form, which readers may decode differently (see lexer.ts). */
   irregular(): boolean {
     return this.check?.() ?? false;
   }
