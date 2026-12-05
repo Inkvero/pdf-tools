@@ -1168,6 +1168,25 @@ describe('the canonical form of everything read on the way to the files', () => 
     expect((await report(edited('/Type /Filespec', '/Type /Filespec /X [5null]'))).files.complete).toBe(false);
   });
 
+  it.each([
+    ['a number of 72 characters', `/X 0.${'0'.repeat(69)}1`],
+    ['1 001 comments', '%c\n'.repeat(1001)],
+    ['three comments', '%a\n%b\n%c\n'],
+  ])('a trailer with %s: not complete', async (_name, extra) => {
+    const t = Buffer.from(edited('/Type /Filespec', '/Type /Filespec')).toString('latin1');
+    expect(t).toContain('/Root 1 0 R >>');
+    expect((await report(latin1(t.replace('/Root 1 0 R >>', `/Root 1 0 R ${extra} >>`)))).files.complete).toBe(false);
+  });
+
+  it.each([
+    ['1 001 comments', '%c\n'.repeat(1001)],
+    ['three comments', '%a\n%b\n%c\n'],
+    ['nine spaces', ' '.repeat(9)],
+    ['a tab', '\t'],
+  ])('%s between obj and the value of a file specification: not complete', async (_name, gap) => {
+    expect((await report(edited(`\n${S} 0 obj\n`, `\n${S} 0 obj\n${gap}`))).files.complete).toBe(false);
+  });
+
   it('a plain dictionary as the last object before the cross-reference table: complete', async () => {
     const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'a.xml' }] })).toString('latin1');
     const r = await report(rebuildTable(`${t.slice(0, t.lastIndexOf('\nxref\n') + 1)}90 0 obj\n<< /A 1 >>\nendobj\n`));
