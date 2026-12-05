@@ -526,6 +526,7 @@ export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
  * object per item it skips.
  */
 export const LOOP_SHAPES: { name: string; make: () => Uint8Array }[] = [
+  { name: 'an XMP packet: an invoice property value of 19.9 million characters with one reference', make: () => xmpFile(packet('', `<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>${'x'.repeat(19_900_000)}&amp;</fx:DocumentType></rdf:Description>`)) },
   { name: 'an embedded XML file: 320 000 sibling elements each declaring a namespace', make: () => xmlFile(`<r>${'<a xmlns="u"/>'.repeat(320_000)}</r>`) },
   { name: 'an XMP packet: 320 000 sibling elements each declaring a namespace', make: () => xmpFile(packet('', `<rdf:Description rdf:about="" xmlns:a="urn:a#">${'<a:o xmlns:b="u"/>'.repeat(320_000)}</rdf:Description>`)) },
   { name: 'an XMP packet: an rdf:resource of 3.2 million references', make: () => xmpFile(packet('', `<rdf:Description rdf:about="" xmlns:a="urn:a#"><a:r rdf:resource="urn:${'&#x41;'.repeat(3_200_000)}"/></rdf:Description>`)) },
