@@ -413,9 +413,12 @@ Files that are fine but report `complete: false` by these rules, so that a calle
 the other way: 1 159 mutants) was run against the test suite, leaving out the budget tests and every assertion about
 how long something took. 955 of them make a test fail, 20 never end and 4 fail only a timing assertion. Of the 180
 that do not, the 127 in the rules, the reader, the lexer and the canonical form were also run on 5 205 published,
-generated and fuzzed files and compared with the library unchanged: 121 read every one of them alike, and 6 make it
-refuse files it calls complete, never the other way. The 53 in the XML, XMP, text and filter code were not run that
-way. The tests in the repository compare the list with pdf.js on every fuzzed file pdf.js opens, and
+generated and fuzzed files and compared with the library unchanged: 121 read every one of them alike, and 6 made it
+refuse files it calls complete, never the other way; 3 of those are now caught by tests and the code of the other 3
+is gone. The 53 in the XML, XMP, text and filter code were not run that way. The lines changed since (the form noted
+as each object is parsed) gave 50 mutants: 44 make a test fail; of the 6 others, 4 move a bound past a byte that
+cannot continue the token, 1 changes how often the time limit is checked, and 1 turns off a flag other rules
+already cover for every glued number tried. The tests in the repository compare the list with pdf.js on every fuzzed file pdf.js opens, and
 run qpdf and pdf.js on generated files; every file the library calls complete was also read with pdf.js, qpdf,
 MuPDF and pypdf in checks run outside the test suite. Counted as a disagreement: a reader that fails to open the
 file; any difference in the name-tree key, the name a reader shows,
