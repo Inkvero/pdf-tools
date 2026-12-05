@@ -11,7 +11,7 @@
 // rdf:nodeID) directly under rdf:RDF count, as its attributes or as its child elements with a plain value.
 
 import type { EInvoiceClaim } from './types.ts';
-import { checkXml, xmlValue } from './xml.ts';
+import { checkXml, decodeText, xmlValue } from './xml.ts';
 
 /** The namespaces of the invoice properties, compared exactly: Factur-X 1.0 and ZUGFeRD 2.1 and later share one. */
 const SCHEMAS = new Map<string, EInvoiceClaim['schema']>([
@@ -76,12 +76,16 @@ function startTag(x: string, at: number): Tag | null {
  * attributes other than xml:lang, a reference to anything but a predefined entity or a character), or more
  * than one rdf:RDF. Values are exactly the text, references decoded and white space kept.
  */
-export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Generator<void, EInvoiceClaim | null, void> {
+export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void): Generator<void, EInvoiceClaim | null, void> {
+  if (packet === null) return null;
+  // The packet's own bytes, in the subset of XML every parser reads alike (see xml.ts): UTF-8, names in ASCII,
+  // namespaces checked on every element.
+  const xmp = decodeText(packet);
   if (xmp === null) return null;
   // No invoice namespace written out in the packet: no declaration, and nothing to parse. (One written with a
   // character reference gives none either: a conservative null.)
   if (![...SCHEMAS.keys()].some((uri) => xmp.includes(uri))) return null;
-  const xml = yield* checkXml(new Uint8Array(Buffer.from(xmp, 'utf8')), checkpoint);
+  const xml = yield* checkXml(packet, checkpoint);
   if (!xml.wellFormed) return null;
   // The tags, one at a time with the text after each, read one ahead: nothing is kept per tag.
   let i = 0;
@@ -89,8 +93,6 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
   /** The next tag and the text after it; MARK for a run of comments and processing instructions; null at the end, or for something not read. */
   const nextTag = function* (): Generator<void, { tag: Tag; text: string } | null | undefined, void> {
     let marked = false;
-    // The text between and after the comments of a run (it belongs to the element they stand in).
-    let markText = '';
     while (i < xmp.length) {
       steps += 1;
       if (steps % STEP === 0) {
@@ -100,7 +102,6 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
       const lt = xmp.indexOf('<', i);
       if (lt < 0) break;
       if (xmp.startsWith('<!--', lt) || xmp.startsWith('<?', lt)) {
-        if (marked) markText += xmp.slice(i, lt);
         // One mark for a run of comments and processing instructions, so that a property value split by one is
         // not read as its first part.
         i = xmp.startsWith('<!--', lt) ? xmp.indexOf('-->', lt + 4) + 3 : xmp.indexOf('?>', lt + 2) + 2;
@@ -108,9 +109,8 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
         continue;
       }
       if (marked) {
-        const text = markText + xmp.slice(i, lt);
         i = lt;
-        return { tag: MARK, text };
+        return { tag: MARK, text: '' };
       }
       // A CDATA section (a DOCTYPE is not well-formed here): not read.
       if (xmp[lt + 1] === '!') return undefined;
@@ -126,7 +126,7 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
       i = tag.end;
       return { tag, text: xmp.slice(tag.end, next < 0 ? xmp.length : next) };
     }
-    return marked ? { tag: MARK, text: markText + xmp.slice(i) } : null;
+    return marked ? { tag: MARK, text: '' } : null;
   };
 
   // The elements, with namespaces resolved in scope: one map of prefix to the stack of its bindings, a binding
@@ -182,9 +182,8 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
     if (owner.role === 'property') owner.text = true;
     return true;
   };
-  /** A name in the syntax of qualified names: one or two parts, each a name that does not start with a digit, `.` or `-`. */
-  const qname = (name: string): boolean => /^[^:\d.-][^:]*(?::[^:\d.-][^:]*)?$/.test(name);
-  const XMLNS = 'http://www.w3.org/2000/xmlns/';
+  /** How many rdf:RDF elements are open: no comment or processing instruction may stand inside one. */
+  let inRdf = 0;
   let current = yield* nextTag();
   for (;;) {
     if (current === undefined) return null;
@@ -194,26 +193,21 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
     const { tag, text } = current;
     current = following;
     if (tag === MARK) {
-      if (!content(text)) return null;
+      // A comment or processing instruction inside rdf:RDF: not every RDF/XML parser reads around it.
+      if (inRdf > 0) return null;
       continue;
     }
     if (tag.name.startsWith('/')) {
       const closed = stack.pop();
       if (closed) {
         unbind(closed.bound);
+        if (closed.role === 'rdf') inRdf -= 1;
         // A property element holds one of: text, one node element, nothing with rdf:resource, property elements
         // with parseType Resource; never two of them.
         if (closed.role === 'property' && ((closed.resource && (closed.children > 0 || closed.text)) || (closed.children > 0 && closed.text))) return null;
       }
       if (!content(text)) return null;
       continue;
-    }
-    // Names in the syntax of qualified names, the reserved prefixes and namespaces kept to their own.
-    if (!qname(tag.name)) return null;
-    for (const [k, v] of tag.attributes) {
-      if (!qname(k)) return null;
-      // (A prefix bound to no namespace, xmlns:p="", is no binding in XML 1.0.)
-      if (k === 'xmlns:xmlns' || (k.startsWith('xmlns:') && v === '') || ((k === 'xmlns' || k.startsWith('xmlns:')) && (v === XMLNS || (v === XML_NAMESPACE) !== (k === 'xmlns:xml')))) return null;
     }
     const parent = stack.at(-1);
     const bound: string[] = [];
@@ -245,8 +239,6 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
       if (!a) return null;
       attrs.push({ ...a, value: v });
     }
-    // No two attributes with one expanded name.
-    if (new Set(attrs.map((a) => `${a.uri ?? ''} ${a.local}`)).size !== attrs.length) return null;
     const isRdf = (x: { uri: string | null; local: string }, local: string): boolean => x.uri === RDF && x.local === local;
     if (isRdf(el, 'RDF')) rdfRoots += 1;
     // xml:base anywhere moves relative references, rdf:about="" among them, to another resource.
@@ -321,6 +313,7 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
       if (!content(text)) return null;
     } else {
       stack.push({ ...el, bound, about, role, lang, nodes: 0, resource: attrs.some((a) => a.uri === RDF && a.local === 'resource'), text: false, children: 0 });
+      if (role === 'rdf') inRdf += 1;
       if (!content(text)) return null;
     }
   }

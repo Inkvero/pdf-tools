@@ -682,10 +682,10 @@ describe('the XMP declaration', () => {
     expect(r.eInvoice).toEqual(claim(FACTUR));
   });
 
-  it('a property inside an XML comment is not read', async () => {
+  it('a property inside an XML comment in rdf:RDF: no declaration (no comment is read there)', async () => {
     const extra = `<!-- <fx:DocumentFileName>evil.xml</fx:DocumentFileName> -->`;
     const r = await report(xmpDoc(invoiceXmp({ extra })));
-    expect(r.eInvoice).toEqual(claim(FACTUR));
+    expect(r.eInvoice).toBeNull();
   });
 
   it('the same prefix bound to another namespace in another element: that property is in the other namespace', async () => {
@@ -2100,6 +2100,44 @@ describe('the end of the file: startxref, its number, %%EOF, at most one end of 
     const at = t.lastIndexOf('startxref');
     const r = await report(latin1(`${t.slice(0, at)}startxref\n${/startxref\n(\d+)/.exec(t.slice(at))![1]}\n%startxref\n9\n%%EOF\n`));
     expect(r.files.complete).toBe(false);
+  });
+});
+
+describe('the e-invoice declaration is read only from the subset of XML every parser reads alike', () => {
+  const RDF_NS = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
+  const desc = `<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType></rdf:Description>`;
+  const packet = (body = desc, rdfAttrs = '', before = '', after = ''): string => `<x:xmpmeta xmlns:x="adobe:ns:meta/">${before}<rdf:RDF xmlns:rdf="${RDF_NS}"${rdfAttrs}>${body}</rdf:RDF>${after}</x:xmpmeta>`;
+  const read = async (xmp: string | Uint8Array) => (await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], xmp }))).eInvoice;
+  const bytes = (...parts: (number[] | string)[]) => new Uint8Array(Buffer.concat(parts.map((p) => (typeof p === 'string' ? Buffer.from(p, 'utf8') : Buffer.from(p)))));
+  const u16 = (t: string) => { const le = Buffer.from(t, 'utf16le'); for (let i = 0; i < le.length; i += 2) [le[i], le[i + 1]] = [le[i + 1], le[i]]; return bytes([0xfe, 0xff], [...le]); };
+
+  it.each([
+    ['one byte order mark', bytes([0xef, 0xbb, 0xbf], packet())],
+    ['an encoding declared UTF-8 in capitals', `<?xml version="1.0" encoding="UTF-8"?>${packet()}`],
+    ['a comment and a processing instruction outside rdf:RDF', `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>${packet(desc, '', '<!--c-->', '<?pi x?>')}<?xpacket end="w"?>`],
+    ['text values outside ASCII', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:DocumentFileName>facturé.xml</fx:DocumentFileName></rdf:Description>`)],
+  ])('%s: read', async (_name, xmp) => {
+    expect((await read(xmp))?.documentType).toBe('INVOICE');
+  });
+
+  it.each([
+    ['two byte order marks', bytes([0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf], packet())],
+    ['UTF-16 with a byte order mark', u16(packet())],
+    ['UTF-16 declared as UTF-8', u16(`<?xml version="1.0" encoding="UTF-8"?>${packet()}`)],
+    ['an encoding other than UTF-8 declared', `<?xml version="1.0" encoding="ISO-8859-1"?>${packet()}`],
+    ['a name with a character of the fifth edition only', packet(`${desc}<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:a\u0d7a>v</fx:a\u0d7a></rdf:Description>`)],
+    ['a name part that starts with U+00B7', packet(`${desc}<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:\u00b7a>v</fx:\u00b7a></rdf:Description>`)],
+    ['a name part that starts with a digit', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:1a>v</fx:1a></rdf:Description>`)],
+    ['a comment between descriptions in rdf:RDF', packet(`${desc}<!--c-->`)],
+    ['a processing instruction in rdf:RDF', packet(`<?pi x?>${desc}`)],
+    ['a comment in the value of another property', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:Note>a<!--c-->b</fx:Note></rdf:Description>`)],
+    ['text between two comments in a node element', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><!--a-->junk<!--b--><fx:DocumentType>INVOICE</fx:DocumentType></rdf:Description>`)],
+    ['text after an empty property in a node element', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:Other rdf:resource="urn:u"/>junk<fx:DocumentType>INVOICE</fx:DocumentType></rdf:Description>`)],
+    ['a no-break space in a node element', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}">\u00a0<fx:DocumentType>INVOICE</fx:DocumentType></rdf:Description>`)],
+    ['an unbound prefix outside rdf:RDF', packet(desc, '', '<un:a/>')],
+    ['two attributes with one expanded name outside rdf:RDF', packet(desc, '', '<x:a xmlns:p="urn:p" xmlns:q="urn:p" p:b="1" q:b="2"/>')],
+  ])('%s: no declaration', async (_name, xmp) => {
+    expect(await read(xmp)).toBeNull();
   });
 });
 

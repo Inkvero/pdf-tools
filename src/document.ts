@@ -136,23 +136,8 @@ function readInfo(reader: Reader): { fields: InfoField[]; custom: number; values
   return out;
 }
 
-/** Decoders that fail on a byte sequence the encoding does not allow: a packet so written is not well-formed. */
-const STRICT = { utf8: new TextDecoder('utf-8', { fatal: true }), utf16be: new TextDecoder('utf-16be', { fatal: true }), utf16le: new TextDecoder('utf-16le', { fatal: true }) };
-
-/** Whether the packet's bytes are valid in the encoding it is read in (as readXmp chooses it). */
-function wellEncoded(bytes: Uint8Array): boolean {
-  try {
-    if (bytes[0] === 0xfe && bytes[1] === 0xff) STRICT.utf16be.decode(bytes.subarray(2));
-    else if (bytes[0] === 0xff && bytes[1] === 0xfe) STRICT.utf16le.decode(bytes.subarray(2));
-    else STRICT.utf8.decode(bytes);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** The XMP packet as text (decoded as 0.1.0 decoded it), and whether its bytes are valid in their encoding. */
-function readXmp(reader: Reader, catalog: PdfDict): { text: string; wellEncoded: boolean } | null {
+/** The XMP packet as text (decoded as 0.1.0 decoded it), with its bytes. */
+function readXmp(reader: Reader, catalog: PdfDict): { text: string; bytes: Uint8Array } | null {
   const { value, definition } = reader.resolveWithDefinition(catalog.get('Metadata'));
   if (!(value instanceof PdfDict) || !value.stream) return null;
   let bytes: Uint8Array;
@@ -165,10 +150,9 @@ function readXmp(reader: Reader, catalog: PdfDict): { text: string; wellEncoded:
     reader.repaired = true;
     return null;
   }
-  const ok = wellEncoded(bytes);
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) return { text: textOf(bytes), wellEncoded: ok };
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return { text: new TextDecoder('utf-16le').decode(bytes.subarray(2)), wellEncoded: ok };
-  return { text: new TextDecoder('utf-8').decode(bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? bytes.subarray(3) : bytes), wellEncoded: ok };
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return { text: textOf(bytes), bytes };
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return { text: new TextDecoder('utf-16le').decode(bytes.subarray(2)), bytes };
+  return { text: new TextDecoder('utf-8').decode(bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? bytes.subarray(3) : bytes), bytes };
 }
 
 // ---- the whole analysis ----
@@ -271,8 +255,8 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
   } finally {
     reader.quiet = false;
   }
-  // The e-invoice declaration is read only from a packet whose bytes are valid in its encoding (XML parsers reject
-  // any other); the metadata fields above read the packet as 0.1.0 did.
-  const eInvoice = yield* eInvoiceClaim(packet?.wellEncoded ? xmp : null, () => work.checkpoint());
+  // The e-invoice declaration is read from the packet's own bytes (see xmp.ts); the metadata fields above read the
+  // packet as 0.1.0 did.
+  const eInvoice = yield* eInvoiceClaim(packet?.bytes ?? null, () => work.checkpoint());
   return { inspection, metadata: { info: info.values, xmp, eInvoice }, embeddedFiles };
 }
