@@ -1254,6 +1254,7 @@ describe('the canonical form of everything read on the way to the files', () => 
     expect((await report(edited('/Type /Filespec', '/Type /Filespec /A#41 1 /X /B#2Fc'))).files.complete).toBe(true);
     // Keys above ASCII that no reader reads as one: as producers write font names.
     expect((await report(edited('/Type /Filespec', '/Type /Filespec /A#E9 1 /B#E9 2'))).files.complete).toBe(true);
+    expect((await report(edited('/Type /Filespec', '/Type /Filespec /A#C3#A9 1 /B 2'))).files.complete).toBe(true);
   });
 
   describe('strings the description reads, in their written form', () => {
