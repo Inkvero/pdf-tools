@@ -1032,6 +1032,8 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   const { specs, specSeen, attached } = yield* scanDefinitions(w, values);
   const { entries, owners } = yield* describeSpecs(w, specs, listed, associated);
   yield* checkAgreement(w, { entries, owners, listed, associated, specSeen, attached, counted });
+  // A lookup made here that found no definition where the chain points: the file needs repair.
+  if (reader.repairNoted()) incomplete('repaired');
 
   entries.sort((a, b) => a.num - b.num);
   return { files: entries.map((e) => e.file), complete };

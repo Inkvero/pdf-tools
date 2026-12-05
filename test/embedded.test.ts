@@ -1931,6 +1931,26 @@ describe('the end of the file: startxref, its number, %%EOF, at most one end of 
   });
 });
 
+describe('what the description looks up leaves the inspection as 0.1.0 reported it', () => {
+  /** The invoice with the cross-reference entry of object `num` pointing one byte before its header. */
+  const early = (num: number): Uint8Array => {
+    const t = Buffer.from(rebuildTable(Buffer.from(attachmentDoc({ attachments: [{ name: 'a.xml' }] })).toString('latin1').replace(/\nxref\n[\s\S]*$/, '\n'))).toString('latin1');
+    const lines = t.split('\n');
+    const x = lines.indexOf('xref');
+    const i = x + 2 + num;
+    const offset = Number(lines[i].slice(0, 10));
+    lines[i] = `${String(offset - 1).padStart(10, '0')}${lines[i].slice(10)}`;
+    return latin1(lines.join('\n'));
+  };
+
+  it('an entry one byte early for a file specification: repaired stays false, as 0.1.0 says', async () => {
+    const spec = specNum(0);
+    const r = await report(early(spec));
+    expect(r.inspection.structure.repaired).toBe(false);
+    expect(r.files.complete).toBe(false);
+  });
+});
+
 describe('file-wide syntax: every definition, read or not, has one reading', () => {
   /** An invoice with one further object that nothing refers to. */
   const withObject = (body: string): Uint8Array => invoiceDoc(FACTUR, { objects: [{ num: 40, body }] });

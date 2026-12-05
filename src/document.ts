@@ -209,7 +209,14 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
   const counted = new Set<string>();
   // The walk over every value that detection makes also finds what the description of the embedded files needs.
   const values = new Values(reader);
-  const active = yield* countActive(reader, counted, (v, def) => values.visit(v, def));
+  const active = yield* countActive(reader, counted, (v, def) => {
+    reader.quiet = true;
+    try {
+      values.visit(v, def);
+    } finally {
+      reader.quiet = false;
+    }
+  });
 
   let version = header.version;
   const catalogVersion = reader.resolve(catalog.get('Version'));
@@ -239,7 +246,13 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
   };
   // What follows reads nothing the inspection depends on, and runs after it is complete: what the description
   // costs (lookups that may mark the file repaired, decompression) cannot change it.
-  const embeddedFiles = yield* describeEmbeddedFiles(reader, catalog, counted, active.unresolved, values);
+  reader.quiet = true;
+  let embeddedFiles;
+  try {
+    embeddedFiles = yield* describeEmbeddedFiles(reader, catalog, counted, active.unresolved, values);
+  } finally {
+    reader.quiet = false;
+  }
   const eInvoice = yield* eInvoiceClaim(xmp, () => work.checkpoint());
   return { inspection, metadata: { info: info.values, xmp, eInvoice }, embeddedFiles };
 }

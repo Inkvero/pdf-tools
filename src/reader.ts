@@ -225,6 +225,18 @@ export class Reader {
   private chainLength = 0;
   private chainBroken = false;
   private readonly inForceCache = new Map<number, Definition | null>();
+  /** Objects whose lookup finds no definition where the cross-reference chain points (the file needs repair). */
+  private readonly repairing = new Set<number>();
+  /**
+   * While set, lookups only note what they find: the description of the embedded files looks up objects 0.1.0
+   * never looked up, and must leave what the inspection reports as it was.
+   */
+  quiet = false;
+
+  /** Whether any lookup, quiet or not, found an object the file needs repair to reach. */
+  repairNoted(): boolean {
+    return this.repaired || this.repairing.size > 0;
+  }
   /** Object numbers that have a definition which could not be parsed. */
   readonly undecodable = new Set<number>();
   repaired = false;
@@ -290,6 +302,7 @@ export class Reader {
   private addDefinition(d: Definition): void {
     this.defs.push(d);
     this.inForceCache.delete(d.num);
+    this.repairing.delete(d.num);
     let list = this.byNum.get(d.num);
     if (!list) this.byNum.set(d.num, (list = []));
     list.push(d);
@@ -1304,6 +1317,7 @@ export class Reader {
     if (this.chainBroken) this.repaired = true;
     // Lookups made before the chain was known (while reading cross-reference streams) are dropped.
     this.inForceCache.clear();
+    this.repairing.clear();
 
     for (const s of chain) {
       for (const part of s.hybrid ? [s, s.hybrid] : [s]) {
@@ -1471,6 +1485,7 @@ export class Reader {
     }
     // Lookups made before the objects in object streams were known are dropped.
     this.inForceCache.clear();
+    this.repairing.clear();
   }
 
   private *readObjectStream(d: Definition, dict: PdfDict, raw: Uint8Array, alternate: boolean, n: number, first: number): Generator<void, void, void> {
@@ -1553,11 +1568,13 @@ export class Reader {
 
   /** The definition of object `num` in force: the one the cross-reference chain gives, else the latest in file order. */
   inForce(num: number): Definition | undefined {
-    const cached = this.inForceCache.get(num);
-    if (cached !== undefined) return cached ?? undefined;
-    const found = this.findInForce(num);
-    this.inForceCache.set(num, found ?? null);
-    return found;
+    let found = this.inForceCache.get(num);
+    if (found === undefined) {
+      found = this.findInForce(num) ?? null;
+      this.inForceCache.set(num, found);
+    }
+    if (!this.quiet && this.repairing.has(num)) this.repaired = true;
+    return found ?? undefined;
   }
 
   private findInForce(num: number): Definition | undefined {
@@ -1572,7 +1589,7 @@ export class Reader {
         const members = list.filter((d) => d.container && d.container.num === e.stream && d.index === e.index);
         if (members.length > 0) return members.reduce((a, b) => (b.container!.order > a.container!.order ? b : a));
       }
-      if (list.length > 0) this.repaired = true;
+      if (list.length > 0) this.repairing.add(num);
     }
     const visible = list.filter((d) => !d.hidden);
     const pool = visible.length > 0 ? visible : list;
