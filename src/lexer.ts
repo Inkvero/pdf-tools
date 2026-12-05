@@ -401,21 +401,43 @@ const FORM_TOKEN = 8;
 
 const isCmd = (t: Token, v: string): boolean => t.k === CMD && t.v === v;
 
-const utf8 = new TextDecoder('utf-8', { fatal: true });
-const gbk = new TextDecoder('gbk', { fatal: true });
+/** With how each encoding writes U+FFFD (as Latin-1 characters): a decoded U+FFFD without it marks invalid bytes. */
+const DECODERS = ([['utf-8', '\xef\xbf\xbd'], ['gbk', '\x84\x31\xa4\x37']] as const).map(([label, replacement]) => ({ lenient: new TextDecoder(label), strict: new TextDecoder(label, { fatal: true }), replacement }));
 
-/** A name (its bytes as Latin-1 characters) as pypdf decodes it: UTF-8, else GBK, else Latin-1. */
-function pypdfName(name: string): string {
-  const bytes = Buffer.from(name, 'latin1');
+/** `bytes` decoded with `d`, or null when they are not valid in its encoding (an exception only in the rare case of a U+FFFD written in them). */
+function decodeOrNull(d: (typeof DECODERS)[number], bytes: Uint8Array): string | null {
+  const text = d.lenient.decode(bytes);
+  if (!text.includes('\uFFFD')) return text;
   try {
-    return utf8.decode(bytes);
+    return d.strict.decode(bytes);
   } catch {
-    try {
-      return gbk.decode(bytes);
-    } catch {
-      return name;
-    }
+    return null;
   }
+}
+
+/**
+ * Names (their bytes as Latin-1 characters) as pypdf decodes them: UTF-8, else GBK, else Latin-1. Names above ASCII
+ * are decoded together, one call per encoding, joined by an LF (which ends any byte sequence in both encodings).
+ */
+function pypdfNames(names: string[]): string[] {
+  const out = [...names];
+  let pending = names.flatMap((n, i) => (/[\x80-\xff]/.test(n) ? [i] : []));
+  if (pending.some((i) => names[i].includes('\n'))) {
+    for (const i of pending) out[i] = decodeOrNull(DECODERS[0], Buffer.from(names[i], 'latin1')) ?? decodeOrNull(DECODERS[1], Buffer.from(names[i], 'latin1')) ?? names[i];
+    return out;
+  }
+  for (const d of DECODERS) {
+    if (pending.length === 0) break;
+    const texts = d.lenient.decode(Buffer.from(pending.map((i) => names[i]).join('\n'), 'latin1')).split('\n');
+    const left: number[] = [];
+    pending.forEach((i, k) => {
+      const t = !texts[k].includes('\uFFFD') ? texts[k] : names[i].includes(d.replacement) ? decodeOrNull(d, Buffer.from(names[i], 'latin1')) : null;
+      if (t === null) left.push(i);
+      else out[i] = t;
+    });
+    pending = left;
+  }
+  return out;
 }
 
 /** A parser over one buffer: the file, or the decompressed data of an object stream. */
@@ -888,7 +910,7 @@ export class Lexer {
         entries.push([key, this.getObj()]);
       }
       // A key written twice: readers keep the first or the last. (Or two keys pypdf decodes to one text.)
-      if (entries.length > 1 && (repeatsKey(entries) || (wideKeys && repeatsKey(entries.map(([k, v]) => [pypdfName(k), v]))))) this.irregular = true;
+      if (entries.length > 1 && (repeatsKey(entries) || (wideKeys && repeatsKey(pypdfNames(entries.map(([k]) => k)).map((k, i) => [k, entries[i][1]]))))) this.irregular = true;
       const d = new PdfDict(entries);
       if (this.buf1.k === EOF) {
         this.odd = true;
