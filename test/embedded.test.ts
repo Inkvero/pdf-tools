@@ -2112,7 +2112,7 @@ describe('the end of the file: startxref, its number, %%EOF, at most one end of 
   });
 });
 
-describe('the e-invoice declaration is read only from the subset of XML every parser reads alike', () => {
+describe('the e-invoice declaration is read only from the subset of XML the check reads', () => {
   const RDF_NS = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
   const desc = `<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType></rdf:Description>`;
   const packet = (body = desc, rdfAttrs = '', before = '', after = ''): string => `<x:xmpmeta xmlns:x="adobe:ns:meta/">${before}<rdf:RDF xmlns:rdf="${RDF_NS}"${rdfAttrs}>${body}</rdf:RDF>${after}</x:xmpmeta>`;
