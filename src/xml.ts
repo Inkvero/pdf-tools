@@ -85,8 +85,10 @@ function referenced(ref: string): string | null {
  */
 function* contentOk(text: string, from: number, to: number, attribute: boolean, due: () => boolean): Generator<void, boolean, void> {
   let brackets = 0;
+  // Counted per step, not per position: a reference moves on by several positions at once.
+  let count = 0;
   for (let k = from; k < to; k += 1) {
-    if ((k & 63) === 0 && due()) yield;
+    if ((++count & 15) === 0 && due()) yield;
     const c = text.charCodeAt(k);
     if (c === 0x5d) {
       brackets += 1;
@@ -284,13 +286,15 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
       if (quote !== '"' && quote !== "'") return notWellFormed();
       const close = text.indexOf(quote, j + 1);
       if (close < 0) return notWellFormed();
-      if (!(yield* contentOk(text, j + 1, close, true, due))) return notWellFormed();
-      if (!rooted) values.set(key, text.slice(j + 1, close));
       if (key === 'xmlns' || key.startsWith('xmlns:')) {
-        // A namespace name: at most MAX_NAMESPACE bytes as written, with no reference in it (decided before any is expanded).
-        if (close - j - 1 > MAX_NAMESPACE || text.indexOf('&', j + 1) < close && text.indexOf('&', j + 1) >= 0) return notWellFormed();
+        // A namespace name: at most MAX_NAMESPACE bytes as written, with no reference in it (decided before the
+        // value is read further).
+        const amp = text.indexOf('&', j + 1);
+        if (close - j - 1 > MAX_NAMESPACE || (amp >= 0 && amp < close)) return notWellFormed();
         (declared ??= []).push([key === 'xmlns' ? '' : key.slice(6), text.slice(j + 1, close)]);
       }
+      if (!(yield* contentOk(text, j + 1, close, true, due))) return notWellFormed();
+      if (!rooted) values.set(key, text.slice(j + 1, close));
       if (key === 'xml:id' && !ID.test(text.slice(j + 1, close))) return notWellFormed();
       j = close + 1;
     }

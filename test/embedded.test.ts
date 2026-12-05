@@ -1246,8 +1246,16 @@ describe('the canonical form of everything read on the way to the files', () => 
   it.each([
     ['two keys pypdf decodes alike (UTF-8 and Latin-1), in the file specification', '/Type /Filespec /A#E9 1 /A#C3#A9 2'],
     ['two keys pypdf decodes alike (GBK and UTF-8)', '/Type /Filespec /A#C4#E3 1 /A#E4#BD#A0 2'],
+    ['two keys pypdf decodes alike, beside a key that holds a line feed', '/Type /Filespec /#E9#0A#E9 1 /#C3#A9 1 /#E9 2'],
+    ['two keys pypdf decodes alike, beside keys that hold every ASCII byte', `/Type /Filespec ${Array.from({ length: 128 }, (_, i) => `/Z#E9#${i.toString(16).padStart(2, '0')} 1`).join(' ')} /#C3#A9 1 /#E9 2`],
   ])('%s: not complete', async (_name, to) => {
     expect((await report(edited('/Type /Filespec', to))).files.complete).toBe(false);
+  });
+
+  it('keys that hold every ASCII byte beside two keys pypdf decodes alike: the file is still listed, not complete', async () => {
+    const r = await report(edited('/Type /Filespec', `/Type /Filespec ${Array.from({ length: 128 }, (_, i) => `/Z#E9#${i.toString(16).padStart(2, '0')} 1`).join(' ')} /#C3#A9 1 /#E9 2`));
+    expect(r.files.files.map((f) => f.name)).toEqual(['a.xml']);
+    expect(r.files.complete).toBe(false);
   });
 
   it('keys in printable ASCII, written directly or by #xx, and keys above ASCII that stay apart: complete', async () => {

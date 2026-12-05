@@ -526,6 +526,11 @@ export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
  * object per item it skips.
  */
 export const LOOP_SHAPES: { name: string; make: () => Uint8Array }[] = [
+  { name: 'an embedded XML file: a namespace name of 3.2 million references', make: () => xmlFile(`<r><c xmlns="${'&#x41;'.repeat(3_200_000)}"/></r>`) },
+  { name: 'an embedded XML file: 400 000 prefixed attributes on one element', make: () => xmlFile(`<r xmlns:p="urn:p"><c ${Array.from({ length: 400_000 }, (_, i) => `p:a${i}="1"`).join(' ')}/></r>`) },
+  { name: 'an embedded XML file: an attribute value of 600 000 references', make: () => xmlFile(`<r a="${'&#x41;'.repeat(600_000)}"/>`) },
+  { name: 'an embedded XML file: a text of 600 000 references', make: () => xmlFile(`<r>${'&#x41;'.repeat(600_000)}</r>`) },
+  { name: 'an XMP packet: a property value of 600 000 references', make: () => xmpFile(packet('', `<rdf:Description rdf:about="" xmlns:a="urn:a#"><a:p>${'&#x41;'.repeat(600_000)}</a:p></rdf:Description>`)) },
   {
     // Keys above ASCII that pypdf would decode, one of them holding a line feed: decoded without an exception per key.
     name: 'a dictionary of 49 000 keys above ASCII, one with a line feed',

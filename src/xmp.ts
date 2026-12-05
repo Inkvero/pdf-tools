@@ -275,7 +275,7 @@ export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void
     // allows nowhere, no element without a namespace, no unqualified attribute (on rdf:RDF either).
     if (role !== 'other') {
       for (const a of attrs) {
-        if (a.uri === XML_NAMESPACE && a.local === 'lang' && !LANGUAGE.test(a.value)) return null;
+        if (a.uri === XML_NAMESPACE && a.local === 'lang' && (a.value.length > 64 || !LANGUAGE.test(a.value))) return null;
         if (a.uri === RDF && (a.local === 'about' || a.local === 'resource' || a.local === 'datatype')) {
           const v = xmlValue(a.value, true);
           if (v === null || NOT_ADDRESS.test(v)) return null;
