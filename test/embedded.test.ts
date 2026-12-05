@@ -1327,6 +1327,18 @@ describe('the canonical form of everything read on the way to the files', () => 
     });
   });
 
+  it('a comment between >> and stream, or a byte more before endstream, in the embedded file: not complete', async () => {
+    const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'a.xml', plain: true }] })).toString('latin1');
+    const body = t.slice(0, t.lastIndexOf('\nxref\n') + 1);
+    const at = body.indexOf('/Type /EmbeddedFile');
+    const dict = body.indexOf('>>\nstream', at);
+    const end = body.indexOf('\nendstream', at);
+    expect(dict).toBeGreaterThan(0);
+    expect((await report(rebuildTable(body))).files.complete).toBe(true);
+    expect((await report(rebuildTable(`${body.slice(0, dict)}>> %c\nstream${body.slice(dict + 9)}`))).files.complete).toBe(false);
+    expect((await report(rebuildTable(`${body.slice(0, end)} \nendstream${body.slice(end + 10)}`))).files.complete).toBe(false);
+  });
+
   it('a plain dictionary as the last object before the cross-reference table: complete', async () => {
     const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'a.xml' }] })).toString('latin1');
     const r = await report(rebuildTable(`${t.slice(0, t.lastIndexOf('\nxref\n') + 1)}90 0 obj\n<< /A 1 >>\nendobj\n`));
