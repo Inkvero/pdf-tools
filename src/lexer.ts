@@ -454,7 +454,8 @@ export class Lexer {
   private lastHex = { start: -1, end: -1, bad: -1 };
   /** Where the string scans found an escape readers read differently, in order once sorted. */
   private escapes: number[] = [];
-  private escapesSorted = true;
+  /** How far string scans have noted escapes: each escape is noted once, in order, so the list stays sorted. */
+  private escapesTo = 0;
 
   constructor(bytes: Uint8Array, work: Work) {
     this.bytes = bytes;
@@ -468,7 +469,7 @@ export class Lexer {
     this.closes = undefined;
     this.lastHex = { start: -1, end: -1, bad: -1 };
     this.escapes = [];
-    this.escapesSorted = true;
+    this.escapesTo = 0;
   }
 
   // ---- tokens (pdf.js Lexer.getObj) ----
@@ -671,10 +672,7 @@ export class Lexer {
       for (let i = at; i < b.length; i += 1) {
         const c = b[i];
         if (c === 0x5c) {
-          if (escapeIrregular(b, i)) {
-            if (this.escapes.length > 0 && this.escapes[this.escapes.length - 1] > i) this.escapesSorted = false;
-            this.escapes.push(i);
-          }
+          if (i >= this.escapesTo && escapeIrregular(b, i)) this.escapes.push(i);
           i += 1;
         } else if (c === 0x28) {
           open.push(i);
@@ -697,14 +695,15 @@ export class Lexer {
         this.closes ??= new Int32Array(b.length + 1);
         for (const o of open) this.closes[o] = b.length + 1;
         end = b.length;
+      } else {
+        // The string itself, for the next read that starts here (a lookahead, then the read of the value).
+        this.closes ??= new Int32Array(b.length + 1);
+        this.closes[at] = end + 1;
       }
+      this.escapesTo = Math.max(this.escapesTo, end);
     }
     // An escape readers read differently, inside: every scan that covered these bytes noted it. (A string that
     // starts at an inner parenthesis was scanned as part of the outer one, with the same escapes.)
-    if (!this.escapesSorted) {
-      this.escapes.sort((x, y) => x - y);
-      this.escapesSorted = true;
-    }
     const k = lowerBound(this.escapes, at);
     const irregular = k < this.escapes.length && this.escapes[k] < Math.min(end, b.length);
     if (end >= b.length) {
