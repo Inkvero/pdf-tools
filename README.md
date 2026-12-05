@@ -193,16 +193,16 @@ file, read or not: no hidden object, no repair, nothing `unresolved`, and every 
 number, stream, cross-reference section and trailer written in the one form every reader reads alike. Then one
 reading of everything used: the files described are exactly the files counted, the trailers agree on the catalog,
 and every object, key, name and stream read on the way has one reading only.
-[docs/api.md](docs/api.md#embeddedfiles) lists every rule. The promise is about the container and the attachments
-only: no reader rebuilds, repairs or re-indexes the file to find its objects, and every reader lists the same files
-(name-tree key, the name it shows, how many) with the same bytes, without a warning while it opens the file and
-lists and reads them. It does not say that pages, the page tree, the outline, forms, page labels, destinations or
+[docs/api.md](docs/api.md#embeddedfiles) lists every rule. The promise is one-directional: no reader shows an
+embedded file, a file name or file bytes that the report lacks or reports differently. It does not promise that
+every reader lists every file or opens the file without a warning: on an unusual file a reader may show fewer files or none, fail to open the file, or warn: pdf.js on a cross-reference subsection that starts with a free entry other than object 0, readers that do not read an object stream given a generation other than 0, and pypdf on keys that Python's GBK and the browsers' GBK decode differently are known cases. It does not say that pages, the page tree, the outline, forms, page labels, destinations or
 other name trees, annotations other than file attachments, actions, fonts, page content, unrelated stream data or
 linearization data are valid or load without a warning in any reader. Every file attachment annotation in the file
 must give a file the name tree lists, so a reader that shows one shows no file the list lacks. When it is `false`,
 another reader may see other files or other values: do not rely on `files`. `complete` was compared with pdf.js,
-qpdf, MuPDF and pypdf on generated, mutated and real files (the test suite runs pdf.js and qpdf; the comparison with
-all four was run outside it); it is not a proof about every reader.
+qpdf, MuPDF and pypdf on generated, mutated and real files: no reader showed a file, name or bytes the report lacked
+or reported differently (the test suite runs pdf.js and qpdf; the comparison with all four was run outside it); it
+is not a proof about every reader.
 
 **What it does not promise.** It says nothing about what the files contain, beyond the XML check. It is
 conservative. These fine files report `complete: false`: **encrypted files** (their files are still listed,

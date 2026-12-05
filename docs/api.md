@@ -114,8 +114,13 @@ producers write: node elements (`rdf:Description`, `rdf:Bag`, `rdf:Seq`, `rdf:Al
 `rdf:about`; property elements with `rdf:resource`, `rdf:datatype` or `rdf:parseType="Resource"`, `rdf:li` only in a
 container, at most one node element in a property; nothing else in the RDF namespace (`rdf:ID`, `rdf:nodeID`,
 `rdf:bagID`, `rdf:aboutEach`, `rdf:li` as an attribute, `rdf:parseType="Literal"`), and no unqualified attribute.
-Each case was checked against rdflib and pyoxigraph on generated packets, also packets they reject: where the
-library reports a declaration, both parsers accept the packet and give the document exactly those values.
+It is also `null` for a packet that is not namespace-well-formed (a name that is not a qualified name, an
+undeclared prefix, the prefixes `xml` and `xmlns` or their namespaces bound otherwise, a prefix bound to no
+namespace, two attributes with one expanded name), and for any packet outside the RDF/XML content model: text other
+than white space in `rdf:RDF` or a node element, and a property element holding more than one of text, a node
+element, `rdf:resource`, or property elements with `rdf:parseType="Resource"`. These cases were checked against
+lxml, expat, rdflib and pyoxigraph on generated packets, also packets they reject: where the library reports a
+declaration, all four accept the packet and the two RDF parsers give the document exactly those values.
 
 ## `EmbeddedFiles`
 
@@ -165,18 +170,25 @@ Each file is decoded only to measure it (and to check it, for XML), and its data
 `maxInflateBytes`; a file over them, or damaged, has `size: null` and never makes `open` fail. After one file that
 cannot be decoded, no further file is decoded (their sizes are `null` too), so that many of them cannot add up.
 
-`complete` is `true` only for a plain file written in one form, which every reader reads one way. It is
-conservative: a file it cannot vouch for is not complete. It was compared with pdf.js, qpdf, MuPDF and pypdf on
+`complete` is `true` only for a plain file written in one form. Its promise is one-directional: no reader shows an
+embedded file, a file name or file bytes that the report lacks or reports differently. It is conservative: a file
+it cannot vouch for is not complete. It was compared with pdf.js, qpdf, MuPDF and pypdf on
 generated, mutated and published files (see the end of this section); it is not a proof about every reader.
 
 **What it covers, and what it does not.** `complete: true` says two things, and nothing else:
 
 1. the file's container is written in one form: its header, cross-reference tables and streams, trailers, and the
-   syntax of its objects and object streams, so that no reader rebuilds, repairs or re-indexes the file to find
-   its objects; and
-2. every reader lists the same embedded files as `files` with `inNameTree: true`: the same name-tree keys, the same
-   names shown, as many, with the same bytes, and without a warning or an error while it opens the file and lists
-   and reads them.
+   syntax of its objects and object streams; and
+2. no reader shows an embedded file the report lacks, or a file under another name-tree key, another name or
+   other bytes than `files` gives.
+
+It does not promise:
+
+- that every reader lists every file, or opens the file at all: a reader may show fewer files or none, or fail;
+- that a reader opens the file or lists its files without a warning;
+- known cases of both: pdf.js on a cross-reference subsection that starts with a free entry other than object 0;
+  readers that do not read an object stream given a generation other than 0; pypdf on name keys that Python's GBK
+  and the browsers' GBK decode differently.
 
 It does not say that the pages, the page tree, the outline, forms, page labels, destinations or name trees other
 than `/EmbeddedFiles`, annotations other than file attachments, actions, fonts, page content, the data of other
@@ -373,8 +385,8 @@ Each file specification:
   name (MuPDF shows no data otherwise), and no entry of `/EF` is null.
 
 A name that is complete may still hold characters that display misleadingly: right-to-left or other bidirectional
-overrides, zero-width characters, or letters from another script that look alike. `complete` says every reader
-shows the same text, not that the text is safe to show or to use as a path.
+overrides, zero-width characters, or letters from another script that look alike. `complete` says no reader
+shows other text, not that the text is safe to show or to use as a path.
 
 Each stream:
 
@@ -433,9 +445,11 @@ as each object is parsed) gave 50 mutants: 44 make a test fail; of the 6 others,
 cannot continue the token, 1 changes how often the time limit is checked, and 1 turns off a flag other rules
 already cover for every glued number tried. The tests in the repository compare the list with pdf.js on every fuzzed file pdf.js opens, and
 run qpdf and pdf.js on generated files; every file the library calls complete was also read with pdf.js, qpdf,
-MuPDF and pypdf in checks run outside the test suite. Counted as a disagreement: a reader that fails to open the
-file; any difference in the name-tree key, the name a reader shows,
-the number of files, the size or the SHA-256 of the data; any message of qpdf's attachment listing and extraction,
+MuPDF and pypdf in checks run outside the test suite. Counted against the promise: a reader that shows a file the list
+lacks, or a file under another name-tree key, another name, another size or another SHA-256. Counted apart, as what
+the promise leaves open (and reported, not refused): a reader that fails to open the file, shows fewer files, or
+warns. Earlier checks, run while the promise also covered these, counted as disagreements a reader that fails to
+open the file; fewer or more files; any message of qpdf's attachment listing and extraction,
 and any message of pdf.js, MuPDF or pypdf while it opens the file and lists and reads the files; a MuPDF repair;
 any message about the file's structure (a rebuilt cross-reference, an object or object stream that cannot be read)
 at any point; and any file a reader shows through a file attachment annotation that the list lacks. The readers
