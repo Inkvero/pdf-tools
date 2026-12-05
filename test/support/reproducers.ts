@@ -526,6 +526,11 @@ export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
  * object per item it skips.
  */
 export const LOOP_SHAPES: { name: string; make: () => Uint8Array }[] = [
+  {
+    // Keys above ASCII that pypdf would decode, one of them holding a line feed: decoded without an exception per key.
+    name: 'a dictionary of 49 000 keys above ASCII, one with a line feed',
+    make: () => doc({ catalog: '/X 40 0 R', objects: [{ num: 40, body: `<< /A#0A#E9 0 ${Array.from({ length: 49_000 }, (_, i) => `/K#FF${i} ${i}`).join(' ')} >>` }] }),
+  },
   { name: 'an XMP packet of 3.9 million processing instructions', make: () => xmpFile(packet('', '<?a?>'.repeat(3_900_000))) },
   { name: 'an XMP packet of 2.8 million comments', make: () => xmpFile(packet('', '<!---->'.repeat(2_800_000))) },
   { name: 'an XMP packet of 4.5 million empty elements', make: () => xmpFile(packet('', '<a/>'.repeat(4_500_000))) },

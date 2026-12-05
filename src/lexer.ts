@@ -415,20 +415,54 @@ function decodeOrNull(d: (typeof DECODERS)[number], bytes: Uint8Array): string |
   }
 }
 
+/** Whether two keys are one: written twice, or two that pypdf decodes to one text. */
+function pypdfRepeats(entries: [string, PdfValue][]): boolean {
+  const seen = new Set<string>();
+  const wide: string[] = [];
+  for (const [k] of entries) {
+    if (seen.has(k)) return true;
+    seen.add(k);
+    if (WIDE.test(k)) wide.push(k);
+  }
+  // A key pypdf reads as its own bytes (in ASCII, or neither UTF-8 nor GBK) is its own text, different from every
+  // other key's bytes: only the keys it decodes otherwise can meet another text.
+  const decoded = new Map<string, string>();
+  pypdfNames(wide).forEach((text, k) => {
+    if (text !== wide[k]) decoded.set(wide[k], text);
+  });
+  const texts = new Set<string>();
+  for (const text of decoded.values()) {
+    if (texts.has(text) || (seen.has(text) && !decoded.has(text))) return true;
+    texts.add(text);
+  }
+  return false;
+}
+
+const WIDE = /[\x80-\xff]/;
+
 /**
  * Names (their bytes as Latin-1 characters) as pypdf decodes them: UTF-8, else GBK, else Latin-1. Names above ASCII
- * are decoded together, one call per encoding, joined by an LF (which ends any byte sequence in both encodings).
+ * are decoded together, one call per encoding, joined by an ASCII byte none of them holds (an ASCII byte ends any
+ * byte sequence in both encodings); only when every ASCII byte occurs in them is each name decoded on its own.
  */
 function pypdfNames(names: string[]): string[] {
   const out = [...names];
-  let pending = names.flatMap((n, i) => (/[\x80-\xff]/.test(n) ? [i] : []));
-  if (pending.some((i) => names[i].includes('\n'))) {
-    for (const i of pending) out[i] = decodeOrNull(DECODERS[0], Buffer.from(names[i], 'latin1')) ?? decodeOrNull(DECODERS[1], Buffer.from(names[i], 'latin1')) ?? names[i];
+  let pending = names.map((_, i) => i);
+  let free = 0x0a;
+  while (free < 128 && pending.some((i) => names[i].includes(String.fromCharCode(free)))) free = free === 0x0a ? 0 : free + 1 === 0x0a ? 0x0b : free + 1;
+  if (free >= 128) free = -1;
+  if (free < 0) {
+    const one = (d: (typeof DECODERS)[number], name: string): string | null => {
+      const t = d.lenient.decode(Buffer.from(name, 'latin1'));
+      return !t.includes('\uFFFD') ? t : name.includes(d.replacement) ? decodeOrNull(d, Buffer.from(name, 'latin1')) : null;
+    };
+    for (const i of pending) out[i] = one(DECODERS[0], names[i]) ?? one(DECODERS[1], names[i]) ?? names[i];
     return out;
   }
+  const separator = String.fromCharCode(free);
   for (const d of DECODERS) {
     if (pending.length === 0) break;
-    const texts = d.lenient.decode(Buffer.from(pending.map((i) => names[i]).join('\n'), 'latin1')).split('\n');
+    const texts = d.lenient.decode(Buffer.from(pending.map((i) => names[i]).join(separator), 'latin1')).split(separator);
     const left: number[] = [];
     pending.forEach((i, k) => {
       const t = !texts[k].includes('\uFFFD') ? texts[k] : names[i].includes(d.replacement) ? decodeOrNull(d, Buffer.from(names[i], 'latin1')) : null;
@@ -910,7 +944,7 @@ export class Lexer {
         entries.push([key, this.getObj()]);
       }
       // A key written twice: readers keep the first or the last. (Or two keys pypdf decodes to one text.)
-      if (entries.length > 1 && (repeatsKey(entries) || (wideKeys && repeatsKey(pypdfNames(entries.map(([k]) => k)).map((k, i) => [k, entries[i][1]]))))) this.irregular = true;
+      if (entries.length > 1 && (wideKeys ? pypdfRepeats(entries) : repeatsKey(entries))) this.irregular = true;
       const d = new PdfDict(entries);
       if (this.buf1.k === EOF) {
         this.odd = true;
