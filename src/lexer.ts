@@ -27,6 +27,7 @@
 // long scans check the time limit. Nothing is kept in global state.
 
 import { allOffsets, commentEnd, firstAtLeast, isDigit, keywordAt, latin1, skipSpace } from './bytes.ts';
+import { gapForm, MAX_COMMENT, MAX_COMMENTS, MAX_GENERATION_DIGITS, MAX_NUMBER, MAX_OBJECT_DIGITS, MAX_SPACE, plainDigits, plainNumber } from './canonical.ts';
 import { limitError } from './errors.ts';
 import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
@@ -289,6 +290,11 @@ export interface ReadOptions {
 /** One reading of a value. */
 export interface ValueReading {
   value: PdfValue;
+  /**
+   * The canonical form of the value and the white space and comments around it, up to the next token or to
+   * `stream`: -1 when outside the form, else how many comments it holds.
+   */
+  form: number;
   /** Where the next token starts. */
   end: number;
   /** Where the value's last token ends. */
@@ -335,6 +341,8 @@ export interface ParsedObject {
   objAt: number;
   /** Syntax that readers read differently (see ValueReading). */
   irregular?: boolean;
+  /** Whether the object after its header is in the canonical form (see canonical.ts). */
+  plain: boolean;
 }
 
 // Tokens.
@@ -357,7 +365,18 @@ type Token = (
   odd?: boolean;
   /** Written in a way readers read differently (see ValueReading); marked when the token is used. */
   irregular?: boolean;
+  /**
+   * The canonical form (see canonical.ts) of the token and the white space and comments before it, when not 0:
+   * FORM_GAP for white space or a comment outside the form, the comments before it (up to 3) times FORM_COMMENT,
+   * and FORM_TOKEN for a token outside the form.
+   */
+  form?: number;
 };
+
+const FORM_GAP = 1;
+const FORM_COMMENT = 2;
+const FORM_COMMENTS = 6;
+const FORM_TOKEN = 8;
 
 const isCmd = (t: Token, v: string): boolean => t.k === CMD && t.v === v;
 
@@ -368,6 +387,10 @@ export class Lexer {
   private bytes: Uint8Array;
   private readonly work: Work;
   private pos = 0;
+  /** The canonical form of the value being read: whether it is still being followed, broken, and its comments. */
+  private formOpen = false;
+  private formBad = false;
+  private formComments = 0;
   private buf1!: Token;
   private buf2!: Token;
   private depth = 0;
@@ -413,13 +436,24 @@ export class Lexer {
   // ---- tokens (pdf.js Lexer.getObj) ----
 
   private token(): Token {
-    const odd = { flag: false, space: false };
+    const odd = { flag: false, space: false, form: 0 };
     const t = this.readToken(odd);
     if (odd.flag) t.odd = true;
     if (odd.space) t.irregular = true;
+    let form = odd.form;
     // A number glued to the next (`1.2.3` is 1.2 then .3 for pdf.js, one bad token for qpdf).
     // (Or to a word: `65535null` is one bad token for qpdf.)
-    if (t.k === NUM ? numberIrregular(this.bytes, t.start, t.end) || isNumberStart(this.bytes[t.end]) || (t.end < this.bytes.length && this.cls[this.bytes[t.end]] === 0) : t.k === CMD ? this.hasControl(t.start, t.end) : false) t.irregular = true;
+    if (t.k === NUM) {
+      // A number in its plain form is never irregular in itself.
+      const plain = t.end - t.start <= MAX_NUMBER && plainNumber(this.bytes, t.start, t.end);
+      if (!plain) form |= FORM_TOKEN;
+      if ((!plain && numberIrregular(this.bytes, t.start, t.end)) || isNumberStart(this.bytes[t.end]) || (t.end < this.bytes.length && this.cls[this.bytes[t.end]] === 0)) t.irregular = true;
+    } else if (t.k === CMD) {
+      if (this.hasControl(t.start, t.end)) t.irregular = true;
+      // Delimiters that begin no value: outside the form.
+      if (t.v === '{' || t.v === '}' || t.v === ')' || t.v === '>') form |= FORM_TOKEN;
+    }
+    if (form !== 0) t.form = form;
     return t;
   }
 
@@ -428,21 +462,33 @@ export class Lexer {
     return false;
   }
 
-  private readToken(odd: { flag: boolean; space: boolean }): Token {
+  private readToken(odd: { flag: boolean; space: boolean; form: number }): Token {
     const b = this.bytes;
     const CLASS = this.cls;
     let i = this.pos;
-    // whitespace and comments (NUL and FF are white space by the format, but not for every reader)
+    // whitespace and comments (NUL and FF are white space by the format, but not for every reader); their
+    // canonical form is noted on the way: space, LF and CR in runs of at most MAX_SPACE, short comments
+    let form = 0;
     for (;;) {
+      let run = 0;
       while (i < b.length && CLASS[b[i]] === 1) {
-        if (b[i] === 0x00 || b[i] === 0x0c) odd.space = true;
+        const c = b[i];
+        if (c === 0x20 || c === 0x0a || c === 0x0d) {
+          if (++run > MAX_SPACE) form |= FORM_GAP;
+        } else {
+          form |= FORM_GAP;
+          if (c === 0x00 || c === 0x0c) odd.space = true;
+        }
         i += 1;
       }
       if (b[i] !== 0x25) break;
       const end = commentEnd(b, i);
       if (end - i >= SCAN_CHECK) this.work.checkpoint();
+      if (end - i > MAX_COMMENT) form |= FORM_GAP;
+      if ((form & FORM_COMMENTS) !== FORM_COMMENTS) form += FORM_COMMENT;
       i = end;
     }
+    odd.form = form;
     const start = i;
     if (i >= b.length) {
       this.pos = i;
@@ -652,8 +698,16 @@ export class Lexer {
 
   // ---- values (pdf.js Parser.getObj) ----
 
+  /** Adds a token's form (or, with `gapOnly`, that of the white space and comments before it) to the value's. */
+  private addForm(form: number | undefined, gapOnly: boolean): void {
+    if (form === undefined || !this.formOpen) return;
+    if (form & FORM_GAP || (!gapOnly && form & FORM_TOKEN)) this.formBad = true;
+    this.formComments += (form & FORM_COMMENTS) >> 1;
+  }
+
   /** Uses up `buf1`. */
   private shift(): void {
+    if (this.buf1.form !== undefined) this.addForm(this.buf1.form, false);
     if (this.buf1.odd) this.odd = true;
     if (this.buf1.irregular) this.irregular = true;
     this.consumedEnd = this.buf1.end;
@@ -693,6 +747,12 @@ export class Lexer {
         if (Number.isInteger(t.v) && !Number.isSafeInteger(t.v)) this.irregular = true;
         if (Number.isInteger(t.v) && this.buf1.k === NUM && Number.isInteger(this.buf1.v) && isCmd(this.buf2, 'R')) {
           const gen = this.buf1.v;
+          // The canonical form: `num gen R`, one space apart, in plain digits.
+          if (this.formOpen) {
+            const b = this.bytes;
+            const g = this.buf1;
+            if (g.start !== t.end + 1 || b[t.end] !== 0x20 || this.buf2.start !== g.end + 1 || b[g.end] !== 0x20 || !plainDigits(b, t.start, t.end, MAX_OBJECT_DIGITS) || !plainDigits(b, g.start, g.end, MAX_GENERATION_DIGITS)) this.formBad = true;
+          }
           // Digits only, and plain white space (no comment) between the three tokens: what qpdf and pypdf read as a
           // reference.
           if (!digitsOnly(this.bytes, t.start, t.end) || !digitsOnly(this.bytes, this.buf1.start, this.buf1.end) || this.buf1.start === t.end || this.buf2.start === this.buf1.end || !spaceOnly(this.bytes, t.end, this.buf1.start) || !spaceOnly(this.bytes, this.buf1.end, this.buf2.start)) {
@@ -729,6 +789,8 @@ export class Lexer {
         if (t.v === '<<') return this.dict();
         // A word where a value should be: readers skip it, take it as null, or give up on the object.
         this.irregular = true;
+        // An R without its two numbers: outside the canonical form.
+        if (t.v === 'R') this.formBad = true;
         return new PdfKeyword(t.v);
     }
   }
@@ -788,6 +850,10 @@ export class Lexer {
         return d;
       }
       if (isCmd(this.buf2, 'stream')) {
+        // The canonical form ends at `stream`: the data is not part of it.
+        this.addForm(this.buf1.form, false);
+        this.addForm(this.buf2.form, true);
+        this.formOpen = false;
         // A stream after a dictionary that is not the object's top-level value: no producer writes it and
         // readers disagree (pdf.js reads a stream, qpdf ends the dictionary and reads on in the data).
         const nested = this.depth > 1;
@@ -910,10 +976,17 @@ export class Lexer {
     this.qpdf = qpdf;
     this.cls = qpdf ? CLASS_QPDF : CLASS;
     this.options = options;
+    this.formOpen = true;
+    this.formBad = false;
+    this.formComments = 0;
     try {
       this.refill(offset);
       const value = this.getObj();
+      // The white space and comments after the value, up to the next token (`endobj`, or the next object).
+      this.addForm(this.buf1.form, true);
+      this.formOpen = false;
       return {
+        form: this.formBad ? -1 : this.formComments,
         value,
         end: this.buf1.start,
         valueEnd: this.consumedEnd,
@@ -973,8 +1046,10 @@ export class Lexer {
     const none = { nestedStream: false, indirectLength: false, lengthCandidates: 0, values: 0 };
     const objAt = header.after - 3;
     // An empty object: qpdf warns and reads null.
-    if (keywordAt(b, start, 'endobj')) return { num: header.num, gen: header.gen, value: null, end: start + 6, endobj: true, odd: false, objAt, ...none, irregular: true };
-    if (start >= b.length) return { num: header.num, gen: header.gen, value: null, end: start, endobj: false, odd: false, objAt, ...none };
+    // The white space and comments between `obj` and the value, in the canonical form.
+    const gap = gapForm(b, header.after, start);
+    if (keywordAt(b, start, 'endobj')) return { num: header.num, gen: header.gen, value: null, end: start + 6, endobj: true, odd: false, objAt, ...none, irregular: true, plain: gap >= 0 && gap <= MAX_COMMENTS };
+    if (start >= b.length) return { num: header.num, gen: header.gen, value: null, end: start, endobj: false, odd: false, objAt, ...none, plain: gap >= 0 && gap <= MAX_COMMENTS };
     const r = this.valueAt(start, options);
     const after = skipSpace(b, r.end);
     const endobj = keywordAt(b, after, 'endobj');
@@ -992,6 +1067,7 @@ export class Lexer {
       lengthCandidates: r.lengthCandidates,
       values: r.values,
       objAt,
+      plain: gap >= 0 && r.form >= 0 && gap + r.form <= MAX_COMMENTS,
       ...(r.alternate !== undefined ? { alternate: r.alternate } : {}),
       // An object whose whole value is a reference: qpdf expects `endobj` after the number, pypdf fails on it.
       ...(r.irregular || gaps || r.value instanceof PdfRef ? { irregular: true } : {}),

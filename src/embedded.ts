@@ -297,25 +297,10 @@ const newestSizeOf = (reader: Reader): number => (typeof reader.trailer.Size ===
  * member of an object stream its slot and the header of the stream.
  */
 function canonicalDefinition(reader: Reader, d: Definition): boolean {
-  if (d.container) {
-    const slot = reader.memberSlot(d);
-    if (slot === undefined || !canonicalText(slot.data, slot.from, slot.to)) return false;
-    // The object stream itself and its header of numbers, once for all its objects.
-    let container = canonicalContainers.get(d.container);
-    if (container === undefined) {
-      container = canonicalText(slot.data, 0, slot.first) && canonicalDefinition(reader, d.container);
-      canonicalContainers.set(d.container, container);
-    }
-    return container;
-  }
-  const b = reader.bytes;
-  if (!canonicalHeader(b, d.offset)) return false;
-  const obj = Buffer.from(b.buffer, b.byteOffset + d.offset, Math.min(32, b.length - d.offset)).indexOf('obj', 0, 'latin1');
-  return obj >= 0 && canonicalText(b, d.offset + obj + 3, b.length);
+  // The form of each object is noted as it is parsed: its header is checked here.
+  if (d.container) return d.plain === true && d.container.membersPlain === true && canonicalDefinition(reader, d.container);
+  return d.plain === true && canonicalHeader(reader.bytes, d.offset);
 }
-
-/** Whether each object stream read is in the canonical form, with the header of numbers it begins with. */
-const canonicalContainers = new WeakMap<Definition, boolean>();
 
 /** The container: the profile, the cross-reference chain, the trailers, and object numbers. */
 function checkContainer(w: Walk, unresolved: number): void {

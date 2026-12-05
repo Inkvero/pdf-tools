@@ -11,10 +11,10 @@ export const MAX_SPACE = 8;
 export const MAX_NUMBER = 20;
 /** The most comments in one object or trailer, each of at most MAX_COMMENT bytes (ReportLab writes one in its trailer). */
 export const MAX_COMMENTS = 2;
-const MAX_COMMENT = 128;
+export const MAX_COMMENT = 128;
 /** The most digits of an object number (8388607 is the highest MuPDF takes) and of a generation. */
-const MAX_OBJECT_DIGITS = 7;
-const MAX_GENERATION_DIGITS = 5;
+export const MAX_OBJECT_DIGITS = 7;
+export const MAX_GENERATION_DIGITS = 5;
 
 const isSpace = (c: number | undefined): boolean => c === 0x20 || c === 0x0a || c === 0x0d;
 const isDigit = (c: number | undefined): boolean => c !== undefined && c >= 0x30 && c <= 0x39;
@@ -24,7 +24,7 @@ const isDelimiter = (c: number | undefined): boolean =>
 const isRegular = (c: number | undefined): boolean => c !== undefined && !isDelimiter(c) && !isSpace(c) && c !== 0x09 && c !== 0x0c && c !== 0x00;
 
 /** Whether `b[from..to)` is an unsigned whole number in digits without leading zeros, of at most `max` digits. */
-function plainDigits(b: Uint8Array, from: number, to: number, max: number): boolean {
+export function plainDigits(b: Uint8Array, from: number, to: number, max: number): boolean {
   if (to <= from || to - from > max) return false;
   for (let i = from; i < to; i += 1) if (!isDigit(b[i])) return false;
   return to - from === 1 || b[from] !== 0x30;
@@ -34,7 +34,7 @@ function plainDigits(b: Uint8Array, from: number, to: number, max: number): bool
  * Whether a number token is written as producers write it: an optional minus, digits without a leading zero (or one
  * zero), and optionally a point and digits (`0.5`, `.5`, `-3.25`); at most MAX_NUMBER characters, no plus sign.
  */
-function plainNumber(b: Uint8Array, from: number, to: number): boolean {
+export function plainNumber(b: Uint8Array, from: number, to: number): boolean {
   if (to - from > MAX_NUMBER) return false;
   let i = from;
   if (b[i] === 0x2d) i += 1;
@@ -48,6 +48,29 @@ function plainNumber(b: Uint8Array, from: number, to: number): boolean {
   const fracStart = i;
   while (i < to && isDigit(b[i])) i += 1;
   return i === to && i > fracStart;
+}
+
+/**
+ * The white space and comments from `from` to `to` (between a header's `obj` and the value): -1 when they are not
+ * in the canonical form, else how many comments they hold.
+ */
+export function gapForm(b: Uint8Array, from: number, to: number): number {
+  let comments = 0;
+  let run = 0;
+  for (let i = from; i < to; ) {
+    const c = b[i];
+    if (isSpace(c)) {
+      if (++run > MAX_SPACE) return -1;
+      i += 1;
+    } else if (c === 0x25) {
+      const start = i;
+      while (i < to && b[i] !== 0x0a && b[i] !== 0x0d) i += 1;
+      if (i - start > MAX_COMMENT) return -1;
+      comments += 1;
+      run = 0;
+    } else return -1;
+  }
+  return comments;
 }
 
 /**
