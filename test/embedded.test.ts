@@ -2158,6 +2158,7 @@ describe('the e-invoice declaration is read only from the subset of XML every pa
     ['property attributes on a property with text', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:Other fx:a="1">t</fx:Other></rdf:Description>`)],
     ['property attributes on a property with a node', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:Other fx:a="1"><rdf:Description/></fx:Other></rdf:Description>`)],
     ['property attributes with parseType Resource', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:Other fx:a="1" rdf:parseType="Resource"/></rdf:Description>`)],
+    ['parseType Resource with a datatype', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:R rdf:parseType="Resource" rdf:datatype="urn:d"><fx:x>a</fx:x></fx:R></rdf:Description>`)],
     ['property attributes with a datatype', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:Other fx:a="1" rdf:datatype="urn:t"/></rdf:Description>`)],
   ])('%s: no declaration', async (_name, xmp) => {
     expect(await read(xmp)).toBeNull();

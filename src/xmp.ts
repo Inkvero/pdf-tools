@@ -298,7 +298,7 @@ export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void
       }
       if (role === 'node' && parent?.role === 'property' && ++parent.nodes > 1) return null;
       if (role === 'node' && parent?.role === 'property' && parent.resource) return null;
-      if (parseType === 'Resource' && attrs.some((a) => a.uri === RDF && a.local === 'resource')) return null;
+      if (parseType === 'Resource' && attrs.some((a) => a.uri === RDF && (a.local === 'resource' || a.local === 'datatype'))) return null;
       // Property attributes (attributes of other namespaces than RDF and XML) only on an empty property element
       // without parseType or datatype.
       if ((role === 'property' || role === 'resource') && attrs.some((a) => a.uri !== RDF && a.uri !== XML_NAMESPACE && a.uri !== null)) {
