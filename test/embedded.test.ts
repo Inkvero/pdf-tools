@@ -541,6 +541,7 @@ describe('the XMP declaration', () => {
     ['attributes in single quotes', `<rdf:Description rdf:about='' xmlns:fx='${FACTUR_X}' ${Object.entries(FACTUR.props).map(([n, v]) => `fx:${n}='${v}'`).join(' ')}/>`],
     ['properties in the default namespace', `<rdf:Description rdf:about="">${Object.entries(FACTUR.props).map(([n, v]) => `<${n} xmlns="${FACTUR_X}">${v}</${n}>`).join('')}</rdf:Description>`],
     ['properties with xml:lang', props('', (n, v) => `<fx:${n} xml:lang="x-default">${v}</fx:${n}>`)],
+    ['a property with rdf:resource and an end tag, empty', props('', (n, v) => (n === 'Version' ? `<fx:Other rdf:resource="x"></fx:Other><fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
     ['another description about an absolute URI', `${props()}<rdf:Description rdf:about="uuid:3e8c" xmlns:fx="${FACTUR_X}"><fx:Note>x</fx:Note></rdf:Description>`],
     ['an xmpMM history entry about the document, as some producers write it', props('', (n, v) => (n === 'Version' ? `<fx:Other><rdf:Seq><rdf:li><rdf:Description rdf:about=""><fx:Note>x</fx:Note></rdf:Description></rdf:li></rdf:Seq></fx:Other><fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
     ['a typed node about another resource', `${props()}<fx:Thing rdf:about="uuid:1" xmlns:fx="${FACTUR_X}"><fx:DocumentType>ORDER</fx:DocumentType></fx:Thing>`],
