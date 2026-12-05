@@ -44,13 +44,12 @@ const WELL_FORMED: [string, string | Uint8Array, Check][] = [
   ['a default namespace', '<a xmlns="urn:example:y"><b/></a>', ok('a', 'urn:example:y')],
   ['an empty default namespace', '<a xmlns=""/>', ok('a')],
   ['a namespace with references', '<a xmlns="urn:&#x61;&amp;b"/>', ok('a', 'urn:a&b')],
-  ['a namespace with white space, normalised', '<p:a xmlns:p="urn:a\tb\r\nc"/>', ok('a', 'urn:a b c')],
-  ['a namespace with a character reference to a tab, kept', '<a xmlns="urn:a&#9;b"/>', ok('a', 'urn:a\tb')],
   ['the xml prefix', '<a xml:lang="de">x</a>', ok('a')],
   ['non-ASCII text and attribute values', '<cafe ete="ü">ß – 😀</cafe>', ok('cafe')],
   ['a byte order mark', new Uint8Array([0xef, 0xbb, 0xbf, ...Buffer.from('<a/>')]), ok('a')],
   ['an encoding declared in capitals', '<?xml version="1.0" encoding="UTF-8"?><a/>', ok('a')],
   ['prefixes bound on inner elements', '<a xmlns:p="urn:p"><b xmlns:q="urn:q"><p:c q:d="1"/></b></a>', ok('a')],
+  ['a namespace with a percent escape and a fragment', '<a xmlns="http://example.com/a%20b#c"/>', ok('a', 'http://example.com/a%20b#c')],
   ['the xml prefix on an inner attribute', '<a><b xml:lang="de"/></a>', ok('a')],
   [']] and > in text', '<a>]] > ] ]></a>'.replace(']]>', ']] >'), ok('a')],
   ['character references beyond the BMP', '<a>&#x1F600;&#128512;</a>', ok('a')],
@@ -136,6 +135,11 @@ const MALFORMED: [string, string | Uint8Array, Check][] = [
   ['an unbound prefix on an inner attribute', '<a><b p:c="1"/></a>', BAD],
   ['two attributes with one expanded name on an inner element', '<a xmlns:p="urn:x" xmlns:q="urn:x"><b p:c="1" q:c="2"/></a>', BAD],
   ['a prefix bound to no namespace', '<a><b xmlns:p=""/></a>', BAD],
+  ['a namespace that is not a URI in ASCII', '<a xmlns:p="é"/>', BAD],
+  ['a namespace with a line feed', '<a xmlns:p="a&#10;b"/>', BAD],
+  ['a namespace with white space', '<p:a xmlns:p="urn:a\tb\r\nc"/>', BAD],
+  ['a namespace with a character reference to a tab', '<a xmlns="urn:a&#9;b"/>', BAD],
+  ['a namespace with a bad percent escape', '<a xmlns="urn:%zz"/>', BAD],
   ['the xml prefix bound to another namespace', '<a xmlns:xml="urn:x"/>', BAD],
   ['the xmlns namespace bound', '<a xmlns:p="http://www.w3.org/2000/xmlns/"/>', BAD],
   ['a processing instruction target outside ASCII', '<a><?pé x?></a>', BAD],
@@ -269,6 +273,11 @@ function saxesRoot(text: string): { name: string; namespace: string | null } | n
  * encoding other than UTF-8 for UTF-8 bytes, and the namespace of the root (an unbound prefix, a name that is
  * not a qualified name).
  */
+/** An attribute value with its references decoded. */
+const unref = (v: string): string =>
+  v.replace(/&#x([0-9a-fA-F]+);|&#([0-9]+);|&(lt|gt|amp|quot|apos);/g, (_m, h: string, d: string, e: string) =>
+    h ? String.fromCodePoint(Number.parseInt(h, 16)) : d ? String.fromCodePoint(Number(d)) : ({ lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" } as Record<string, string>)[e]);
+
 function stricterByDesign(text: string): boolean {
   if (/<!DOCTYPE/.test(text)) return true;
   const decl = /^<\?xml\s[^]*?\?>/.exec(text)?.[0] ?? '';
@@ -279,6 +288,8 @@ function stricterByDesign(text: string): boolean {
   const markup = text.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g, '');
   const names = [...markup.matchAll(/<\??\/?([^ \t\r\n/>?]+)/g), ...markup.matchAll(/<[^>]*?[ \t\r\n]([^ \t\r\n=<>"']+)[ \t\r\n]*=/g)].map((m) => m[1]);
   if (names.some((n) => !/^[A-Za-z_][A-Za-z0-9._-]*$/.test(n))) return true;
+  // Namespace names: URI references in ASCII only.
+  if ([...markup.matchAll(/xmlns(?::[^ \t\r\n=]*)?[ \t\r\n]*=[ \t\r\n]*("([^"]*)"|'([^']*)')/g)].some((m) => !/^(?:[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=]|%[0-9A-Fa-f]{2})*$/.test(unref(m[2] ?? m[3])))) return true;
   const rootTag = /<([^\s/>!?]+)([^>]*)>/.exec(text.replace(/<!--[^]*?-->|<\?[^]*?\?>/g, ''));
   if ((rootTag?.[1] ?? '').includes(':')) return true;
   // A root namespace with white space around it (once references are decoded), which readers report differently.

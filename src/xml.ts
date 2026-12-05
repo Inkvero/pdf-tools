@@ -25,6 +25,8 @@ const NAME = /[A-Za-z_:][A-Za-z0-9._:-]*/y;
 /** A qualified name in the subset read: one or two parts, each starting with a letter or `_`. */
 const QNAME = /^[A-Za-z_][A-Za-z0-9._-]*(?::[A-Za-z_][A-Za-z0-9._-]*)?$/;
 const XMLNS_NAMESPACE = 'http://www.w3.org/2000/xmlns/';
+/** A namespace name in the subset read: a URI reference in ASCII (no white space, `%` only before two hex digits). */
+const URI = /^(?:[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=]|%[0-9A-Fa-f]{2})*$/;
 /** A character that is not a Char. */
 const ILLEGAL = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
 /** The XML declaration: version 1.0, then optional encoding and standalone, in this order. */
@@ -279,7 +281,7 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
     let prefixes: string[] | null = null;
     for (const [prefix, raw] of declared ?? []) {
       const uri = xmlValue(raw, true);
-      if (uri === null || prefix === 'xmlns' || (prefix !== '' && uri === '') || uri === XMLNS_NAMESPACE || (uri === XML_NAMESPACE) !== (prefix === 'xml')) {
+      if (uri === null || !URI.test(uri) || prefix === 'xmlns' || (prefix !== '' && uri === '') || uri === XMLNS_NAMESPACE || (uri === XML_NAMESPACE) !== (prefix === 'xml')) {
         unbind(prefixes);
         return notWellFormed();
       }
