@@ -183,7 +183,7 @@ export function* eInvoiceClaim(xmp: string | null, checkpoint: () => void): Gene
     return true;
   };
   /** A name in the syntax of qualified names: one or two parts, each a name that does not start with a digit, `.` or `-`. */
-  const qname = (name: string): boolean => /^[^:\d.\-][^:]*(?::[^:\d.\-][^:]*)?$/.test(name);
+  const qname = (name: string): boolean => /^[^:\d.-][^:]*(?::[^:\d.-][^:]*)?$/.test(name);
   const XMLNS = 'http://www.w3.org/2000/xmlns/';
   let current = yield* nextTag();
   for (;;) {
