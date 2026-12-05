@@ -90,6 +90,13 @@ function* contentOk(scan: Scan, from: number, to: number, attribute: boolean): G
   let brackets = 0;
   for (let k = from; k < to; k += 1) {
     if (scan.due()) yield;
+    // A run of characters that need no look (at most PLAIN_RUN at once, so the checkpoint comes between runs).
+    const plain = scan.plainEnd(k, Math.min(to - k, PLAIN_RUN) - 1);
+    if (plain > k) {
+      brackets = 0;
+      k = plain - 1;
+      continue;
+    }
     const c = scan.code(k);
     if (c === 0x5d) {
       brackets += 1;
@@ -137,6 +144,8 @@ export function* xmlValue(raw: string, attribute: boolean, scan: Scan): Generato
   }
   return out;
 }
+/** The longest run of plain content read at once (the checkpoint comes between runs). */
+const PLAIN_RUN = 1 << 14;
 const TO_NORMALISE = /[&\r\n\t]/;
 const TO_DECODE = /[&\r]/;
 
@@ -177,9 +186,11 @@ function* check(scan: Scan): Generator<void, XmlCheck, void> {
   const name = (at: number): string | undefined => {
     const c = scan.code(at);
     if (!(isNameStart(c) || c === 0x3a)) return undefined;
-    return scan.take(at, scan.run(at, MAX_NAME, isNameChar));
+    return scan.take(at, scan.nameEnd(at, MAX_NAME));
   };
-  const skipSpace = (at: number): number => scan.run(at, n, isSpace);
+  const skipSpace = (at: number): number => scan.spaces(at, n);
+  /** A name read by `name` is a qualified name when it has no colon (it starts with a letter or `_`), else when it matches QNAME. */
+  const qualified = (s: string): boolean => (s.charCodeAt(0) !== 0x3a && scan.index(s, ':') < 0) || scan.fits(QNAME, s, MAX_NAME);
 
   let i = 0;
   // The XML declaration, only at the very start; its encoding must be the one of the bytes.
@@ -203,6 +214,15 @@ function* check(scan: Scan): Generator<void, XmlCheck, void> {
   };
   let rooted = false;
   let root: XmlCheck['root'] = null;
+  const prefixOf = (qname: string): string | null => {
+    const colon = scan.index(qname, ':');
+    return colon < 0 ? null : scan.part(qname, 0, colon);
+  };
+  const bad = (qname: string, attribute: boolean): boolean => {
+    const prefix = prefixOf(qname);
+    if (prefix === null) return false;
+    return attribute && prefix === 'xmlns' ? false : lookup(prefix) === undefined;
+  };
   while (i < n) {
     if (scan.due()) yield;
     if (scan.code(i) !== 0x3c) {
@@ -261,13 +281,13 @@ function* check(scan: Scan): Generator<void, XmlCheck, void> {
     // A start tag. After the root element has ended, no other may start.
     if (rooted && open.length === 0) return notWellFormed();
     const tag = name(i + 1);
-    if (!tag || tag.length > MAX_NAME || !scan.fits(QNAME, tag, MAX_NAME) || open.length >= MAX_DEPTH) return notWellFormed();
+    if (!tag || tag.length > MAX_NAME || !qualified(tag) || open.length >= MAX_DEPTH) return notWellFormed();
     let j = i + 1 + tag.length;
     /** The namespace declarations of this element. */
     let declared: [string, string][] | null = null;
     // Attribute names, to find a repeated one; values are kept for the root element only.
     const names = new Set<string>();
-    const values = new Map<string, string>();
+    const values = rooted ? null : new Map<string, string>();
     let empty = false;
     for (;;) {
       if (scan.due()) yield;
@@ -282,7 +302,7 @@ function* check(scan: Scan): Generator<void, XmlCheck, void> {
       // Attributes are separated by whitespace.
       if (j === before) return notWellFormed();
       const key = name(j);
-      if (!key || key.length > MAX_NAME || !scan.fits(QNAME, key, MAX_NAME) || names.has(key) || names.size >= MAX_ATTRIBUTES) return notWellFormed();
+      if (!key || key.length > MAX_NAME || !qualified(key) || names.has(key) || names.size >= MAX_ATTRIBUTES) return notWellFormed();
       names.add(key);
       j = skipSpace(j + key.length);
       if (scan.code(j) !== 0x3d) return notWellFormed();
@@ -298,7 +318,7 @@ function* check(scan: Scan): Generator<void, XmlCheck, void> {
         (declared ??= []).push([key === 'xmlns' ? '' : scan.part(key, 6), scan.take(j + 1, close)]);
       }
       if (!(yield* contentOk(scan, j + 1, close, true))) return notWellFormed();
-      if (!rooted) values.set(key, close - j - 1 > MAX_NAMESPACE ? '' : scan.take(j + 1, close));
+      if (values) values.set(key, close - j - 1 > MAX_NAMESPACE ? '' : scan.take(j + 1, close));
       if (key === 'xml:id' && (close - j - 1 > MAX_NAME || !scan.fits(ID, scan.take(j + 1, close), MAX_NAME))) return notWellFormed();
       j = close + 1;
     }
@@ -315,15 +335,6 @@ function* check(scan: Scan): Generator<void, XmlCheck, void> {
       list.push(uri);
       (prefixes ??= []).push(prefix);
     }
-    const prefixOf = (qname: string): string | null => {
-      const colon = scan.index(qname, ':');
-      return colon < 0 ? null : scan.part(qname, 0, colon);
-    };
-    const bad = (qname: string, attribute: boolean): boolean => {
-      const prefix = prefixOf(qname);
-      if (prefix === null) return false;
-      return attribute && prefix === 'xmlns' ? false : lookup(prefix) === undefined;
-    };
     let expanded: Set<string> | null = null;
     let wrong = bad(tag, false) || tag.startsWith('xmlns:');
     for (const key of names) {
@@ -345,7 +356,7 @@ function* check(scan: Scan): Generator<void, XmlCheck, void> {
     }
     if (!rooted) {
       rooted = true;
-      root = yield* rootName(tag, values, scan);
+      root = yield* rootName(tag, values!, scan);
       if (!root) return notWellFormed();
     }
     if (!empty) {
@@ -361,7 +372,6 @@ function* check(scan: Scan): Generator<void, XmlCheck, void> {
 /** The longest XML declaration read. */
 const MAX_DECLARATION = 256;
 const isNameStart = (c: number): boolean => (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || c === 0x5f;
-const isNameChar = (c: number): boolean => isNameStart(c) || (c >= 0x30 && c <= 0x39) || c === 0x2e || c === 0x2d || c === 0x3a;
 
 /** The root element's local name and namespace, through the root's own namespace declarations; null when its prefix is not bound. */
 function* rootName(tag: string, attributes: Map<string, string>, scan: Scan): Generator<void, XmlCheck['root'], void> {

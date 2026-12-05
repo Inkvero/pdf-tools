@@ -79,6 +79,45 @@ export class Scan {
     return i;
   }
 
+  /** The end of the run of XML white space from `at` (at most `max` + 1 characters read). */
+  spaces(at: number, max: number): number {
+    const t = this.text;
+    const end = Math.min(t.length, at + max + 1);
+    let i = at;
+    for (; i < end; i += 1) {
+      const c = t.charCodeAt(i);
+      if (c !== 0x20 && c !== 0x0a && c !== 0x09 && c !== 0x0d) break;
+    }
+    this.charge(i - at + 1);
+    return i;
+  }
+
+  /** The end of the run of ASCII name characters (letters, digits, `_`, `.`, `-`, `:`) from `at` (at most `max` + 1 read). */
+  nameEnd(at: number, max: number): number {
+    const t = this.text;
+    const end = Math.min(t.length, at + max + 1);
+    let i = at;
+    for (; i < end; i += 1) {
+      const c = t.charCodeAt(i);
+      if (!((c >= 0x61 && c <= 0x7a) || (c >= 0x41 && c <= 0x5a) || (c >= 0x30 && c <= 0x3a) || c === 0x5f || c === 0x2e || c === 0x2d)) break;
+    }
+    this.charge(i - at + 1);
+    return i;
+  }
+
+  /** The end of the run of characters content needs no look at (not `&`, `<`, `>`, `]`) from `at` (at most `max` + 1 read). */
+  plainEnd(at: number, max: number): number {
+    const t = this.text;
+    const end = Math.min(t.length, at + max + 1);
+    let i = at;
+    for (; i < end; i += 1) {
+      const c = t.charCodeAt(i);
+      if (c === 0x26 || c === 0x3c || c === 0x3e || c === 0x5d) break;
+    }
+    this.charge(i - at + 1);
+    return i;
+  }
+
   // ---- short strings already taken from the text, or capped: each operation charges their length ----
 
   /** Where `needle` first stands in `s`; -1 when nowhere. */
