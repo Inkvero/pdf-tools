@@ -365,6 +365,8 @@ type Token = (
   odd?: boolean;
   /** Written in a way readers read differently (see ValueReading); marked when the token is used. */
   irregular?: boolean;
+  /** For a name: it holds a byte above ASCII. */
+  wide?: boolean;
   /**
    * The canonical form (see canonical.ts) of the token and the white space and comments before it, when not 0:
    * FORM_GAP for white space or a comment outside the form, the comments before it (up to 3) times FORM_COMMENT,
@@ -379,6 +381,23 @@ const FORM_COMMENTS = 6;
 const FORM_TOKEN = 8;
 
 const isCmd = (t: Token, v: string): boolean => t.k === CMD && t.v === v;
+
+const utf8 = new TextDecoder('utf-8', { fatal: true });
+const gbk = new TextDecoder('gbk', { fatal: true });
+
+/** A name (its bytes as Latin-1 characters) as pypdf decodes it: UTF-8, else GBK, else Latin-1. */
+function pypdfName(name: string): string {
+  const bytes = Buffer.from(name, 'latin1');
+  try {
+    return utf8.decode(bytes);
+  } catch {
+    try {
+      return gbk.decode(bytes);
+    } catch {
+      return name;
+    }
+  }
+}
 
 /** A parser over one buffer: the file, or the decompressed data of an object stream. */
 export class Lexer {
@@ -568,9 +587,13 @@ export class Lexer {
     let out = '';
     // A `#` not followed by two hex digits, or one that decodes to NUL: readers read the name differently.
     let irregular = false;
+    // A byte above ASCII, written directly or by #xx: pypdf decodes name bytes as UTF-8, else GBK, else Latin-1, so
+    // that two keys other readers tell apart can be one for it (see dict).
+    let wide = false;
     while (i < b.length && !special(b[i])) {
       const c = b[i];
       i += 1;
+      if (c > 0x7e) wide = true;
       // A control byte in a name (other than white space, which ends it): readers read it differently.
       if (isControl(c)) irregular = true;
       if (c !== 0x23) {
@@ -602,14 +625,16 @@ export class Lexer {
         continue;
       }
       if (x === 0 && x2 === 0) irregular = true;
-      out += String.fromCharCode((x << 4) | x2);
+      const v = (x << 4) | x2;
+      if (v > 0x7e) wide = true;
+      out += String.fromCharCode(v);
       i += 2;
     }
     // A name of more than 127 bytes once decoded: pdf.js warns as it reads it.
     if (out.length > 127) irregular = true;
     if (!this.qpdf && out.includes('\x0b')) this.ambiguous = true;
     this.pos = i;
-    return { k: NAME, v: out, start: at, end: i, ...(irregular ? { irregular } : {}) };
+    return { k: NAME, v: out, start: at, end: i, ...(irregular ? { irregular } : {}), ...(wide ? { wide } : {}) };
   }
 
   /**
@@ -816,6 +841,7 @@ export class Lexer {
     this.enter();
     try {
       const entries: [string, PdfValue][] = [];
+      let wideKeys = false;
       if (this.qpdf) {
         // qpdf pairs the items in order: a key that is not a name takes its value along; a key without a
         // value before `>>` is null.
@@ -836,14 +862,15 @@ export class Lexer {
           continue;
         }
         const key = this.buf1.v;
+        if (this.buf1.wide) wideKeys = true;
         this.shift();
         if ((this.buf1 as Token).k === EOF) break;
         // A key without a value: pdf.js takes `>>` as its value and reads on; qpdf ends the dictionary.
         if (isCmd(this.buf1, '>>')) this.ambiguous = true;
         entries.push([key, this.getObj()]);
       }
-      // A key written twice: readers keep the first or the last.
-      if (entries.length > 1 && repeatsKey(entries)) this.irregular = true;
+      // A key written twice: readers keep the first or the last. (Or two keys pypdf decodes to one text.)
+      if (entries.length > 1 && (repeatsKey(entries) || (wideKeys && repeatsKey(entries.map(([k, v]) => [pypdfName(k), v]))))) this.irregular = true;
       const d = new PdfDict(entries);
       if (this.buf1.k === EOF) {
         this.odd = true;

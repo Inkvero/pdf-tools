@@ -1215,6 +1215,19 @@ describe('the canonical form of everything read on the way to the files', () => 
     expect((await report(edited(`\n${S} 0 obj\n`, `\n${S} 0 obj\n${gap}`))).files.complete).toBe(false);
   });
 
+  it.each([
+    ['two keys pypdf decodes alike (UTF-8 and Latin-1), in the file specification', '/Type /Filespec /A#E9 1 /A#C3#A9 2'],
+    ['two keys pypdf decodes alike (GBK and UTF-8)', '/Type /Filespec /A#C4#E3 1 /A#E4#BD#A0 2'],
+  ])('%s: not complete', async (_name, to) => {
+    expect((await report(edited('/Type /Filespec', to))).files.complete).toBe(false);
+  });
+
+  it('keys in printable ASCII, written directly or by #xx, and keys above ASCII that stay apart: complete', async () => {
+    expect((await report(edited('/Type /Filespec', '/Type /Filespec /A#41 1 /X /B#2Fc'))).files.complete).toBe(true);
+    // Keys above ASCII that no reader reads as one: as producers write font names.
+    expect((await report(edited('/Type /Filespec', '/Type /Filespec /A#E9 1 /B#E9 2'))).files.complete).toBe(true);
+  });
+
   it('a plain dictionary as the last object before the cross-reference table: complete', async () => {
     const t = Buffer.from(attachmentDoc({ attachments: [{ name: 'a.xml' }] })).toString('latin1');
     const r = await report(rebuildTable(`${t.slice(0, t.lastIndexOf('\nxref\n') + 1)}90 0 obj\n<< /A 1 >>\nendobj\n`));
