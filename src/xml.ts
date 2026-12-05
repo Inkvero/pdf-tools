@@ -5,7 +5,9 @@
 // processing instructions, CDATA sections, start and end tags with their attributes, character data with the
 // five predefined entities and character references, legal characters and names. A document with a DOCTYPE is
 // never well-formed here: its internal subset is not read, so no entity is ever expanded and no external
-// subset fetched. Of namespaces, only the root's prefix is resolved (through the root's own attributes).
+// subset fetched. Only a subset of XML is read as well-formed, the one every parser reads alike: UTF-8 (one byte
+// order mark at most), names in ASCII (letters, digits, `_`, `.`, `-`; one colon at most, between two non-empty
+// parts that start with a letter or `_`), and namespaces resolved and checked on every element.
 //
 // One pass, no recursion (open elements are kept on a list), every search moves forward, so the time is linear
 // in the size of the document; it yields and checks the budget every few thousand steps.
@@ -18,12 +20,11 @@ const notWellFormed = (): XmlCheck => ({ ...NOT });
 /** Steps between two checks of the budget. */
 const STEP = 4096;
 
-const NAME_START =
-  ':A-Z_a-z\\u00C0-\\u00D6\\u00D8-\\u00F6\\u00F8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF\\u200C-\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF' +
-  '\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD\\u{10000}-\\u{EFFFF}';
-const NAME_MORE = '\\-.0-9\\u00B7\\u0300-\\u036F\\u203F-\\u2040';
-/** The Name production, matched at a position. */
-const NAME = new RegExp(`[${NAME_START}][${NAME_START}${NAME_MORE}]*`, 'uy');
+/** A name in the subset read, matched at a position: ASCII letters, digits, `_`, `.`, `-` and colons. */
+const NAME = /[A-Za-z_:][A-Za-z0-9._:-]*/y;
+/** A qualified name in the subset read: one or two parts, each starting with a letter or `_`. */
+const QNAME = /^[A-Za-z_][A-Za-z0-9._-]*(?::[A-Za-z_][A-Za-z0-9._-]*)?$/;
+const XMLNS_NAMESPACE = 'http://www.w3.org/2000/xmlns/';
 /** A character that is not a Char. */
 const ILLEGAL = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
 /** The XML declaration: version 1.0, then optional encoding and standalone, in this order. */
@@ -35,13 +36,14 @@ const XML_NAMESPACE = 'http://www.w3.org/XML/1998/namespace';
 const isSpace = (c: number): boolean => c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d;
 const isChar = (n: number): boolean => n === 0x09 || n === 0x0a || n === 0x0d || (n >= 0x20 && n <= 0xd7ff) || (n >= 0xe000 && n <= 0xfffd) || (n >= 0x10000 && n <= 0x10ffff);
 
-/** The text of the document: UTF-8 (with or without a byte order mark) or UTF-16 with one; null when the bytes are not that. */
-function decodeText(b: Uint8Array): { text: string; utf16: boolean } | null {
+/**
+ * The text of the document: valid UTF-8, with or without one byte order mark at the start; null when the bytes are
+ * not that (UTF-16 and UTF-32 are outside the subset read). A second byte order mark is text before the root.
+ */
+export function decodeText(b: Uint8Array): string | null {
   try {
-    if (b[0] === 0xfe && b[1] === 0xff) return { text: new TextDecoder('utf-16be', { fatal: true, ignoreBOM: true }).decode(b.subarray(2)), utf16: true };
-    if (b[0] === 0xff && b[1] === 0xfe) return { text: new TextDecoder('utf-16le', { fatal: true, ignoreBOM: true }).decode(b.subarray(2)), utf16: true };
     const start = b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf ? 3 : 0;
-    return { text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(b.subarray(start)), utf16: false };
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(b.subarray(start));
   } catch {
     return null;
   }
@@ -124,9 +126,8 @@ const CHUNK = 1 << 20;
  * so a large document does not keep the event loop.
  */
 export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<void, XmlCheck, void> {
-  const decoded = decodeText(bytes);
-  if (!decoded) return notWellFormed();
-  const { text, utf16 } = decoded;
+  const text = decodeText(bytes);
+  if (text === null) return notWellFormed();
   for (let k = 0; k < text.length; ) {
     yield;
     checkpoint();
@@ -155,11 +156,18 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
     const m = DECLARATION.exec(text);
     if (!m) return notWellFormed();
     const encoding = (m[1] ?? m[2])?.toLowerCase();
-    if (encoding !== undefined && encoding !== (utf16 ? 'utf-16' : 'utf-8')) return notWellFormed();
+    if (encoding !== undefined && encoding !== 'utf-8') return notWellFormed();
     i = m[0].length;
   }
 
   const open: string[] = [];
+  /** The prefixes each open element binds (null for none), and the bindings in scope: prefix to a stack of namespaces. */
+  const bound: (string[] | null)[] = [];
+  const scope = new Map<string, string[]>([['xml', [XML_NAMESPACE]]]);
+  const lookup = (prefix: string): string | undefined => scope.get(prefix)?.at(-1);
+  const unbind = (prefixes: string[] | null): void => {
+    for (const p of prefixes ?? []) scope.get(p)!.pop();
+  };
   let rooted = false;
   let root: XmlCheck['root'] = null;
   /** Counts work; every STEP units, checks the budget and returns true (the caller then yields). */
@@ -210,7 +218,7 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
     if (c1 === 0x3f) {
       // A processing instruction; its target may not be `xml` in any case.
       const target = name(i + 2);
-      if (!target || target.toLowerCase() === 'xml') return notWellFormed();
+      if (!target || target.toLowerCase() === 'xml' || target.includes(':')) return notWellFormed();
       const after = i + 2 + target.length;
       const end = text.indexOf('?>', after);
       if (end < 0 || (end > after && !isSpace(text.charCodeAt(after)))) return notWellFormed();
@@ -224,14 +232,17 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
       const j = skipSpace(i + 2 + tag.length);
       if (text.charCodeAt(j) !== 0x3e) return notWellFormed();
       open.pop();
+      unbind(bound.pop()!);
       i = j + 1;
       continue;
     }
     // A start tag. After the root element has ended, no other may start.
     if (rooted && open.length === 0) return notWellFormed();
     const tag = name(i + 1);
-    if (!tag) return notWellFormed();
+    if (!tag || !QNAME.test(tag)) return notWellFormed();
     let j = i + 1 + tag.length;
+    /** The namespace declarations of this element. */
+    let declared: [string, string][] | null = null;
     // Attribute names, to find a repeated one; values are kept for the root element only.
     const names = new Set<string>();
     const values = new Map<string, string>();
@@ -249,7 +260,7 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
       // Attributes are separated by whitespace.
       if (j === before) return notWellFormed();
       const key = name(j);
-      if (!key || names.has(key)) return notWellFormed();
+      if (!key || !QNAME.test(key) || names.has(key)) return notWellFormed();
       names.add(key);
       j = skipSpace(j + key.length);
       if (text.charCodeAt(j) !== 0x3d) return notWellFormed();
@@ -260,14 +271,55 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
       if (close < 0) return notWellFormed();
       if (!(yield* contentOk(text, j + 1, close, true, due))) return notWellFormed();
       if (!rooted) values.set(key, text.slice(j + 1, close));
+      if (key === 'xmlns' || key.startsWith('xmlns:')) (declared ??= []).push([key === 'xmlns' ? '' : key.slice(6), text.slice(j + 1, close)]);
       j = close + 1;
+    }
+    // Namespaces, on every element: the declarations kept to the rules for xml and xmlns, every prefix used bound,
+    // no two attributes with one expanded name.
+    let prefixes: string[] | null = null;
+    for (const [prefix, raw] of declared ?? []) {
+      const uri = xmlValue(raw, true);
+      if (uri === null || prefix === 'xmlns' || (prefix !== '' && uri === '') || uri === XMLNS_NAMESPACE || (uri === XML_NAMESPACE) !== (prefix === 'xml')) {
+        unbind(prefixes);
+        return notWellFormed();
+      }
+      let list = scope.get(prefix);
+      if (!list) scope.set(prefix, (list = []));
+      list.push(uri);
+      (prefixes ??= []).push(prefix);
+    }
+    const bad = (qname: string, attribute: boolean): boolean => {
+      const colon = qname.indexOf(':');
+      if (colon < 0) return false;
+      const prefix = qname.slice(0, colon);
+      return (attribute && prefix === 'xmlns') ? false : lookup(prefix) === undefined;
+    };
+    let expanded: Set<string> | null = null;
+    let wrong = bad(tag, false) || tag.startsWith('xmlns:');
+    for (const key of names) {
+      if (wrong) break;
+      if (key === 'xmlns' || key.startsWith('xmlns:')) continue;
+      if (bad(key, true)) wrong = true;
+      else if (key.includes(':')) {
+        const colon = key.indexOf(':');
+        const id = `${lookup(key.slice(0, colon))} ${key.slice(colon + 1)}`;
+        if ((expanded ??= new Set()).has(id)) wrong = true;
+        expanded.add(id);
+      }
+    }
+    if (wrong) {
+      unbind(prefixes);
+      return notWellFormed();
     }
     if (!rooted) {
       rooted = true;
       root = rootName(tag, values);
       if (!root) return notWellFormed();
     }
-    if (!empty) open.push(tag);
+    if (!empty) {
+      open.push(tag);
+      bound.push(prefixes);
+    } else unbind(prefixes);
     i = j + 1;
   }
   if (!rooted || open.length > 0) return notWellFormed();

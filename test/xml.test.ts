@@ -47,14 +47,17 @@ const WELL_FORMED: [string, string | Uint8Array, Check][] = [
   ['a namespace with white space, normalised', '<p:a xmlns:p="urn:a\tb\r\nc"/>', ok('a', 'urn:a b c')],
   ['a namespace with a character reference to a tab, kept', '<a xmlns="urn:a&#9;b"/>', ok('a', 'urn:a\tb')],
   ['the xml prefix', '<a xml:lang="de">x</a>', ok('a')],
-  ['non-ASCII names and text', '<café été="ü">ß – 😀</café>', ok('café')],
+  ['non-ASCII text and attribute values', '<cafe ete="ü">ß – 😀</cafe>', ok('cafe')],
+  ['a byte order mark', new Uint8Array([0xef, 0xbb, 0xbf, ...Buffer.from('<a/>')]), ok('a')],
+  ['an encoding declared in capitals', '<?xml version="1.0" encoding="UTF-8"?><a/>', ok('a')],
+  ['prefixes bound on inner elements', '<a xmlns:p="urn:p"><b xmlns:q="urn:q"><p:c q:d="1"/></b></a>', ok('a')],
+  ['the xml prefix on an inner attribute', '<a><b xml:lang="de"/></a>', ok('a')],
   [']] and > in text', '<a>]] > ] ]></a>'.replace(']]>', ']] >'), ok('a')],
   ['character references beyond the BMP', '<a>&#x1F600;&#128512;</a>', ok('a')],
   ['nested elements with text', '<a>t<b>u<c/>v</b>w</a>', ok('a')],
   ['whitespace inside tags', '<a  x = "1"\n\ty="2" ></a >', ok('a')],
   ['a UTF-8 byte order mark', new Uint8Array([0xef, 0xbb, 0xbf, ...utf8('<?xml version="1.0" encoding="UTF-8"?><a/>')]), ok('a')],
-  ['UTF-16BE with a byte order mark', utf16('<?xml version="1.0" encoding="UTF-16"?><a>é</a>', 'be'), ok('a')],
-  ['UTF-16LE with a byte order mark, no declaration', utf16('<a>é</a>', 'le'), ok('a')],
+
   ['a DOCTYPE inside a comment is text', '<!-- <!DOCTYPE a> --><a/>', ok('a')],
   ['character references at the edges of every range of characters', '<a b="&#9;&#32;">&#9;&#10;&#13;&#32;&#xD7FF;&#xE000;&#xFFFD;&#x10000;&#x10FFFF;&#1114111;</a>', ok('a')],
   // Checked in steps of 2^20 code units: no step ends between the two halves of a pair.
@@ -120,6 +123,22 @@ const MALFORMED: [string, string | Uint8Array, Check][] = [
   ['an end tag with attributes', '<a></a x="1">', BAD],
   ['bytes before the root whose third byte is BF', new Uint8Array([0x61, 0x62, 0xbf, ...Buffer.from('<r/>')]), BAD],
   ['a character U+F000 before the root', new Uint8Array([0xef, 0x80, 0x80, ...Buffer.from('<r/>')]), BAD],
+  // The subset read: UTF-8 only, names in ASCII, namespaces on every element.
+  ['UTF-16BE with a byte order mark (outside the subset read)', utf16('<?xml version="1.0" encoding="UTF-16"?><a>é</a>', 'be'), BAD],
+  ['UTF-16LE with a byte order mark (outside the subset read)', utf16('<a>é</a>', 'le'), BAD],
+  ['two byte order marks', new Uint8Array([0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf, ...Buffer.from('<a/>')]), BAD],
+  ['an element name outside ASCII', '<café/>', BAD],
+  ['an attribute name outside ASCII', '<a été="1"/>', BAD],
+  ['a name with a character of the fifth edition only', '<a\u0d7a/>', BAD],
+  ['a name part that starts with U+00B7', '<p:\u00b7r xmlns:p="urn:p"/>', BAD],
+  ['a root local name that starts with a digit', '<p:1r xmlns:p="urn:p"/>', BAD],
+  ['an unbound prefix on an inner element', '<a><p:b/></a>', BAD],
+  ['an unbound prefix on an inner attribute', '<a><b p:c="1"/></a>', BAD],
+  ['two attributes with one expanded name on an inner element', '<a xmlns:p="urn:x" xmlns:q="urn:x"><b p:c="1" q:c="2"/></a>', BAD],
+  ['a prefix bound to no namespace', '<a><b xmlns:p=""/></a>', BAD],
+  ['the xml prefix bound to another namespace', '<a xmlns:xml="urn:x"/>', BAD],
+  ['the xmlns namespace bound', '<a xmlns:p="http://www.w3.org/2000/xmlns/"/>', BAD],
+  ['a processing instruction target outside ASCII', '<a><?pé x?></a>', BAD],
 ];
 
 const DOCTYPES: [string, string][] = [
@@ -255,6 +274,11 @@ function stricterByDesign(text: string): boolean {
   const decl = /^<\?xml\s[^]*?\?>/.exec(text)?.[0] ?? '';
   if (/version\s*=\s*["'](?!1\.0["'])/.test(decl)) return true;
   if (/encoding\s*=\s*["'](?!utf-8["'])/i.test(decl)) return true;
+  // The subset read: names in ASCII, and namespaces checked on every element (saxes, here without namespaces,
+  // takes any name and any prefix).
+  const markup = text.replace(/<!--[^]*?-->|<!\[CDATA\[[^]*?\]\]>/g, '');
+  const names = [...markup.matchAll(/<\??\/?([^ \t\r\n/>?]+)/g), ...markup.matchAll(/<[^>]*?[ \t\r\n]([^ \t\r\n=<>"']+)[ \t\r\n]*=/g)].map((m) => m[1]);
+  if (names.some((n) => !/^[A-Za-z_][A-Za-z0-9._-]*$/.test(n))) return true;
   const rootTag = /<([^\s/>!?]+)([^>]*)>/.exec(text.replace(/<!--[^]*?-->|<\?[^]*?\?>/g, ''));
   if ((rootTag?.[1] ?? '').includes(':')) return true;
   // A root namespace with white space around it (once references are decoded), which readers report differently.
