@@ -11,6 +11,7 @@
 // rdf:nodeID) directly under rdf:RDF count, as its attributes or as its child elements with a plain value.
 
 import type { EInvoiceClaim } from './types.ts';
+import { OverBudget, Scan } from './scan.ts';
 import { checkXml, decodeText, xmlValue } from './xml.ts';
 
 /** The namespaces of the invoice properties, compared exactly: Factur-X 1.0 and ZUGFeRD 2.1 and later share one. */
@@ -23,15 +24,17 @@ const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
 /** A language tag of the plain form: letters, then subtags of letters and digits, each of 1 to 8. */
 const LANGUAGE = /^[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*$/;
 /** A character outside printable ASCII, or one RFC 3986 allows nowhere in an address. One class: no backtracking. */
+/** Patterns tested through the Scan, each on a value already taken and charged. */
+const BLANK = /^[ \t\r\n]*$/;
+const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+const RAW_SPACE = /[\t\n\r]/;
 const NOT_ADDRESS = /[^\x21-\x7e]|[<>"{}|\\^`]/;
 const XML_NAMESPACE = 'http://www.w3.org/XML/1998/namespace';
 const PROPERTIES = ['DocumentType', 'DocumentFileName', 'Version', 'ConformanceLevel'] as const;
+const PROPERTY_NAMES: ReadonlySet<string> = new Set(PROPERTIES);
 type Property = (typeof PROPERTIES)[number];
 
-/** Tags read between two calls of `tick`. */
-const STEP = 4096;
 
-const isSpace = (c: string | undefined): boolean => c === ' ' || c === '\t' || c === '\n' || c === '\r';
 
 interface Tag {
   name: string;
@@ -45,28 +48,30 @@ interface Tag {
 const MARK: Tag = { name: '!', attributes: [], selfClosing: true, end: 0 };
 
 /** The start tag at `at` (just after `<`), or null when it does not read as one. */
-function startTag(x: string, at: number): Tag | null {
-  let i = at;
-  while (i < x.length && !isSpace(x[i]) && x[i] !== '>' && x[i] !== '/') i += 1;
-  const name = x.slice(at, i);
+function startTag(scan: Scan, at: number): Tag | null {
+  const n = scan.text.length;
+  const space = (c: number): boolean => c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d;
+  const nameEnd = (from: number, stop: (c: number) => boolean): number => scan.run(from, n, (c) => !space(c) && !stop(c));
+  let i = nameEnd(at, (c) => c === 0x3e || c === 0x2f);
+  const name = scan.take(at, i);
   if (name === '') return null;
   const attributes: [string, string][] = [];
   for (;;) {
-    while (isSpace(x[i])) i += 1;
-    if (x[i] === '>') return { name, attributes, selfClosing: false, end: i + 1 };
-    if (x[i] === '/' && x[i + 1] === '>') return { name, attributes, selfClosing: true, end: i + 2 };
+    i = scan.run(i, n, space);
+    const c = scan.code(i);
+    if (c === 0x3e) return { name, attributes, selfClosing: false, end: i + 1 };
+    if (c === 0x2f && scan.code(i + 1) === 0x3e) return { name, attributes, selfClosing: true, end: i + 2 };
     const from = i;
-    while (i < x.length && !isSpace(x[i]) && x[i] !== '=' && x[i] !== '>' && x[i] !== '/') i += 1;
-    const key = x.slice(from, i);
-    while (isSpace(x[i])) i += 1;
-    if (key === '' || x[i] !== '=') return null;
-    i += 1;
-    while (isSpace(x[i])) i += 1;
-    const quote = x[i];
-    if (quote !== '"' && quote !== "'") return null;
-    const close = x.indexOf(quote, i + 1);
+    i = nameEnd(i, (d) => d === 0x3d || d === 0x3e || d === 0x2f);
+    const key = scan.take(from, i);
+    i = scan.run(i, n, space);
+    if (key === '' || scan.code(i) !== 0x3d) return null;
+    i = scan.run(i + 1, n, space);
+    const quote = scan.code(i);
+    if (quote !== 0x22 && quote !== 0x27) return null;
+    const close = scan.find(quote === 0x22 ? '"' : "'", i + 1, n);
     if (close < 0) return null;
-    attributes.push([key, x.slice(i + 1, close)]);
+    attributes.push([key, scan.take(i + 1, close)]);
     i = close + 1;
   }
 }
@@ -80,35 +85,45 @@ function startTag(x: string, at: number): Tag | null {
  * attributes other than xml:lang, a reference to anything but a predefined entity or a character), or more
  * than one rdf:RDF. Values are exactly the text, references decoded and white space kept.
  */
-export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void): Generator<void, EInvoiceClaim | null, void> {
+export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void, seen?: (scan: Scan) => void): Generator<void, EInvoiceClaim | null, void> {
   if (packet === null) return null;
   // The packet's own bytes, in the subset of XML the check of xml.ts reads: UTF-8, names in ASCII, namespaces
   // checked on every element, within its limits.
   const xmp = decodeText(packet);
   if (xmp === null) return null;
-  // No invoice namespace written out in the packet: no declaration, and nothing to parse. (One written with a
-  // character reference gives none either: a conservative null.)
-  if (![...SCHEMAS.keys()].some((uri) => xmp.includes(uri))) return null;
   const xml = yield* checkXml(packet, checkpoint);
   if (!xml.wellFormed) return null;
+  // All reading of the packet's text goes through one Scan (see scan.ts): charged, yielding as the work is done,
+  // and ending with no declaration past the work budget.
+  const scan = new Scan(xmp, checkpoint);
+  seen?.(scan);
+  try {
+    return yield* claim(scan);
+  } catch (error) {
+    if (error instanceof OverBudget) return null;
+    throw error;
+  }
+}
+
+function* claim(scan: Scan): Generator<void, EInvoiceClaim | null, void> {
+  const xmp = scan.text;
+  const n = xmp.length;
+  // No invoice namespace written out in the packet: no declaration, and nothing to parse. (One written with a
+  // character reference gives none either: a conservative null.)
+  if (![...SCHEMAS.keys()].some((uri) => scan.find(uri, 0, n) >= 0)) return null;
   // The tags, one at a time with the text after each, read one ahead: nothing is kept per tag.
   let i = 0;
-  let steps = 0;
   /** The next tag and the text after it; MARK for a run of comments and processing instructions; null at the end, or for something not read. */
   const nextTag = function* (): Generator<void, { tag: Tag; text: string } | null | undefined, void> {
     let marked = false;
-    while (i < xmp.length) {
-      steps += 1;
-      if (steps % STEP === 0) {
-        yield;
-        checkpoint();
-      }
-      const lt = xmp.indexOf('<', i);
+    while (i < n) {
+      if (scan.due()) yield;
+      const lt = scan.find('<', i, n);
       if (lt < 0) break;
-      if (xmp.startsWith('<!--', lt) || xmp.startsWith('<?', lt)) {
+      if (scan.at('<!--', lt) || scan.at('<?', lt)) {
         // One mark for a run of comments and processing instructions, so that a property value split by one is
-        // not read as its first part.
-        i = xmp.startsWith('<!--', lt) ? xmp.indexOf('-->', lt + 4) + 3 : xmp.indexOf('?>', lt + 2) + 2;
+        // not read as its first part. (The packet is well-formed: each ends.)
+        i = scan.at('<!--', lt) ? scan.find('-->', lt + 4, n) + 3 : scan.find('?>', lt + 2, n) + 2;
         marked = true;
         continue;
       }
@@ -117,18 +132,21 @@ export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void
         return { tag: MARK, text: '' };
       }
       // A CDATA section (a DOCTYPE is not well-formed here): not read.
-      if (xmp[lt + 1] === '!') return undefined;
-      if (xmp[lt + 1] === '/') {
-        const end = xmp.indexOf('>', lt);
+      const c1 = scan.code(lt + 1);
+      if (c1 === 0x21) return undefined;
+      const following = (from: number): string => {
+        const next = scan.find('<', from, n);
+        return scan.take(from, next < 0 ? n : next);
+      };
+      if (c1 === 0x2f) {
+        const end = scan.find('>', lt, n);
         i = end + 1;
-        const next = xmp.indexOf('<', i);
-        return { tag: { name: `/${xmp.slice(lt + 2, end).trim()}`, attributes: [], selfClosing: false, end: end + 1 }, text: xmp.slice(i, next < 0 ? xmp.length : next) };
+        return { tag: { name: `/${scan.take(lt + 2, end).trim()}`, attributes: [], selfClosing: false, end: end + 1 }, text: following(i) };
       }
-      const tag = startTag(xmp, lt + 1);
+      const tag = startTag(scan, lt + 1);
       if (!tag) return undefined;
-      const next = xmp.indexOf('<', tag.end);
       i = tag.end;
-      return { tag, text: xmp.slice(tag.end, next < 0 ? xmp.length : next) };
+      return { tag, text: following(tag.end) };
     }
     return marked ? { tag: MARK, text: '' } : null;
   };
@@ -167,7 +185,7 @@ export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void
   const stack: Open[] = [];
   const values = new Map<EInvoiceClaim['schema'], Map<Property, Map<string, string>>>();
   const add = (schema: EInvoiceClaim['schema'], prop: string, value: string | null, lang: string): boolean => {
-    if (!(PROPERTIES as readonly string[]).includes(prop)) return true;
+    if (!PROPERTY_NAMES.has(prop)) return true;
     if (value === null) return false;
     let props = values.get(schema);
     if (!props) values.set(schema, (props = new Map()));
@@ -179,7 +197,7 @@ export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void
     return true;
   };
   let rdfRoots = 0;
-  const blank = (t: string): boolean => /^[ \t\r\n]*$/.test(t);
+  const blank = (t: string): boolean => scan.fits(BLANK, t, t.length);
   /** Text in the element open at the top of the stack: white space only in RDF structure; noted in a property. */
   const content = (t: string): boolean => {
     const owner = stack.at(-1);
@@ -219,9 +237,9 @@ export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void
     const bound: string[] = [];
     for (const [k, v] of tag.attributes) {
       if (k === 'xmlns' || k.startsWith('xmlns:')) {
-        const uri = xmlValue(v, true);
+        const uri = yield* xmlValue(v, true, scan);
         if (uri === null) return null;
-        const prefix = k === 'xmlns' ? '' : k.slice(6);
+        const prefix = k === 'xmlns' ? '' : scan.part(k, 6);
         let list = scope.get(prefix);
         if (!list) scope.set(prefix, (list = []));
         list.push(uri);
@@ -229,12 +247,12 @@ export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void
       }
     }
     const resolve = (qname: string, attribute: boolean): { uri: string | null; local: string } | null => {
-      const colon = qname.indexOf(':');
+      const colon = scan.index(qname, ':');
       if (colon < 0) return { uri: attribute ? null : lookup('') || null, local: qname };
       // A name that starts with a colon is no qualified name: the packet is not namespace-well-formed.
       if (colon === 0) return null;
-      const uri = lookup(qname.slice(0, colon));
-      return uri ? { uri, local: qname.slice(colon + 1) } : null;
+      const uri = lookup(scan.part(qname, 0, colon));
+      return uri ? { uri, local: scan.part(qname, colon + 1) } : null;
     };
     const el = resolve(tag.name, false);
     if (!el) return null;
@@ -273,12 +291,13 @@ export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void
     // (an unqualified about too: not every RDF/XML parser takes it) make it null.
     // Inside rdf:RDF: language tags of the plain form, addresses in printable ASCII without the characters RFC 3986
     // allows nowhere, no element without a namespace, no unqualified attribute (on rdf:RDF either).
+    // (xml:lang is inherited: its form is checked anywhere in the packet, ancestors of rdf:RDF included.)
+    for (const a of attrs) if (a.uri === XML_NAMESPACE && a.local === 'lang' && !scan.fits(LANGUAGE, a.value, 64)) return null;
     if (role !== 'other') {
       for (const a of attrs) {
-        if (a.uri === XML_NAMESPACE && a.local === 'lang' && (a.value.length > 64 || !LANGUAGE.test(a.value))) return null;
         if (a.uri === RDF && (a.local === 'about' || a.local === 'resource' || a.local === 'datatype')) {
-          const v = xmlValue(a.value, true);
-          if (v === null || NOT_ADDRESS.test(v)) return null;
+          const v = yield* xmlValue(a.value, true, scan);
+          if (v === null || scan.fits(NOT_ADDRESS, v, v.length)) return null;
         }
         if (role === 'rdf' && a.uri === null) return null;
       }
@@ -309,7 +328,7 @@ export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void
     if (role === 'node') {
       // Any subject other than the document an absolute URI, so that it is never the document whatever the base.
       for (const a of attrs) {
-        if (a.local === 'about' && (a.uri === RDF || a.uri === null) && a.value !== '' && !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(a.value)) return null;
+        if (a.local === 'about' && (a.uri === RDF || a.uri === null) && a.value !== '' && !scan.fits(SCHEME, a.value, a.value.length)) return null;
       }
     }
     // A node about the document: an rdf:Description or a typed node, wherever it stands, with rdf:about="" (RDF/XML
@@ -322,15 +341,19 @@ export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void
     if (about) {
       for (const a of attrs) {
         const schema = a.uri === null ? undefined : SCHEMAS.get(a.uri);
-        if (schema && !add(schema, a.local, xmlValue(a.value, true), lang)) return null;
+        if (!schema) continue;
+        // A value as written with a raw tab or end of line: not every RDF/XML parser normalises it.
+        if (PROPERTY_NAMES.has(a.local) && scan.fits(RAW_SPACE, a.value, a.value.length)) return null;
+        if (!add(schema, a.local, yield* xmlValue(a.value, true, scan), lang)) return null;
       }
     }
     if (parent?.about) {
       const schema = el.uri === null ? undefined : SCHEMAS.get(el.uri);
-      if (schema && (PROPERTIES as readonly string[]).includes(el.local)) {
-        // A plain value: the text up to the matching end tag, nothing in between, no attribute but xml:lang.
+      if (schema && PROPERTY_NAMES.has(el.local)) {
+        // A plain value: the text up to the matching end tag, nothing in between, no attribute but xml:lang, and no
+        // raw carriage return (not every RDF/XML parser turns it into a line feed).
         const plain = !tag.selfClosing && following?.tag.name === `/${tag.name}` && attrs.every((a) => a.uri === XML_NAMESPACE && a.local === 'lang');
-        if (!plain || !add(schema, el.local, xmlValue(text, false), lang)) return null;
+        if (!plain || scan.index(text, '\r') >= 0 || !add(schema, el.local, yield* xmlValue(text, false, scan), lang)) return null;
       }
     }
     if (parent?.role === 'property') parent.children += 1;

@@ -12,16 +12,13 @@
 // One pass, no recursion (open elements are kept on a list), every search moves forward, so the time is linear
 // in the size of the document; it yields and checks the budget every few thousand steps.
 
+import { OverBudget, Scan } from './scan.ts';
 import type { XmlCheck } from './types.ts';
 
 const NOT: XmlCheck = { wellFormed: false, doctype: false, root: null };
 const notWellFormed = (): XmlCheck => ({ ...NOT });
 
-/** Steps between two checks of the budget. */
-const STEP = 4096;
 
-/** A name in the subset read, matched at a position: ASCII letters, digits, `_`, `.`, `-` and colons. */
-const NAME = /[A-Za-z_:][A-Za-z0-9._:-]*/y;
 /** A qualified name in the subset read: one or two parts, each starting with a letter or `_`. */
 const QNAME = /^[A-Za-z_][A-Za-z0-9._-]*(?::[A-Za-z_][A-Za-z0-9._-]*)?$/;
 const XMLNS_NAMESPACE = 'http://www.w3.org/2000/xmlns/';
@@ -64,32 +61,36 @@ export function decodeText(b: Uint8Array): string | null {
   }
 }
 
+/** The longest reference read (`&#x` and its digits, leading zeros included): a longer one is not read. */
+const MAX_REFERENCE = 64;
+
 /** The character a reference names (`lt`, `#65`, `#x41`), or null for one that is not a predefined entity or a legal character. */
-function referenced(ref: string): string | null {
+function referenced(ref: string, scan: Scan): string | null {
   if (ref.startsWith('#')) {
     const hex = ref.startsWith('#x');
-    const digits = ref.slice(hex ? 2 : 1);
-    if (!(hex ? /^[0-9A-Fa-f]+$/ : /^[0-9]+$/).test(digits)) return null;
-    const significant = digits.replace(/^0+/, '');
-    const n = significant === '' ? 0 : Number.parseInt(significant, hex ? 16 : 10);
+    const digits = scan.part(ref, hex ? 2 : 1);
+    if (!scan.fits(hex ? HEX_DIGITS : DIGITS, digits, MAX_REFERENCE)) return null;
+    let first = 0;
+    while (first < digits.length - 1 && digits.charCodeAt(first) === 0x30) first += 1;
+    const significant = scan.part(digits, first);
+    const n = Number.parseInt(significant, hex ? 16 : 10);
     return significant.length <= 8 && isChar(n) ? String.fromCodePoint(n) : null;
   }
   return PREDEFINED.get(ref) ?? null;
 }
+const HEX_DIGITS = /^[0-9A-Fa-f]+$/;
+const DIGITS = /^[0-9]+$/;
 
 /**
- * Whether `text` from `from` to `to` is well-formed character data (`attribute` false: no `]]>`) or an
+ * Whether the text from `from` to `to` is well-formed character data (`attribute` false: no `]]>`) or an
  * attribute value (`attribute` true: no `<`), with only references to predefined entities or legal
- * characters. One forward pass: a reference ends at the first `;`, which either fails it at once or is
- * passed. Yields every few thousand characters.
+ * characters. One forward pass: a reference ends at the first `;` within MAX_REFERENCE characters.
  */
-function* contentOk(text: string, from: number, to: number, attribute: boolean, due: () => boolean): Generator<void, boolean, void> {
+function* contentOk(scan: Scan, from: number, to: number, attribute: boolean): Generator<void, boolean, void> {
   let brackets = 0;
-  // Counted per step, not per position: a reference moves on by several positions at once.
-  let count = 0;
   for (let k = from; k < to; k += 1) {
-    if ((++count & 15) === 0 && due()) yield;
-    const c = text.charCodeAt(k);
+    if (scan.due()) yield;
+    const c = scan.code(k);
     if (c === 0x5d) {
       brackets += 1;
       continue;
@@ -98,8 +99,8 @@ function* contentOk(text: string, from: number, to: number, attribute: boolean, 
     brackets = 0;
     if (c === 0x3c && attribute) return false;
     if (c !== 0x26) continue;
-    const semi = text.indexOf(';', k + 1);
-    if (semi < 0 || semi >= to || referenced(text.slice(k + 1, semi)) === null) return false;
+    const semi = scan.find(';', k + 1, Math.min(to, k + 2 + MAX_REFERENCE));
+    if (semi < 0 || referenced(scan.take(k + 1, semi), scan) === null) return false;
     k = semi;
   }
   return true;
@@ -108,77 +109,92 @@ function* contentOk(text: string, from: number, to: number, attribute: boolean, 
 /**
  * A value as an XML parser reports it: references to the five predefined entities and to characters
  * decoded; in an attribute, white space normalised (XML 1.0, 3.3.3). Null for a reference that is neither.
+ * Charged to `scan`, and yields when it is due.
  */
-export function xmlValue(raw: string, attribute: boolean): string | null {
+export function* xmlValue(raw: string, attribute: boolean, scan: Scan): Generator<void, string | null, void> {
   // Most values hold nothing to decode or normalise.
-  if (!(attribute ? /[&\r\n\t]/ : /[&\r]/).test(raw)) return raw;
+  if (!scan.fits(attribute ? TO_NORMALISE : TO_DECODE, raw, raw.length)) return raw;
   let out = '';
   for (let k = 0; k < raw.length; k += 1) {
-    const c = raw[k];
-    if (c === '&') {
-      const semi = raw.indexOf(';', k + 1);
-      const ch = semi < 0 ? null : referenced(raw.slice(k + 1, semi));
+    scan.charge(1);
+    if (scan.due()) yield;
+    const c = raw.charCodeAt(k);
+    if (c === 0x26) {
+      const semi = scan.index(scan.part(raw, k + 1, Math.min(raw.length, k + 2 + MAX_REFERENCE)), ';');
+      const ch = semi < 0 ? null : referenced(scan.part(raw, k + 1, k + 1 + semi), scan);
       if (ch === null) return null;
       out += ch;
-      k = semi;
-    } else if (c === '\r') {
+      k += 1 + semi;
+    } else if (c === 0x0d) {
       // An end of line is one line feed, CR LF included.
-      if (raw[k + 1] === '\n') k += 1;
+      if (raw.charCodeAt(k + 1) === 0x0a) k += 1;
       out += attribute ? ' ' : '\n';
-    } else if (attribute && (c === '\n' || c === '\t')) {
+    } else if (attribute && (c === 0x0a || c === 0x09)) {
       out += ' ';
     } else {
-      out += c;
+      out += String.fromCharCode(c);
     }
   }
   return out;
 }
-
+const TO_NORMALISE = /[&\r\n\t]/;
+const TO_DECODE = /[&\r]/;
 
 /** Characters tested for legality in one step. */
-const CHUNK = 1 << 20;
+const CHUNK = 1 << 16;
 
 /**
- * The well-formedness of `bytes` as an XML document. Yields, and calls `checkpoint`, every few thousand steps,
- * so a large document does not keep the event loop.
+ * The well-formedness of `bytes` as an XML document. All work on the text goes through one Scan (see scan.ts): it
+ * yields and calls `checkpoint` as the work is charged, and a document whose check would pass the work budget is
+ * not well-formed. `scan` receives the Scan, for tests that read the work done.
  */
-export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<void, XmlCheck, void> {
+export function* checkXml(bytes: Uint8Array, checkpoint: () => void, seen?: (scan: Scan) => void): Generator<void, XmlCheck, void> {
   const text = decodeText(bytes);
   if (text === null) return notWellFormed();
-  for (let k = 0; k < text.length; ) {
+  const scan = new Scan(text, checkpoint);
+  seen?.(scan);
+  try {
+    return yield* check(scan);
+  } catch (error) {
+    if (error instanceof OverBudget) return notWellFormed();
+    throw error;
+  }
+}
+
+function* check(scan: Scan): Generator<void, XmlCheck, void> {
+  const n = scan.text.length;
+  for (let k = 0; k < n; ) {
     yield;
-    checkpoint();
+    scan.due();
     // A chunk does not end between the two halves of a surrogate pair.
-    let end = Math.min(text.length, k + CHUNK);
-    const last = text.charCodeAt(end - 1);
-    if (end < text.length && last >= 0xd800 && last <= 0xdbff) end += 1;
-    if (ILLEGAL.test(text.slice(k, end))) return notWellFormed();
+    let end = Math.min(n, k + CHUNK);
+    const last = scan.code(end - 1);
+    if (end < n && last >= 0xd800 && last <= 0xdbff) end += 1;
+    if (scan.fits(ILLEGAL, scan.take(k, end), CHUNK + 1)) return notWellFormed();
     k = end;
   }
-  const n = text.length;
+  /** The name at `at` (at most MAX_NAME + 1 characters are read), or undefined when none starts there. */
   const name = (at: number): string | undefined => {
-    NAME.lastIndex = at;
-    return NAME.exec(text)?.[0];
+    const c = scan.code(at);
+    if (!(isNameStart(c) || c === 0x3a)) return undefined;
+    return scan.take(at, scan.run(at, MAX_NAME, isNameChar));
   };
-  const skipSpace = (at: number): number => {
-    let j = at;
-    while (j < n && isSpace(text.charCodeAt(j))) j += 1;
-    return j;
-  };
+  const skipSpace = (at: number): number => scan.run(at, n, isSpace);
 
   let i = 0;
   // The XML declaration, only at the very start; its encoding must be the one of the bytes.
-  if (text.startsWith('<?xml') && isSpace(text.charCodeAt(5))) {
-    DECLARATION.lastIndex = 0;
-    const m = DECLARATION.exec(text);
-    if (!m) return notWellFormed();
+  if (scan.at('<?xml', 0) && isSpace(scan.code(5))) {
+    const end = scan.find('?>', 0, MAX_DECLARATION);
+    const m = end < 0 ? null : scan.match(DECLARATION, scan.take(0, end + 2), MAX_DECLARATION);
+    if (!m || m[0].length !== end + 2) return notWellFormed();
     const encoding = (m[1] ?? m[2])?.toLowerCase();
     if (encoding !== undefined && encoding !== 'utf-8') return notWellFormed();
-    i = m[0].length;
+    i = end + 2;
   }
 
   const open: string[] = [];
-  /** The prefixes each open element binds (null for none), and the bindings in scope: prefix to a stack of namespaces. */
+  // The namespace bindings in scope: prefix to a stack of namespaces, pushed when an element declares one and
+  // popped when it ends (each binding once: the cost of scope is that of the declarations).
   const bound: (string[] | null)[] = [];
   const scope = new Map<string, string[]>([['xml', [XML_NAMESPACE]]]);
   const lookup = (prefix: string): string | undefined => scope.get(prefix)?.at(-1);
@@ -187,58 +203,47 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
   };
   let rooted = false;
   let root: XmlCheck['root'] = null;
-  /** Counts work; every STEP units, checks the budget and returns true (the caller then yields). */
-  let steps = 0;
-  const due = (): boolean => {
-    steps += 1;
-    if (steps % STEP !== 0) return false;
-    checkpoint();
-    return true;
-  };
   while (i < n) {
-    if (due()) yield;
-    if (text.charCodeAt(i) !== 0x3c) {
+    if (scan.due()) yield;
+    if (scan.code(i) !== 0x3c) {
       // Character data, up to the next markup.
-      const next = text.indexOf('<', i);
+      const next = scan.find('<', i, n);
       const end = next < 0 ? n : next;
       if (open.length === 0) {
         // Outside the root element only whitespace may stand.
-        for (let k = i; k < end; k += 1) {
-          if ((k & 63) === 0 && due()) yield;
-          if (!isSpace(text.charCodeAt(k))) return notWellFormed();
-        }
+        if (skipSpace(i) < end) return notWellFormed();
       } else {
-        if (!(yield* contentOk(text, i, end, false, due))) return notWellFormed();
+        if (!(yield* contentOk(scan, i, end, false))) return notWellFormed();
       }
       i = end;
       continue;
     }
-    const c1 = text.charCodeAt(i + 1);
+    const c1 = scan.code(i + 1);
     if (c1 === 0x21) {
       // `<!`: a comment, a CDATA section, a DOCTYPE, or nothing well-formed.
-      if (text.startsWith('<!--', i)) {
+      if (scan.at('<!--', i)) {
         // The first `--` in a comment must end it.
-        const dashes = text.indexOf('--', i + 4);
-        if (dashes < 0 || text.charCodeAt(dashes + 2) !== 0x3e) return notWellFormed();
+        const dashes = scan.find('--', i + 4, n);
+        if (dashes < 0 || scan.code(dashes + 2) !== 0x3e) return notWellFormed();
         i = dashes + 3;
         continue;
       }
-      if (text.startsWith('<![CDATA[', i)) {
-        const end = text.indexOf(']]>', i + 9);
+      if (scan.at('<![CDATA[', i)) {
+        const end = scan.find(']]>', i + 9, n);
         if (open.length === 0 || end < 0) return notWellFormed();
         i = end + 3;
         continue;
       }
-      if (text.startsWith('<!DOCTYPE', i)) return { wellFormed: false, doctype: true, root: null };
+      if (scan.at('<!DOCTYPE', i)) return { wellFormed: false, doctype: true, root: null };
       return notWellFormed();
     }
     if (c1 === 0x3f) {
-      // A processing instruction; its target may not be `xml` in any case.
+      // A processing instruction: its target a name without a colon, of at most MAX_NAME bytes, never `xml`.
       const target = name(i + 2);
-      if (!target || target.toLowerCase() === 'xml' || target.includes(':')) return notWellFormed();
+      if (!target || target.length > MAX_NAME || target.toLowerCase() === 'xml' || scan.index(target, ':') >= 0) return notWellFormed();
       const after = i + 2 + target.length;
-      const end = text.indexOf('?>', after);
-      if (end < 0 || (end > after && !isSpace(text.charCodeAt(after)))) return notWellFormed();
+      const end = scan.find('?>', after, n);
+      if (end < 0 || (end > after && !isSpace(scan.code(after)))) return notWellFormed();
       i = end + 2;
       continue;
     }
@@ -247,7 +252,7 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
       const tag = name(i + 2);
       if (!tag || open.at(-1) !== tag) return notWellFormed();
       const j = skipSpace(i + 2 + tag.length);
-      if (text.charCodeAt(j) !== 0x3e) return notWellFormed();
+      if (scan.code(j) !== 0x3e) return notWellFormed();
       open.pop();
       unbind(bound.pop()!);
       i = j + 1;
@@ -256,7 +261,7 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
     // A start tag. After the root element has ended, no other may start.
     if (rooted && open.length === 0) return notWellFormed();
     const tag = name(i + 1);
-    if (!tag || tag.length > MAX_NAME || !QNAME.test(tag) || open.length >= MAX_DEPTH) return notWellFormed();
+    if (!tag || tag.length > MAX_NAME || !scan.fits(QNAME, tag, MAX_NAME) || open.length >= MAX_DEPTH) return notWellFormed();
     let j = i + 1 + tag.length;
     /** The namespace declarations of this element. */
     let declared: [string, string][] | null = null;
@@ -265,11 +270,11 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
     const values = new Map<string, string>();
     let empty = false;
     for (;;) {
-      if (due()) yield;
+      if (scan.due()) yield;
       const before = j;
       j = skipSpace(j);
-      if (text.charCodeAt(j) === 0x3e) break;
-      if (text.charCodeAt(j) === 0x2f && text.charCodeAt(j + 1) === 0x3e) {
+      if (scan.code(j) === 0x3e) break;
+      if (scan.code(j) === 0x2f && scan.code(j + 1) === 0x3e) {
         empty = true;
         j += 1;
         break;
@@ -277,33 +282,31 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
       // Attributes are separated by whitespace.
       if (j === before) return notWellFormed();
       const key = name(j);
-      if (!key || key.length > MAX_NAME || !QNAME.test(key) || names.has(key) || names.size >= MAX_ATTRIBUTES) return notWellFormed();
+      if (!key || key.length > MAX_NAME || !scan.fits(QNAME, key, MAX_NAME) || names.has(key) || names.size >= MAX_ATTRIBUTES) return notWellFormed();
       names.add(key);
       j = skipSpace(j + key.length);
-      if (text.charCodeAt(j) !== 0x3d) return notWellFormed();
+      if (scan.code(j) !== 0x3d) return notWellFormed();
       j = skipSpace(j + 1);
-      const quote = text[j];
-      if (quote !== '"' && quote !== "'") return notWellFormed();
-      const close = text.indexOf(quote, j + 1);
+      const quote = scan.code(j);
+      if (quote !== 0x22 && quote !== 0x27) return notWellFormed();
+      const close = scan.find(quote === 0x22 ? '"' : "'", j + 1, n);
       if (close < 0) return notWellFormed();
       if (key === 'xmlns' || key.startsWith('xmlns:')) {
-        // A namespace name: at most MAX_NAMESPACE bytes as written, with no reference in it (decided before the
-        // value is read further).
-        const amp = text.indexOf('&', j + 1);
-        if (close - j - 1 > MAX_NAMESPACE || (amp >= 0 && amp < close)) return notWellFormed();
-        (declared ??= []).push([key === 'xmlns' ? '' : key.slice(6), text.slice(j + 1, close)]);
+        // A namespace name: at most MAX_NAMESPACE bytes as written, with no reference in it (the length decided
+        // first, then the value searched).
+        if (close - j - 1 > MAX_NAMESPACE || scan.find('&', j + 1, close) >= 0) return notWellFormed();
+        (declared ??= []).push([key === 'xmlns' ? '' : scan.part(key, 6), scan.take(j + 1, close)]);
       }
-      if (!(yield* contentOk(text, j + 1, close, true, due))) return notWellFormed();
-      if (!rooted) values.set(key, text.slice(j + 1, close));
-      if (key === 'xml:id' && !ID.test(text.slice(j + 1, close))) return notWellFormed();
+      if (!(yield* contentOk(scan, j + 1, close, true))) return notWellFormed();
+      if (!rooted) values.set(key, close - j - 1 > MAX_NAMESPACE ? '' : scan.take(j + 1, close));
+      if (key === 'xml:id' && (close - j - 1 > MAX_NAME || !scan.fits(ID, scan.take(j + 1, close), MAX_NAME))) return notWellFormed();
       j = close + 1;
     }
     // Namespaces, on every element: the declarations kept to the rules for xml and xmlns, every prefix used bound,
     // no two attributes with one expanded name.
     let prefixes: string[] | null = null;
-    for (const [prefix, raw] of declared ?? []) {
-      const uri = raw;
-      if (NOT_URI.test(uri) || BAD_ESCAPE.test(uri) || uri.startsWith(':') || prefix === 'xmlns' || (prefix !== '' && uri === '') || uri === XMLNS_NAMESPACE || (uri === XML_NAMESPACE) !== (prefix === 'xml')) {
+    for (const [prefix, uri] of declared ?? []) {
+      if (scan.fits(NOT_URI, uri, MAX_NAMESPACE) || scan.fits(BAD_ESCAPE, uri, MAX_NAMESPACE) || uri.startsWith(':') || prefix === 'xmlns' || (prefix !== '' && uri === '') || uri === XMLNS_NAMESPACE || (uri === XML_NAMESPACE) !== (prefix === 'xml')) {
         unbind(prefixes);
         return notWellFormed();
       }
@@ -312,11 +315,14 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
       list.push(uri);
       (prefixes ??= []).push(prefix);
     }
+    const prefixOf = (qname: string): string | null => {
+      const colon = scan.index(qname, ':');
+      return colon < 0 ? null : scan.part(qname, 0, colon);
+    };
     const bad = (qname: string, attribute: boolean): boolean => {
-      const colon = qname.indexOf(':');
-      if (colon < 0) return false;
-      const prefix = qname.slice(0, colon);
-      return (attribute && prefix === 'xmlns') ? false : lookup(prefix) === undefined;
+      const prefix = prefixOf(qname);
+      if (prefix === null) return false;
+      return attribute && prefix === 'xmlns' ? false : lookup(prefix) === undefined;
     };
     let expanded: Set<string> | null = null;
     let wrong = bad(tag, false) || tag.startsWith('xmlns:');
@@ -324,11 +330,13 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
       if (wrong) break;
       if (key === 'xmlns' || key.startsWith('xmlns:')) continue;
       if (bad(key, true)) wrong = true;
-      else if (key.includes(':')) {
-        const colon = key.indexOf(':');
-        const id = `${lookup(key.slice(0, colon))} ${key.slice(colon + 1)}`;
-        if ((expanded ??= new Set()).has(id)) wrong = true;
-        expanded.add(id);
+      else {
+        const prefix = prefixOf(key);
+        if (prefix !== null) {
+          const id = `${lookup(prefix)} ${scan.part(key, prefix.length + 1)}`;
+          if ((expanded ??= new Set()).has(id)) wrong = true;
+          expanded.add(id);
+        }
       }
     }
     if (wrong) {
@@ -337,7 +345,7 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
     }
     if (!rooted) {
       rooted = true;
-      root = rootName(tag, values);
+      root = yield* rootName(tag, values, scan);
       if (!root) return notWellFormed();
     }
     if (!empty) {
@@ -350,30 +358,24 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void): Generator<
   return { wellFormed: true, doctype: false, root };
 }
 
+/** The longest XML declaration read. */
+const MAX_DECLARATION = 256;
+const isNameStart = (c: number): boolean => (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || c === 0x5f;
+const isNameChar = (c: number): boolean => isNameStart(c) || (c >= 0x30 && c <= 0x39) || c === 0x2e || c === 0x2d || c === 0x3a;
+
 /** The root element's local name and namespace, through the root's own namespace declarations; null when its prefix is not bound. */
-function rootName(tag: string, attributes: Map<string, string>): XmlCheck['root'] {
+function* rootName(tag: string, attributes: Map<string, string>, scan: Scan): Generator<void, XmlCheck['root'], void> {
   // A namespace is an attribute value: as a parser reports it, references decoded, white space normalised.
   // Readers differ on space around it (saxes trims Unicode white space, libxml2 keeps it): the root is then
   // not read.
-  let unclear = false;
-  const ns = (key: string): string | null => {
-    const raw = attributes.get(key);
-    const v = raw === undefined ? null : xmlValue(raw, true);
-    if (v !== null && v !== v.trim()) unclear = true;
-    return v || null;
-  };
-  const named = rootQName(tag, ns);
-  return unclear ? null : named;
-}
-
-/** The root's local name and namespace, the namespace of a prefix looked up through `ns`. */
-function rootQName(tag: string, ns: (key: string) => string | null): XmlCheck['root'] {
-  const parts = tag.split(':');
-  if (parts.length > 2 || parts.some((p) => p === '')) return null;
-  if (parts.length === 1) return { name: tag, namespace: ns('xmlns') };
-  const [prefix, local] = parts;
+  const colon = scan.index(tag, ':');
+  const prefix = colon < 0 ? null : scan.part(tag, 0, colon);
+  const local = colon < 0 ? tag : scan.part(tag, colon + 1);
   if (prefix === 'xmlns') return null;
   if (prefix === 'xml') return { name: local, namespace: XML_NAMESPACE };
-  const uri = ns(`xmlns:${prefix}`);
-  return uri ? { name: local, namespace: uri } : null;
+  const raw = attributes.get(prefix === null ? 'xmlns' : `xmlns:${prefix}`);
+  const v = raw === undefined ? null : yield* xmlValue(raw, true, scan);
+  if (v !== null && v !== v.trim()) return null;
+  if (prefix === null) return { name: tag, namespace: v || null };
+  return v ? { name: local, namespace: v } : null;
 }

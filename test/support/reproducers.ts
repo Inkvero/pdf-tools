@@ -526,6 +526,11 @@ export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
  * object per item it skips.
  */
 export const LOOP_SHAPES: { name: string; make: () => Uint8Array }[] = [
+  { name: 'an embedded XML file: 320 000 sibling elements each declaring a namespace', make: () => xmlFile(`<r>${'<a xmlns="u"/>'.repeat(320_000)}</r>`) },
+  { name: 'an XMP packet: 320 000 sibling elements each declaring a namespace', make: () => xmpFile(packet('', `<rdf:Description rdf:about="" xmlns:a="urn:a#">${'<a:o xmlns:b="u"/>'.repeat(320_000)}</rdf:Description>`)) },
+  { name: 'an XMP packet: an rdf:resource of 3.2 million references', make: () => xmpFile(packet('', `<rdf:Description rdf:about="" xmlns:a="urn:a#"><a:r rdf:resource="urn:${'&#x41;'.repeat(3_200_000)}"/></rdf:Description>`)) },
+  { name: 'an XMP packet: an rdf:about of 3.2 million references on another node', make: () => xmpFile(packet('', `<rdf:Description rdf:about="urn:${'&#x41;'.repeat(3_200_000)}"/>`)) },
+  { name: 'an XMP packet: an invoice property value of 3.2 million references', make: () => xmpFile(packet('', `<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>${'&#x41;'.repeat(3_200_000)}</fx:DocumentType></rdf:Description>`)) },
   { name: 'an embedded XML file: a namespace name of 3.2 million references', make: () => xmlFile(`<r><c xmlns="${'&#x41;'.repeat(3_200_000)}"/></r>`) },
   { name: 'an embedded XML file: 400 000 prefixed attributes on one element', make: () => xmlFile(`<r xmlns:p="urn:p"><c ${Array.from({ length: 400_000 }, (_, i) => `p:a${i}="1"`).join(' ')}/></r>`) },
   { name: 'an embedded XML file: an attribute value of 600 000 references', make: () => xmlFile(`<r a="${'&#x41;'.repeat(600_000)}"/>`) },
