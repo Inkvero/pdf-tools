@@ -108,8 +108,9 @@ properties in more than one of the namespaces; a property with two values, or on
 `xml:base` anywhere; a subject (`rdf:about`) that is neither empty nor an absolute URI (white space, or a relative
 reference, may name the document); a packet that is not well-formed XML (the check of embedded XML files, which
 reads no DTD) or that holds a CDATA section, an unbound prefix, a name that starts with a colon, or more than one
-`rdf:RDF`; or a property element that is not a plain text value. It is also `null` for a packet whose bytes are not
-valid in its encoding (UTF-8, or UTF-16 with a byte order mark), and for any packet outside the shape of RDF/XML
+`rdf:RDF`; or a property element that is not a plain text value. It is also `null` for a packet outside the subset of XML the check of embedded XML files accepts (read on the
+packet's own bytes: UTF-8 only, names in ASCII, namespaces checked on every element; see `XmlCheck`), for a packet
+with a comment or processing instruction inside `rdf:RDF`, and for any packet outside the shape of RDF/XML
 producers write: node elements (`rdf:Description`, `rdf:Bag`, `rdf:Seq`, `rdf:Alt` or a typed node) with
 `rdf:about`; property elements with `rdf:resource`, `rdf:datatype` or `rdf:parseType="Resource"`, `rdf:li` only in a
 container, at most one node element in a property; nothing else in the RDF namespace (`rdf:ID`, `rdf:nodeID`,
@@ -119,8 +120,10 @@ undeclared prefix, the prefixes `xml` and `xmlns` or their namespaces bound othe
 namespace, two attributes with one expanded name), and for any packet outside the RDF/XML content model: text other
 than white space in `rdf:RDF` or a node element, and a property element holding more than one of text, a node
 element, `rdf:resource`, or property elements with `rdf:parseType="Resource"`. These cases were checked against
-lxml, expat, rdflib and pyoxigraph on generated packets, also packets they reject: where the library reports a
-declaration, all four accept the packet and the two RDF parsers give the document exactly those values.
+lxml, expat, rdflib and pyoxigraph on 53 000 generated packets, also packets they reject: for every packet the
+library reports a declaration for, all four accepted it and the two RDF parsers gave the document exactly those
+values. A value is given only for packets in this subset: one outside it gives `null`, even where a parser reads
+it.
 
 ## `EmbeddedFiles`
 
@@ -151,18 +154,16 @@ Text from the file; treat it as untrusted input.
 | `doctype` | `boolean`: the data has a DOCTYPE declaration; a document with one is never reported as well-formed (its internal subset is not read: no entity is expanded, no external subset fetched) |
 | `root` | `null \| { name, namespace }`: when the document is well-formed, the root element's local name and namespace URI (`null` for none), the namespace as a conforming parser reports it: references decoded, white space normalised (XML 1.0, 3.3.3). Text from the file |
 
-The check reads the bytes as UTF-8 (with or without a byte order mark) or as UTF-16 with a byte order mark; bytes
-that are not valid in that encoding, or an XML declaration that names another encoding, are not well-formed. It
+The check accepts only a subset of XML 1.0, the one every parser reads alike: UTF-8 only (one byte order mark at most; an XML declaration, if any, naming UTF-8), names in ASCII (letters, digits, `_`, `.` and `-`, starting with a letter or `_`; at most one colon, between two non-empty parts), and namespaces checked on every element: every prefix bound, namespace names that are URI references in ASCII, the `xml` and `xmlns` prefixes and namespaces kept to their own, no prefix bound to an empty name, no two attributes with one expanded name. A document outside
+the subset (UTF-16, a name with a character outside ASCII, a namespace error on any element) is reported as not
+well-formed, though some parsers read it. It
 requires: an XML declaration, if any, at the very start, with version `1.0` (XML 1.1 is not accepted), then
-optionally `encoding` and `standalone`; legal characters (the Char production) and names (the Name production);
+optionally `encoding` and `standalone`; legal characters (the Char production) in text and attribute values;
 exactly one root element, with only comments, processing instructions and whitespace around it; matching start and
 end tags; attributes quoted, unique in their element, without `<`; only the five predefined entities and character
 references to legal characters; no `]]>` in character data; comments without `--` inside; no processing instruction
-named `xml` in any case; CDATA sections only inside the root element. Of namespaces, only the root's prefix is
-resolved, through the `xmlns` and `xmlns:prefix` attributes of the root itself (`xml` is predefined); an unbound
-prefix there, a root name that is not a qualified name, or a root namespace with white space around it (readers
-report it differently: saxes trims it, libxml2 keeps it) is not well-formed. The rest of the document is not
-checked against namespaces, and no schema is applied. The work is linear in the size of the data (no recursion:
+named `xml` in any case; CDATA sections only inside the root element. The root's name and namespace are those its
+own `xmlns` and `xmlns:prefix` attributes give (`xml` is predefined). No schema is applied. The work is linear in the size of the data (no recursion:
 100 000 levels of nesting are read like any other document) and checks the time limit as it goes; a malformed
 document is `wellFormed: false`, never an error. `complete` does not depend on `xml`.
 

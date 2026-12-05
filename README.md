@@ -220,10 +220,10 @@ and, for XML, checked once: up to about 95 MB of XML from a file of a few hundre
 about 2 s on the machine of the measurements, and 2.8 to 3.5 s with other heavy work running). A caller with a time limit tighter than that may see `TIMEOUT` on such a file where 0.1 did not.
 
 The XML check is strict and reads no DTD: a document with a DOCTYPE is never well-formed (`doctype: true`), so no
-entity is expanded and nothing is fetched. It accepts UTF-8 and UTF-16 with a byte order mark, XML 1.0 only, the
-five predefined entities and character references. Of namespaces, only the root element's prefix is resolved,
-through the root's own attributes; the rest of the document is not checked against namespaces, nor against any
-schema. A malformed document is reported as such, never as an error. `complete` does not depend on it.
+entity is expanded and nothing is fetched. It accepts only a subset of XML 1.0, the one every parser reads alike: UTF-8
+only, names in ASCII, namespaces checked on every element ([docs/api.md](docs/api.md) states it in full). A
+document outside the subset (UTF-16, a name with a character outside ASCII) is reported as not well-formed, though
+some parsers read it. No schema is applied. A malformed document is reported as such, never as an error. `complete` does not depend on it.
 
 ### E-invoices
 
