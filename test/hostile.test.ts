@@ -12,6 +12,7 @@ import { inspect, PdfToolsError } from '../src/index.ts';
 import { appendUpdate, buildPdf, doc, flate, latin1, text } from './support/build.ts';
 import { expectActive } from './support/kinds.ts';
 import { expectCode } from './support/tools.ts';
+import { allowance, sample, slowdown } from './support/pace.ts';
 
 const core = [
   { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
@@ -19,13 +20,18 @@ const core = [
   { num: 3, body: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>' },
 ];
 
-/** Runs `fn` and expects it to take less than `ms`. */
+/**
+ * Runs `fn` and expects it to take less than `ms` on the reference machine; a slower machine (see
+ * support/pace.ts) gets proportionally more, up to three times `ms`.
+ */
 async function within<T>(ms: number, fn: () => Promise<T>): Promise<T> {
+  const before = sample();
   const start = performance.now();
   try {
     return await fn();
   } finally {
-    expect(performance.now() - start).toBeLessThan(ms);
+    const elapsed = performance.now() - start;
+    expect(elapsed).toBeLessThan(allowance(ms, slowdown([...before, ...sample()]), 3 * ms));
   }
 }
 

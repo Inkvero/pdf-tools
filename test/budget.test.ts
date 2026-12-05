@@ -5,10 +5,13 @@
 // limits, and an abort must take effect within a bounded time. The time bounds are those of the reference
 // machine; a slower machine (see support/pace.ts) gets proportionally more, up to a ceiling.
 
-import { inspect, PdfToolsError, type OpenOptions } from '../src/index.ts';
+import { inspect, open, PdfToolsError, type OpenOptions } from '../src/index.ts';
 import { allowance, sample, slowdown } from './support/pace.ts';
-import { REPRODUCERS } from './support/reproducers.ts';
+import { LOOP_SHAPES, REPRODUCERS, SHARED_SHAPES } from './support/reproducers.ts';
 import { expectCode } from './support/tools.ts';
+
+/** The median of `values`. */
+const median = (values: number[]): number => [...values].sort((a, b) => a - b)[values.length >> 1];
 
 /** Settles the call and returns the time it took and when it ended. */
 async function settle(bytes: Uint8Array, options?: OpenOptions): Promise<{ ms: number; end: number; error?: PdfToolsError }> {
@@ -85,5 +88,107 @@ describe('expensive small files, default limits', () => {
   it('stops one object with too many values', async () => {
     const error = await expectCode(inspect(REPRODUCERS[2].make()), 'LIMIT_EXCEEDED');
     expect(error.details.limit).toBe('maxObjectValues');
+  });
+});
+
+/**
+ * Opens `bytes` and returns how long it took, the longest the event loop waited for a turn meanwhile, and how
+ * much the resident memory grew at most.
+ */
+async function measure(bytes: Uint8Array): Promise<{ ms: number; gap: number; grew: number; complete: boolean | undefined }> {
+  // From a collected heap, when the runner exposes gc: what earlier tests left is not counted as growth.
+  (globalThis as { gc?: () => void }).gc?.();
+  const base = process.memoryUsage().rss;
+  let peak = base;
+  let gap = 0;
+  let last = performance.now();
+  const timer = setInterval(() => {
+    const now = performance.now();
+    gap = Math.max(gap, now - last);
+    last = now;
+    peak = Math.max(peak, process.memoryUsage().rss);
+  }, 1);
+  const start = performance.now();
+  let complete: boolean | undefined;
+  try {
+    complete = (await open(bytes)).readEmbeddedFiles().complete;
+  } finally {
+    clearInterval(timer);
+  }
+  const end = performance.now();
+  return { ms: end - start, gap: Math.max(gap, end - last), grew: Math.max(0, peak - base), complete };
+}
+
+describe('a value shared by reference costs once, whatever the number of uses', () => {
+  for (const shape of SHARED_SHAPES) {
+    it(`${shape.name}: time and memory in proportion to the file, the event loop never held long`, async () => {
+      const bytes = shape.make(shape.uses, shape.big);
+      const mb = bytes.length / 1e6;
+      const before = sample();
+      const r = await measure(bytes);
+      const factor = slowdown([...before, ...sample()]);
+      // A linear bound: 150 ms and 150 ms per MB of file on the reference machine (0.1.0 opens these in a tenth of that).
+      expect(r.ms).toBeLessThan(allowance(150 + 150 * mb, factor, 2_000));
+      expect(r.gap).toBeLessThan(allowance(100, factor, 300));
+      expect(r.grew).toBeLessThan(150e6 + 40 * bytes.length);
+      // Twice the uses: about twice the time, not four times (medians of three interleaved measurements each).
+      const doubled = shape.make(2 * shape.uses, shape.big);
+      const once: number[] = [r.ms];
+      const twice: number[] = [];
+      for (let i = 0; i < 3; i += 1) {
+        twice.push((await measure(doubled)).ms);
+        if (i < 2) once.push((await measure(bytes)).ms);
+      }
+      expect(median(twice)).toBeLessThan(3 * median(once) + allowance(100, factor, 300));
+    });
+  }
+});
+
+describe('every loop over the file gives the event loop a turn and keeps no object per item', () => {
+  for (const shape of LOOP_SHAPES) {
+    it(`${shape.name}: the event loop never held long, memory in proportion to the file`, async () => {
+      const bytes = shape.make();
+      const before = sample();
+      const r = await measure(bytes);
+      const factor = slowdown([...before, ...sample()]);
+      expect(r.gap).toBeLessThan(allowance(100, factor, 300));
+      expect(r.grew).toBeLessThan(150e6 + 20 * bytes.length);
+    });
+
+    it(`${shape.name}: an abort at 100 ms and timeoutMs 200 both settle the call within 100 ms`, async () => {
+      const bytes = shape.make();
+      const before = sample();
+      const controller = new AbortController();
+      let abortedAt = 0;
+      const timer = setTimeout(() => {
+        abortedAt = performance.now();
+        controller.abort();
+      }, 100);
+      const aborted = await settle(bytes, { signal: controller.signal });
+      clearTimeout(timer);
+      const timed = await settle(bytes, { limits: { timeoutMs: 200 } });
+      const factor = slowdown([...before, ...sample()]);
+      if (abortedAt > 0) expect(aborted.end - abortedAt).toBeLessThan(allowance(100, factor, 300));
+      expect(timed.ms).toBeLessThan(200 + allowance(100, factor, 300));
+    });
+  }
+});
+
+describe('a value written once is read once, however many objects use the object that holds it', () => {
+  it('one /Params dictionary by reference in 20 000 streams: long dates cost about what short ones do', async () => {
+    const shape = SHARED_SHAPES.find((x) => x.name.startsWith('one /Params dictionary by reference, with two long dates'))!;
+    // Medians of five measurements each, the two kinds interleaved.
+    const shortBytes = shape.make(20_000, 12);
+    const longBytes = shape.make(20_000, 4_090);
+    const shorts: number[] = [];
+    const longs: number[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      shorts.push((await measure(shortBytes)).ms);
+      longs.push((await measure(longBytes)).ms);
+    }
+    const short = median(shorts);
+    const long = median(longs);
+    // 20 000 uses of 8 kB of dates would be 160 MB of text decoded again and again.
+    expect(long).toBeLessThan(1.5 * short + 50);
   });
 });

@@ -61,8 +61,9 @@ The inspection holds **counts and flags only**. It never contains a script, a UR
 any other text from the file, and neither do error messages. The text of the metadata is available separately, and
 only on request, from `open(...)` then `doc.readMetadata()`.
 
-`open(bytes, options?)` resolves to a `PdfDoc` with `pageCount`, `inspect()` and `readMetadata()`. All the reading
-happens in `open`, under the limits; the methods only return copies of what was read.
+`open(bytes, options?)` resolves to a `PdfDoc` with `pageCount`, `inspect()`, `readMetadata()` and
+`readEmbeddedFiles()` (see [Embedded files](#embedded-files)). All the reading happens in `open`, under the limits;
+the methods only return copies of what was read.
 
 The full API is in [docs/api.md](docs/api.md).
 
@@ -156,6 +157,110 @@ active content.
 A count says that something is there, not that it is harmful: `uri` counts ordinary links too. A strict upload
 check refuses a file when any count is above zero; a looser one can allow `uri`.
 
+## Embedded files
+
+`inspect()` counts embedded files. To decide about them one by one, `open(...)` then `doc.readEmbeddedFiles()`
+describes each embedded file of the document:
+
+- `name`: the file name its file specification gives;
+- `mediaType` and `relationship`: what the file declares (`/Subtype`, `/AFRelationship`);
+- `size`: its size after decoding (it is decoded to be measured, never kept);
+- `inNameTree` and `inAssociatedFiles`: whether the document's list of attachments (the `/EmbeddedFiles` name
+  tree) and its associated files (the catalog's `/AF`) list it;
+- `xml`: for a file declared as XML (`text/xml`, `application/xml` or `+xml`), whether it is a well-formed XML 1.0
+  document without a DOCTYPE, and the name and namespace of its root element.
+
+Names and media types are text from the file: treat them as untrusted input.
+
+```ts
+const pdf = await open(bytes);
+const { files, complete } = pdf.readEmbeddedFiles();
+
+// Accept attachments of a few known kinds only, and nothing this report cannot vouch for.
+const allowed = new Set(['text/xml', 'application/xml', 'application/pdf', 'image/png']);
+const ok =
+  complete &&
+  files.length === pdf.inspect().active.embeddedFile &&
+  files.every((f) => f.size !== null && allowed.has(f.mediaType ?? '') && (f.xml === null || f.xml.wellFormed));
+```
+
+**What `complete` promises.** Detection counts what *any* reading of the file holds; a description can follow only
+one reading, the document in force. `complete` is `true` only for a plain file written in one form, which every
+reader following its structure reads the same way. First the profile: the file is not encrypted, starts with
+`%PDF-` at byte 0, ends exactly with `startxref`, its offset, `%%EOF` and at most one end of line, and stores each
+embedded file uncompressed or as one whole `/FlateDecode` stream without parameters. Then one form for the whole
+file, read or not: no hidden object, no repair, nothing `unresolved`, and every object header, string, name,
+number, stream, cross-reference section and trailer written in the one form every reader reads alike. Then one
+reading of everything used: the files described are exactly the files counted, the trailers agree on the catalog,
+and every object, key, name and stream read on the way has one reading only.
+[docs/api.md](docs/api.md#embeddedfiles) lists every rule. The promise is one-directional: no reader shows an
+embedded file, a file name or file bytes that the report lacks or reports differently. It does not promise that
+every reader lists every file or opens the file without a warning: on an unusual file a reader may show fewer files or none, fail to open the file, or warn: pdf.js on a cross-reference subsection that starts with a free entry other than object 0, readers that do not read an object stream given a generation other than 0, and pypdf on keys that Python's GBK and the browsers' GBK decode differently are known cases. It does not say that pages, the page tree, the outline, forms, page labels, destinations or
+other name trees, annotations other than file attachments, actions, fonts, page content, unrelated stream data or
+linearization data are valid or load without a warning in any reader. Every file attachment annotation in the file
+must give a file the name tree lists, so a reader that shows one shows no file the list lacks. When it is `false`,
+another reader may see other files or other values: do not rely on `files`. `complete` was compared with pdf.js,
+qpdf, MuPDF and pypdf on generated, mutated and real files: no reader showed a file, name or bytes the report lacked
+or reported differently (the test suite runs pdf.js and qpdf; the comparison with all four was run outside it); it
+is not a proof about every reader.
+
+**What it does not promise.** It says nothing about what the files contain, beyond the XML check. It is
+conservative. These fine files report `complete: false`: **encrypted files** (their files are still listed,
+decrypted; PDF/A forbids encryption), files with bytes before `%PDF-` or after the final `%%EOF` and its end of
+line, files with syntax outside the one form anywhere (also in objects the description does not read), attachments
+stored with a filter other than Flate, **signed or incrementally updated files whose update rewrites the catalog, the `/Names` dictionary, a file
+specification or anything else the description reads**, files that needed repair, and files that embed an
+uncompressed PDF (its own objects are found in the stream data, as a rebuilding reader would find them).
+
+Each stream is decoded and checked once, however many file specifications give it, under `maxStreamBytes` and
+`maxInflateBytes`. A file that cannot be decoded within them, or is damaged, has `size: null` (and the report is not
+complete); it never makes `open` fail. After one such file, no further file is decoded. The work this adds to
+`open` is bounded by `maxInflateBytes` of decompressed data plus the uncompressed data in the file, each read once
+and, for XML, checked once: up to about 95 MB of XML from a file of a few hundred kB (five XML files in 369 kB took
+about 2 s on the machine of the measurements, and 2.8 to 3.5 s with other heavy work running). A caller with a time limit tighter than that may see `TIMEOUT` on such a file where 0.1 did not.
+
+The XML check is strict and reads no DTD: a document with a DOCTYPE is never well-formed (`doctype: true`), so no
+entity is expanded and nothing is fetched. It is this library's own reading of a stated subset of XML 1.0: UTF-8 only, names
+in ASCII, namespaces checked on every element, and limits on sizes and nesting ([docs/api.md](docs/api.md) states
+it in full). A document outside the subset (UTF-16, a name with a character outside ASCII, a document past a limit)
+is reported as not well-formed, though parsers may read it; a parser with limits of its own or a stricter grammar
+may refuse a document the check accepts. No schema is applied. A malformed document is reported as such, never as an error. `complete` does not depend on it.
+
+### E-invoices
+
+`readMetadata().eInvoice` is what the XMP metadata declares about an embedded e-invoice in the Factur-X or ZUGFeRD
+extension schema (XRechnung included, in the Factur-X schema); like `pdfa`, it is declared, not validated.
+
+### Example: accepting an e-invoice
+
+One way to accept a PDF/A-3 e-invoice that carries its invoice XML and nothing else:
+
+```ts
+const pdf = await open(bytes);
+const report = pdf.inspect();
+const { files, complete } = pdf.readEmbeddedFiles();
+const invoice = pdf.readMetadata().eInvoice;
+
+const [file] = files;
+const ok =
+  report.active.embeddedFile === 1 &&
+  complete &&
+  files.length === 1 &&
+  invoice !== null &&
+  file.name === invoice.documentFileName &&
+  // Both text/xml and application/xml occur in real invoices.
+  ['text/xml', 'application/xml'].includes(file.mediaType ?? '') &&
+  ['Data', 'Source', 'Alternative'].includes(file.relationship ?? '') &&
+  file.inNameTree &&
+  file.inAssociatedFiles &&
+  file.xml?.wellFormed === true &&
+  // A Factur-X or ZUGFeRD 2.x invoice is a UN/CEFACT Cross Industry Invoice. An XRechnung in UBL syntax has
+  // another root (Invoice or CreditNote in the UBL namespaces).
+  file.xml.root?.name === 'CrossIndustryInvoice' &&
+  file.xml.root.namespace === 'urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100' &&
+  report.pdfa?.part === 3;
+```
+
 ## Limits
 
 Every call is bounded. Past a limit it rejects with `PdfToolsError('LIMIT_EXCEEDED')` (`TIMEOUT` for the time),
@@ -178,15 +283,21 @@ Every call is bounded. Past a limit it rejects with `PdfToolsError('LIMIT_EXCEED
 await inspect(bytes, { limits: { maxPages: 50, timeoutMs: 2_000 }, signal: AbortSignal.timeout(5_000) });
 ```
 
-Only the streams the library must read are decompressed: object streams, cross-reference streams and the XMP
-metadata stream. Page contents, images and fonts are never decoded. Nothing is allocated from a count the file
+Data after the last `%%EOF` is ignored, as pdf.js ignores it; qpdf rebuilds a file with more than about 1 KB of
+trailing data, so the two may then read such a file differently (nothing in the inspection depends on it; such a
+file is never `complete` in `readEmbeddedFiles()`).
+
+Only the streams the library must read are decompressed: object streams, cross-reference streams, the XMP
+metadata stream, and embedded files (to measure them and check XML). Page contents, images and fonts are never decoded. Nothing is allocated from a count the file
 declares (`/Size`, `/Index`, `/N`, `/Count`); what the data holds is counted instead.
 
 The work runs in short steps and gives the event loop a turn every few milliseconds; the time limit is checked
 inside steps too. An `AbortSignal` takes effect at the next turn. With the default limits the longest step measured
-on the hostile test files was 130 ms (scanning a 19 MB string), the slowest file took 0.9 s, and an abort took effect at
-most 40 ms late (the numbers are in
-[SECURITY.md](SECURITY.md#measured-worst-cases)). On a server, run `inspect` in a child process with its own heap
+on the hostile test files was 131 ms (scanning a 19 MB string), the slowest file took 1.27 s (1.54 s with about 95 MB
+of embedded XML to measure and check), and an abort took effect at most 4 ms late (the numbers are in
+[SECURITY.md](SECURITY.md#measured-worst-cases)). On ordinary files, opening takes about 11 to 19 % longer than in
+0.1.0 without embedded files (median and total over the published files without any; files of 10 000 to 40 000
+generated objects take 20 to 28 % longer) and about 30 to 40 % longer for a published e-invoice (median and total; a tenth of them take 50 to 70 % longer or more), for the checks behind `complete` and the measuring and checking of the files. On a server, run `inspect` in a child process with its own heap
 limit, as shown in [docs/server.md](docs/server.md); a worker thread keeps the main thread free but does not
 reliably contain memory exhaustion.
 
@@ -238,7 +349,9 @@ sequence of objects find, which is every object a reader could reach.
   fonts made to attack a viewer's decoders.
 - **It does not validate PDF/A.** `pdfa` is what the file claims in its XMP metadata. Use veraPDF to validate.
 - **It does not check signatures** (planned).
-- **It does not look inside embedded files.** An embedded file is counted, not opened.
+- **It looks inside embedded files only to measure them and check XML.** An embedded file is counted, described and
+  decoded to measure its size; an XML file is checked for well-formedness. Nothing else inside an embedded file is
+  inspected.
 - **It does not run or analyse scripts.** A script is counted, whatever it does.
 - **It does not change the file.** Removing active content comes in a later version.
 

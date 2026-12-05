@@ -3,8 +3,8 @@
 ```ts
 import { open, inspect, defaultLimits, PdfToolsError } from '@inkvero/pdf-tools';
 import type {
-  PdfDoc, Inspection, Metadata, OpenOptions, Limits, ActiveKind, ActiveCounts, PageSize, InfoField,
-  PdfToolsErrorCode, PdfToolsErrorDetails,
+  PdfDoc, Inspection, Metadata, EInvoiceClaim, EmbeddedFiles, EmbeddedFile, XmlCheck, OpenOptions, Limits,
+  ActiveKind, ActiveCounts, PageSize, InfoField, PdfToolsErrorCode, PdfToolsErrorDetails,
 } from '@inkvero/pdf-tools';
 ```
 
@@ -33,8 +33,11 @@ problem.
 | `pageCount: number` | the number of pages |
 | `inspect(): Inspection` | a fresh copy of the inspection |
 | `readMetadata(): Metadata` | a fresh copy of the metadata text |
+| `readEmbeddedFiles(): EmbeddedFiles` | a fresh copy of the description of the embedded files |
 
-The methods do no further parsing; everything was read by `open`.
+The methods do no further parsing; everything was read by `open`. So `open` decodes every embedded file and
+checks the XML ones even when `readEmbeddedFiles()` is never called: on a file with large XML attachments that is
+most of the time it takes (see [Measured worst cases](../SECURITY.md#measured-worst-cases)).
 
 ## `Inspection`
 
@@ -76,6 +79,394 @@ Text from the file; treat it as untrusted input.
 | --- | --- |
 | `info` | `Partial<Record<InfoField, string>>`: the standard Info entries (`Title`, `Author`, `Subject`, `Keywords`, `Creator`, `Producer`, `CreationDate`, `ModDate`, `Trapped`), decrypted and decoded (UTF-16BE, UTF-8 or PDFDocEncoding) |
 | `xmp` | `string \| null`: the XMP packet |
+| `eInvoice` | `EInvoiceClaim \| null`: the e-invoice the XMP packet declares (see below) |
+
+### `EInvoiceClaim`
+
+The properties of an invoice extension schema in the XMP packet. Declared, not validated.
+
+| Field | |
+| --- | --- |
+| `schema` | the namespace the properties are in: `'factur-x'` (`urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#`: Factur-X 1.0, ZUGFeRD 2.1 and later, XRechnung in either), `'zugferd-2.0'` (`urn:zugferd:pdfa:CrossIndustryDocument:invoice:2p0#`) or `'zugferd-1.0'` (`urn:ferd:pdfa:CrossIndustryDocument:invoice:1p0#`) |
+| `documentType` | `string \| null`: `DocumentType`, for example `'INVOICE'` |
+| `documentFileName` | `string \| null`: `DocumentFileName`, the name of the embedded invoice XML, for example `'factur-x.xml'` |
+| `version` | `string \| null`: `Version` |
+| `conformanceLevel` | `string \| null`: `ConformanceLevel`, the profile, for example `'EN 16931'`, `'BASIC'` or `'XRECHNUNG'` |
+
+The properties are read as an RDF reading gives them to the document: those of every node element about the
+document (an `rdf:Description` or a typed node, wherever it stands, with `rdf:about=""`; the rdf namespace recognised
+by its URI, under any prefix; no `rdf:ID` or `rdf:nodeID`), written as its attributes or as its child elements with
+a plain text value (no child elements or comments, no attribute but `xml:lang`). A description without `rdf:about`
+is a blank node, not the document. Prefixes are resolved in scope: a binding on the element or one of its ancestors.
+A property nested in the value of another property, or one about another resource, is not the document's. The
+namespaces are compared exactly (a namespace in another case is another namespace). Values are the text as an XML
+parser reports it: the five predefined entities and character references decoded, white space kept (not trimmed).
+Order-X (`urn:factur-x:pdfa:CrossIndustryDocument:1p0#`) declares an order, not an invoice, and is not read.
+
+`eInvoice` is `null` when the packet declares no invoice, and also when it does not say one thing for sure:
+properties in more than one of the namespaces; a property with two values, or one value in two languages; an
+`xml:base` anywhere; a subject (`rdf:about`) that is neither empty nor an absolute URI (white space, or a relative
+reference, may name the document); a packet that is not well-formed XML (the check of embedded XML files, which
+reads no DTD) or that holds a CDATA section, an unbound prefix, a name that starts with a colon, or more than one
+`rdf:RDF`; or a property element that is not a plain text value. It is also `null` for a packet outside the subset of XML the check of embedded XML files accepts (read on the
+packet's own bytes: UTF-8 only, names in ASCII, namespaces checked on every element; see `XmlCheck`), for a packet
+with a comment or processing instruction inside `rdf:RDF`, and for any packet outside the shape of RDF/XML
+producers write: node elements (`rdf:Description`, `rdf:Bag`, `rdf:Seq`, `rdf:Alt` or a typed node) with
+`rdf:about`; property elements with `rdf:resource`, `rdf:datatype` or `rdf:parseType="Resource"`, `rdf:li` only in a
+container, at most one node element in a property; nothing else in the RDF namespace (`rdf:ID`, `rdf:nodeID`,
+`rdf:bagID`, `rdf:aboutEach`, `rdf:li` as an attribute, `rdf:parseType="Literal"`), and no unqualified attribute.
+It is also `null` for a packet that is not namespace-well-formed (a name that is not a qualified name, an
+undeclared prefix, the prefixes `xml` and `xmlns` or their namespaces bound otherwise, a prefix bound to no
+namespace, two attributes with one expanded name), and for any packet outside the RDF/XML content model: text other
+than white space in `rdf:RDF` or a node element, and a property element holding more than one of text, a node
+element, `rdf:resource`, or property elements with `rdf:parseType="Resource"`. These cases were checked against
+lxml 6.2.1, expat 2.7.4, rdflib 7.6.0 and pyoxigraph 0.5.13 on generated packets, also packets they reject: for every packet the
+library reports a declaration for that a parser accepted, that parser gave the document exactly those values. A
+value is given only for packets in this subset (also: language tags anywhere in the packet of at most 64 characters, a first subtag of 1 to 8 letters and further subtags of 1 to 8 letters or digits; property values used for the declaration written without a raw carriage return, and as attributes without a raw tab or end of line; every value the reading decodes (a namespace name, `rdf:about`, `rdf:resource`, `rdf:datatype`, a property of the declaration) of at most 4 096 characters as written; inside `rdf:RDF`:
+`rdf:about`, `rdf:resource` and `rdf:datatype` in printable ASCII without a space or any of
+`<` `>` `"` `{` `}` `|` `\` `^` and a backquote, no element without a namespace, no unqualified attribute, and
+property attributes only on an empty property element): one outside it gives `null`, even where a parser reads
+it. A parser may still refuse a packet in the subset for reasons outside it (its own limits, or a stricter grammar
+of addresses or language tags).
+
+## `EmbeddedFiles`
+
+Text from the file; treat it as untrusted input.
+
+| Field | |
+| --- | --- |
+| `files` | `EmbeddedFile[]`: each embedded file stream that a file specification's `/EF` gives in the document in force, ordered by the object number of the stream. File specifications are found everywhere: in the `/EmbeddedFiles` name tree, in `/AF` arrays, on file attachment annotations, and in any other dictionary with an `/EF` entry. A file specification whose `/EF` gives one stream as `/F` and `/UF` is one file; if they lead to different streams, each is an entry |
+| `complete` | `boolean`: whether `files` is the whole story (see below) |
+
+`EmbeddedFile`:
+
+| Field | |
+| --- | --- |
+| `name` | `string \| null`: the file specification's `/UF`, else `/F`, decrypted and decoded (UTF-16BE, UTF-8 or PDFDocEncoding) |
+| `mediaType` | `string \| null`: the stream's `/Subtype`, for example `'text/xml'` |
+| `relationship` | `string \| null`: the file specification's `/AFRelationship`, for example `'Data'`, `'Source'`, `'Alternative'`, `'Supplement'` |
+| `size` | `number \| null`: bytes after decoding; `null` when the data cannot be decoded within `maxStreamBytes` and `maxInflateBytes`, is damaged or uses a filter this library does not decode |
+| `inNameTree` | `boolean`: the `/EmbeddedFiles` name tree (the document's list of attachments) lists the file specification |
+| `inAssociatedFiles` | `boolean`: the catalog's `/AF` array lists the file specification (a file associated with the whole document) |
+| `xml` | `XmlCheck \| null`: for a file whose declared media type is XML (`text/xml`, `application/xml` or one ending in `+xml`, in any case) and whose data was decoded, the result of a strict check (see below); `null` otherwise |
+
+`XmlCheck`:
+
+| Field | |
+| --- | --- |
+| `wellFormed` | `boolean`: the data is a well-formed XML 1.0 document with no DOCTYPE |
+| `doctype` | `boolean`: the data has a DOCTYPE declaration; a document with one is never reported as well-formed (its internal subset is not read: no entity is expanded, no external subset fetched) |
+| `root` | `null \| { name, namespace }`: when the document is well-formed, the root element's local name and namespace URI (`null` for none), the namespace as a conforming parser reports it: references decoded, white space normalised (XML 1.0, 3.3.3). Text from the file |
+
+The check is this library's own reading of a stated subset of XML 1.0: UTF-8 only (one byte order mark at most; an XML declaration, if any, naming UTF-8), names in ASCII (letters, digits, `_`, `.` and `-`, starting with a letter or `_`; at most one colon, between two non-empty parts), namespaces checked on every element (every prefix bound, the `xml` and `xmlns` prefixes and namespaces kept to their own, no prefix bound to an empty name, no two attributes with one expanded name), namespace names of at most 2 048 bytes as written, with no reference, in printable ASCII, without a space or any of `<` `>` `"` `{` `}` `|` `\` `^` a backquote `[` `]`, without a `%` that is not followed by two hex digits, and not starting with a colon; names and processing-instruction targets of at most 1 024 bytes, at most 200 levels of nesting and 1 024 attributes on an element; an `xml:id` that is a name without a colon, of at most 1 024 bytes; an XML declaration of at most 256 characters; a character or entity reference of at most 64 characters as written between `&` and `;` (leading zeros count); and a check that stays within 32 units of work per character (plus a fixed base): a document whose check would need more is reported as not well-formed. A document outside
+the subset (UTF-16, a name with a character outside ASCII, a namespace error on any element, a document past a
+limit) is reported as not well-formed, though parsers may read it. A parser with limits of its own or a stricter
+grammar (size limits, address or language-tag grammars) may refuse a document the check accepts. It
+requires: an XML declaration, if any, at the very start, with version `1.0` (XML 1.1 is not accepted), then
+optionally `encoding` and `standalone`; legal characters (the Char production) in text and attribute values;
+exactly one root element, with only comments, processing instructions and whitespace around it; matching start and
+end tags; attributes quoted, unique in their element, without `<`; only the five predefined entities and character
+references to legal characters; no `]]>` in character data; comments without `--` inside; no processing instruction
+named `xml` in any case; CDATA sections only inside the root element. The root's name and namespace are those its
+own `xmlns` and `xmlns:prefix` attributes give (`xml` is predefined). No schema is applied. The work is linear in the size of the data (no recursion:
+100 000 levels of nesting are read like any other document) and checks the time limit as it goes; a malformed
+document is `wellFormed: false`, never an error. `complete` does not depend on `xml`.
+
+Each file is decoded only to measure it (and to check it, for XML), and its data is not kept. Decoding counts against `maxStreamBytes` and
+`maxInflateBytes`; a file over them, or damaged, has `size: null` and never makes `open` fail. After one file that
+cannot be decoded, no further file is decoded (their sizes are `null` too), so that many of them cannot add up.
+
+`complete` is `true` only for a plain file written in one form. Its promise is one-directional: no reader shows an
+embedded file, a file name or file bytes that the report lacks or reports differently. It is conservative: a file
+it cannot vouch for is not complete. It was compared with pdf.js, qpdf, MuPDF and pypdf on
+generated, mutated and published files (see the end of this section); it is not a proof about every reader.
+
+**What it covers, and what it does not.** `complete: true` says two things, and nothing else:
+
+1. the file's container is written in one form: its header, cross-reference tables and streams, trailers, and the
+   syntax of its objects and object streams; and
+2. no reader shows an embedded file the report lacks, or a file under another name-tree key, another name or
+   other bytes than `files` gives.
+
+It does not promise:
+
+- that every reader lists every file, or opens the file at all: a reader may show fewer files or none, or fail;
+- that a reader opens the file or lists its files without a warning;
+- known cases of both: pdf.js on a cross-reference subsection that starts with a free entry other than object 0;
+  readers that do not read an object stream given a generation other than 0; pypdf on name keys that Python's GBK
+  and the browsers' GBK decode differently.
+
+It does not say that the pages, the page tree, the outline, forms, page labels, destinations or name trees other
+than `/EmbeddedFiles`, annotations other than file attachments, actions, fonts, page content, the data of other
+streams or the linearization data are valid, or that any reader loads them without a warning. A complete file may
+have a broken page or a broken form; a reader may warn about it when it shows the page.
+
+Two things about pages are checked all the same, because they reach the list of files. pdf.js reads the page tree
+when it opens a file, so its top node and count must be as it expects (see below). And readers show the file of a
+file attachment annotation on the pages they load, so every such annotation, wherever it is in the file, must give
+a file specification the name tree lists: whatever pages a reader manages to load, it shows no file that the list
+lacks.
+
+**The profile.** First, the file must be:
+
+- not encrypted: no trailer has an `/Encrypt` entry, of any value (also null, or a reference that leads nowhere).
+  An encrypted file still lists its files, decrypted, but is never complete: readers differ in how they decrypt
+  partial cipher blocks and many other details;
+- written with `%PDF-` at byte 0 (offsets counted from there), on a first line of `%PDF-`, a version every reader
+  knows (1.0 to 1.7, or 2.0), and an end of line;
+- ended exactly: `startxref` at the start of a line, an end of line, the offset the file is read from in digits, an
+  end of line, `%%EOF`, then at most one end of line (LF, CR LF or CR) and nothing else. Readers look for the last `startxref` from the end, each
+  over its own distance and skipping other bytes differently: a comment after `%%EOF` (even one that holds another
+  `startxref`), a second `%%EOF`, a missing `%%EOF`, or any other trailing byte is not complete;
+- and store each embedded file without a filter, or as one `/FlateDecode` stream: `/Filter` absent, the name
+  `/FlateDecode` or a one-element array of it, written directly (not `/Fl`, which is meant for inline images; not
+  `/Filter null`, which pypdf does not take as no filter), no decode parameters (`/DecodeParms` and `/DP` absent,
+  null or an array of nulls), and data that is one whole zlib stream (header, final block and Adler-32 checksum;
+  bytes or a second stream after it are ignored by every reader alike). Every other filter or chain, data that ends
+  early, a wrong checksum, a preset dictionary or a header that is not zlib was seen, or can be expected, to be read
+  differently.
+
+**One form for everything in the file.** Every definition in the file counts, whether the description reads it or
+not, also in a file without embedded files (`complete` is then `true` only if no reader can read the file another
+way): every object in every revision, every member of every object stream, every trailer and every cross-reference
+section. An object nothing refers to can still be one a reader reaches another way (a reader that rebuilds the
+file, or reads an object stream whole), or one that makes a reader refuse the file. So:
+
+- no object is found only by scanning (inside the data of another stream, or at an offset no section gives:
+  `structure.hiddenObjects` is 0), the file did not need repair (`structure.repaired` is `false`, except where the
+  only thing tolerated is a kid of the page tree that is not a dictionary: `structure.repaired` reports it too, but
+  it is about pages, which `complete` does not cover), and
+  `active.unresolved` is 0 (which also covers an object pdf.js gives up on, and an `obj` that is not accounted for);
+- every object header is `num gen obj` at the start of a line, the numbers in digits with one space between the
+  three;
+- no definition, trailer or cross-reference stream dictionary holds syntax readers read differently: a literal
+  string with an escape that is not defined (`\q`, `\8`) or an octal code above `\377`; a hex string with a
+  character that is neither a hex digit nor space, tab, CR or LF; a key that is not a name, a key without a value, or a key
+  written twice in one dictionary; a name with a `#` that is not followed by two hex digits, or with `#00`; a word
+  where a value should be (a stray `R`, `}`, `)`, an unknown keyword); a name of more than 127 bytes once its `#xx`
+  escapes are decoded (pdf.js warns about each as it reads it); a
+  reference written as `11 0R`, `20 0.0 R`, `11.0 0 R` or with a comment between its parts; a number with more than one sign or point, or glued to
+  the next (`1.2.3`, `--1`); a control byte (C0 other than white space, or DEL) outside strings and stream data; or
+  white space other than space, tab, CR and LF between tokens, after `obj`, before `endobj` or after `trailer` (NUL,
+  form feed and vertical tab are read differently); an object whose whole value is a reference (`4 0 obj 5 0 R
+  endobj`: qpdf expects `endobj` after the number, pypdf fails), an empty object (`4 0 obj endobj`), a reference
+  to object 0, to an object number above 8388607 (MuPDF warns as it parses it, and it parses a whole object stream
+  at once) or with a generation of 65535 or more, or an integer beyond 2^53 (qpdf cannot convert it, pdf.js
+  rounds it);
+- no object has generation 65535 or more (65535 marks a free entry; qpdf does not read such an object);
+- every member of an object stream follows the same rules as an object at the top level, and its slot holds
+  nothing but white space after its value (pdf.js ignores what follows, MuPDF fails on the stream); the header of
+  the object stream gives, for each index, the number the cross-reference stream gives; and every object the
+  cross-reference chain gives as held by an object stream is read from the definition of that stream in force,
+  which is a stream (an update that redefines or frees the object stream leaves readers without its objects);
+- every stream is written `>>`, white space without a comment, `stream`, then LF or CR LF; its `/Length` is a whole
+  number in digits, directly or in the object a reference leads to (that object written in at most 64 bytes from
+  its header to `endobj`), also a member of an object stream (qpdf ignores `13.0` or `+13`); and `endstream`
+  follows the `/Length` bytes directly or after one end of line (LF, CR or CR LF). A stream whose `/Length` is
+  missing or does not reach `endstream` that way is read differently (MuPDF reads unfiltered data on to `endstream`
+  when more than one end of line, or other white space, lies between);
+- every cross-reference table is `xref` at the start of a line, then an end of line; it has at least one
+  subsection header and no subsection without entries, except a lone `0 0` (which some producers write in an update
+  whose objects are in its `/XRefStm`; MuPDF reports any other empty subsection broken); each subsection header is
+  the first number and the count with one space between them, then an end of line right after the count; each entry
+  is 20 bytes: ten digits, a space, five digits, a space, `n` or `f`, then SP CR, SP LF or CR LF; object 0, when
+  listed, is free (MuPDF warns, and pdf.js rebuilds the file, when it is in use); then `trailer`, after at most one
+  empty line (LF or CR LF, as pdf-lib writes it), with no comment anywhere in the table;
+- every cross-reference stream has entries of types 0, 1 and 2 only (pdf.js drops another type, other readers refuse
+  the section), object 0 free, no `/Index` subsection without entries (qpdf reports damage and rebuilds the file), no data said to be in another file (`/F`, `/FFilter`, `/FDecodeParms`), `/Type /XRef`, a `/Length`
+  that fits its data and exactly as much data as its entries declare; the Flate data of every cross-reference
+  stream and object stream is one whole zlib stream (qpdf warns about data that ends before its checksum, MuPDF
+  about data that ends early); every object stream has `/Type /ObjStm`
+  (pypdf does not read one without it), no object stream holds an object of its own number, and no entry gives an
+  object as held by the stream of its own number;
+- the integers of every trailer and every cross-reference stream (`/Size`, `/Prev`, `/XRefStm`, `/Length`, `/W`,
+  `/Index`, given in pairs) and of every object stream (`/N`, `/First`) are whole numbers written in digits,
+  directly: a `/Size`
+  that is missing, a reference, `6.0` or `+6` is not complete in any trailer, the newest one and those of older
+  revisions alike (qpdf refuses such a trailer and rebuilds the file);
+- every object in the file is numbered below the newest trailer's `/Size`, every number a cross-reference section
+  lists is below its own trailer's `/Size` and the newest one, and the newest `/Size` is one more than the highest
+  number listed (qpdf ignores an object at or above it; MuPDF rebuilds the file, also for a `/Size` out of its
+  range); that highest number is below a third of the length of the file (qpdf takes no object above that, as
+  every object needs at least three bytes) and below 8388607 (MuPDF rebuilds the file at 8388608 and above);
+- every in-use cross-reference entry, in every section, gives the exact offset of its object's header and the
+  generation that header gives (pypdf drops an object whose entry points at white space or a comment before it;
+  qpdf reads every section of a file with updates); every cross-reference stream of the chain is listed as in use
+  at its own offset (qpdf warns about a missing entry for it);
+- `startxref` and every `/Prev` and `/XRefStm` give the exact offset of their section (`xref`, or the header of the
+  cross-reference stream), at the start of a line (pypdf checks the byte before it);
+- the newest trailer names the catalog (`/Root`, once, by reference: qpdf reads it from that trailer only), and every
+  other trailer that has a `/Root` names the same one, the catalog has `/Type /Catalog` (pypdf
+  looks for another object otherwise), and its `/Names`, if any, is a dictionary, not a stream;
+- the pages as far as pdf.js reads them when it opens the file: the catalog's `/Pages` is a dictionary with an
+  integer `/Count` (pdf.js fails to open the file otherwise); for more than one page, pdf.js loads the last page
+  while it opens the file, so then every node it walks is given by a reference, once, each node that has `/Kids`
+  and is not `/Type /Page` has a `/Kids` array and a `/Count` that is the number of pages below it; and when the
+  first object is a linearization dictionary pdf.js accepts (`/L` the length of the file), its `/N` is that count
+  and its `/O` a page. Nothing else about pages is checked;
+- every file attachment annotation (a dictionary with `/Subtype /FileAttachment`), anywhere in the definitions in
+  force, gives as `/FS` a file specification the `/EmbeddedFiles` name tree lists;
+- no object in force has a header that gives another generation than its cross-reference entry, and no reference
+  in a definition in force has another generation than its object; when a file is counted, no dictionary with
+  `/EF` is found in a definition that is not in force (another revision, a hidden or a free object).
+
+**The canonical token form.** Every definition a cross-reference entry of the chain leads to, in force or not (also
+one that leads to no file, or one an update replaces or frees: a reader opening the file reads the page tree, and
+pypdf reads again the headers of replaced and freed objects), every member of every object stream read (free and
+shadowed ones too: pypdf parses all of them), the object headers, and the trailers and cross-reference streams of the
+chain must be written as producers write them, well inside the fixed
+windows of every reader's tokenizer (pypdf reads a reference within 20 bytes and a number within 64, and skips at
+most 1 000 comments):
+
+- white space only space, LF and CR, at most 8 bytes in a row;
+- at most 2 comments in an object or trailer, each of at most 128 bytes;
+- numbers of at most 20 characters: an optional minus, digits without a leading zero, and optionally a point and
+  digits (`0.5`, `.5`); no plus sign, no point at the end;
+- references written `num gen R` with one space between the parts, the object number in at most 7 digits and the
+  generation in at most 5, without leading zeros;
+- object headers `num gen obj` with the numbers in digits without leading zeros; the header of numbers of an object
+  stream in plain digits, each followed by one space or one end of line, with no comment;
+- no two keys of one dictionary that pypdf decodes to the same text (it decodes name bytes as UTF-8, else GBK,
+  else Latin-1);
+- every string the description reads (names, keys, `/Limits`) in its written form: a literal string with no raw CR
+  or LF, no backslash before a line end and only the defined escapes, or a hex string of an even number of hex
+  digits without white space.
+
+Of 352 published files, the most any of them writes is a run of 7 white-space bytes, 1 comment, a number of 16
+characters and a reference of 8 bytes.
+
+**One reading of everything used.** Then the files described are exactly the embedded files
+`inspect().active.embeddedFile` counts, and every object read on the way (the catalog, the root of the page tree,
+the `/Names` dictionary, every name-tree node, the `/AF` array, each file specification and the object that holds
+it, each `/EF` dictionary and stream, and every object a value used is referred through):
+
+- has one definition only, is the one an in-use cross-reference entry leads to, and the references to it, its
+  header and its entry give one generation (0 for a member of an object stream);
+- if it lies in an object stream, that stream does not say its data is in another file, and has a `/Length` that
+  fits its data.
+
+In every dictionary read, no key read is repeated (`/EF`, `/F`, `/UF`, `/AFRelationship`, `/Type`, `/Subtype`,
+`/Length`, `/Filter`, `/DecodeParms`, `/DP`, `/Names`, `/Kids`, `/Limits`, `/EmbeddedFiles`, `/AF`, `/Root`). The
+catalog's `/Names` is a dictionary and its `/AF` an array of dictionaries, if present.
+
+The name tree:
+
+- is made of dictionaries that are not streams (`/EmbeddedFiles` null counts as no tree; any other value that is not a
+  dictionary, at the root or as a kid, makes pypdf warn, and pdf.js and qpdf skip a stream), without loops or shared nodes, no deeper than `maxDepth`; no node has both `/Kids` and
+  `/Names`; `/Kids` is an array of references (qpdf converts a kid written as a dictionary, and warns; a file
+  specification written directly in `/Names` is read alike by every reader) and `/Names` an array of pairs of a string written directly (not a reference: pypdf
+  then pairs the items otherwise) and a dictionary;
+- every node below the root has `/Limits`, and every `/Limits` is two strings in order, with every key below the
+  node within them;
+- its keys are in strictly increasing order across the tree, both by their bytes and by their text (qpdf compares
+  the text), and no two decode to the same text (pdf.js keeps one attachment per key);
+- every `/Limits` string is one every reader decodes to the same text, the limits are compared with the keys by
+  their bytes and by their text, and the `/Limits` of a node reach over no key of another node (a reader that
+  searches by `/Limits` would look in the wrong one); no node is met twice (pdf.js reports a duplicate entry);
+- it lists each file specification once, under the file's name, and each leads to a file described here (every
+  reader lists an entry without data too); it and `/AF` list only file specifications described here (`/AF` may list one more than once: no reader shows a repeat differently);
+- no node of it has neither a non-empty `/Names` nor a non-empty `/Kids` (qpdf warns when it lists the files), and
+  no two nodes share one `/Kids` or `/Names` array (the shared array is read once only);
+- it lists at most 1 000 entries in all (pypdf lists no file at all from a tree of more).
+
+Each file specification:
+
+- has a name: `/UF` or `/F`, a string, and when both are present the same text. A name that is present but empty,
+  a byte order mark alone or null is not complete, even next to the other one (readers test the key, and show an
+  empty name); a file specification with no name at all has `name: null`. Its `/AFRelationship`, if any, is a
+  name; it has no `/DOS`, `/Mac`, `/Unix`, `/RF` or `/FS`; it has `/Type /Filespec` (qpdf warns without it); it is
+  not a stream (pdf.js and qpdf take none for a file specification); its `/Desc`, if any, is a string (pdf.js reads it
+  as it lists the files); it has at most 100 entries (MuPDF shows neither the name nor the data of a file
+  specification of more than 101 entries when some of its keys sort before `/UF`);
+- its names, and the name-tree key it is listed under, are strings every reader decodes to the same text: not with a
+  UTF-16LE byte order mark (`FF FE`), not UTF-16BE of an odd length, with an unpaired surrogate or with a second
+  byte order mark inside, not a UTF-8 byte order mark before bytes that are not UTF-8, without the undefined
+  PDFDocEncoding codes 0x7F, 0x9F and 0xAD, and holding no control character (C0, DEL, C1: some readers drop a NUL
+  or a language escape and what follows), no backslash (some readers show it as a path separator) and no slash
+  (pdf.js shows only what follows the last one); and none of them, nor a `/Limits` string or a date of `/Params`, is
+  written in more than 4 096 bytes: such a string is not read (a name that long gives `name: null`) and the report
+  is not complete;
+- its `/EF` is a dictionary that holds only `/F` and `/UF`, both references, leading to one stream (if they lead to
+  two, both are listed, and the report is not complete); `/EF` has `/UF` only if the specification has a `/UF`
+  name (MuPDF shows no data otherwise), and no entry of `/EF` is null.
+
+A name that is complete may still hold characters that display misleadingly: right-to-left or other bidirectional
+overrides, zero-width characters, or letters from another script that look alike. `complete` says no reader
+shows other text, not that the text is safe to show or to use as a path.
+
+Each stream:
+
+- is given by one file specification only, through a reference to the stream itself (not through a chain);
+- has no `/F`, `/FFilter` or `/FDecodeParms` (data in another file), not both `/DecodeParms` and `/DP`; its
+  `/Type`, if any, is `/EmbeddedFile`, and its `/Subtype`, if any, a name; the `/CreationDate` and `/ModDate` of
+  its `/Params`, if any, are dates as the format writes them (`D:` and at least the year), with every field in
+  range: the year from 1970, the month 01 to 12, the day 01 to 31, the hour 00 to 23, minutes and seconds 00 to 59,
+  and an offset of at most 14 hours 59 minutes (MuPDF warns otherwise);
+- has a `/Length` that matches its data, and `endstream` right after the `/Length` bytes or after one end of line
+  (LF, CR or CR LF). With a `/Length` by reference, the reading by `/Length` and the reading up to `endstream` may
+  differ by that end of line, and unfiltered data then differs in size by it for a reader that ignores `/Length`
+  (pdf.js, qpdf, MuPDF and pypdf use it);
+- was decoded (`size` is not `null`), to at most 75 000 000 bytes, and all streams described to at most 250 000 000
+  bytes together (pypdf's limits; only a caller who raises `maxStreamBytes` and `maxInflateBytes` can see more).
+
+Under raised limits, an array or a dictionary anywhere in the file of more than 100 000 entries is not complete
+either (pypdf refuses such an object; `maxObjectValues` keeps it out by default), nor a stream written in more than
+75 000 000 bytes, or an object stream or cross-reference stream that decodes to more (pypdf refuses such a
+`/Length`, and stops decoding there, losing the objects the stream holds).
+
+The text the report carries (names, media types, relationships, the root names of XML files) is at most as many
+characters as the file has bytes (1 048 576 for a smaller file): a string given by reference is repeated in every entry that
+uses it, and past that bound the further entries have `name`, `mediaType`, `relationship` and `xml` `null` and the
+report is not complete.
+
+When `complete` is `false`, another reader may see other files or other values: do not rely on `files`.
+
+Files that are fine but report `complete: false` by these rules, so that a caller is not surprised:
+
+- an encrypted file (PDF/A forbids encryption, so a PDF/A e-invoice is not affected);
+- a file with bytes before `%PDF-` (a mail header, for example), or with anything after its final `%%EOF` but one
+  end of line (a second end of line, padding, a comment, appended data);
+- a file whose embedded files are stored with a filter other than `/FlateDecode` (ASCIIHex, ASCII85, LZW,
+  RunLength, a chain);
+- a file with an incremental update that rewrites anything the description reads (a signature, or an edit by some
+  invoice toolkits, often rewrites the catalog): the object then has two definitions;
+- a file that needed repair, for example one whose stream lengths are wrong;
+- a file written with syntax outside the one form anywhere, also in objects the description does not read (an
+  unusual string escape in a font name, a stream `/Length` that is one byte short, 19-byte cross-reference entries);
+- a file of more than one page whose page tree pdf.js cannot walk to its last page (a wrong `/Count`, for example);
+- a file with a file attachment annotation whose file is not in the name tree (readers that list the name tree
+  would not list it, readers that show the page would);
+- a file that embeds an uncompressed PDF: the scan for object headers finds that PDF's own objects and trailer in
+  the stream data, as a reader that rebuilds the file would, and reports them as hidden objects.
+
+**How it is tested, and what is left open.** A mutation run over every line of the library this release changes
+(each rule taken out, each flag of the reader behind a rule turned off, each comparison and logical operator turned
+the other way: 1 159 mutants) was run against the test suite, leaving out the budget tests and every assertion about
+how long something took. 955 of them make a test fail, 20 never end and 4 fail only a timing assertion. Of the 180
+that do not, the 127 in the rules, the reader, the lexer and the canonical form were also run on 5 205 published,
+generated and fuzzed files and compared with the library unchanged: 121 read every one of them alike, and 6 made it
+refuse files it calls complete, never the other way; 3 of those are now caught by tests and the code of the other 3
+is gone. The 53 in the XML, XMP, text and filter code were not run that way. The lines changed since (the form noted
+as each object is parsed) gave 50 mutants: 44 make a test fail; of the 6 others, 4 move a bound past a byte that
+cannot continue the token, 1 changes how often the time limit is checked, and 1 turns off a flag other rules
+already cover for every glued number tried. The tests in the repository compare the list with pdf.js on every fuzzed file pdf.js opens, and
+run qpdf and pdf.js on generated files; every file the library calls complete was also read with pdf.js, qpdf,
+MuPDF and pypdf in checks run outside the test suite. Counted against the promise: a reader that shows a file the list
+lacks, or a file under another name-tree key, another name, another size or another SHA-256. Counted apart, as what
+the promise leaves open (and reported, not refused): a reader that fails to open the file, shows fewer files, or
+warns. Earlier checks, run while the promise also covered these, counted as disagreements a reader that fails to
+open the file; fewer or more files; any message of qpdf's attachment listing and extraction,
+and any message of pdf.js, MuPDF or pypdf while it opens the file and lists and reads the files; a MuPDF repair;
+any message about the file's structure (a rebuilt cross-reference, an object or object stream that cannot be read)
+at any point; and any file a reader shows through a file attachment annotation that the list lacks. The readers
+also check the file (qpdf `--check`) and load every page and its annotations; messages there about pages, forms,
+the outline, other name trees, annotations, actions, fonts, page content, other streams or linearization data, and
+a page a reader fails to load, are not part of `complete`, and are counted by kind. The files are made by mutation
+fuzzers, model-based generators and a generator of counts and lengths around each reader's limits,
+from documents built in code and from published e-invoices, and include every rewrite of those e-invoices that qpdf
+can write (object streams, linearization, QDF, no compression, each kind of encryption). Readers that ignore the
+cross-reference chain and the name tree (for example a tool that lists every embedded file stream in the file) are
+not compared; they see what `inspect().active.embeddedFile` counts, which `complete` requires to match.
 
 ## `Limits` and `defaultLimits`
 

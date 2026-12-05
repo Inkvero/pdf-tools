@@ -77,6 +77,42 @@ function inflate(data: Uint8Array, work: Work): Uint8Array {
   return out.byteOffset === 0 && out.buffer.byteLength === out.length ? new Uint8Array(out.buffer) : new Uint8Array(out);
 }
 
+/**
+ * Flate data read as one whole zlib stream: header, final block and Adler-32 checksum, as every reader reads
+ * it alike (bytes after it are ignored by all). Throws `DAMAGED` for data that ends early, a wrong checksum, a
+ * preset dictionary or a header that is not zlib, where readers extract different bytes; the limits as
+ * `inflate` does. Used only to check embedded files; the streams the library reads use `inflate`.
+ */
+export function inflateWhole(data: Uint8Array, work: Work): Uint8Array {
+  const { room, limit } = work.inflateRoom();
+  let out: Buffer;
+  try {
+    out = inflateSync(data, { maxOutputLength: Math.max(1, room) });
+  } catch (error) {
+    if ((error as { code?: string }).code === 'ERR_BUFFER_TOO_LARGE' || error instanceof RangeError) {
+      throw limitError(limit, work.limits[limit], 'a stream decompresses to too many bytes');
+    }
+    throw damaged('compressed data');
+  }
+  if (out.length > room) throw limitError(limit, work.limits[limit], 'a stream decompresses to too many bytes');
+  work.inflate(out.length);
+  return out.byteOffset === 0 && out.buffer.byteLength === out.length ? new Uint8Array(out.buffer) : new Uint8Array(out);
+}
+
+/**
+ * Whether Flate data is one whole zlib stream (as `inflateWhole` requires), inflating at most `bound` bytes: for a
+ * stream of the file structure already decoded within the budget, so not counted against it again. qpdf warns
+ * about data that ends before its checksum; other readers read it as far as it goes.
+ */
+export function flateIsWhole(data: Uint8Array, bound: number): boolean {
+  try {
+    inflateSync(data, { maxOutputLength: Math.max(1, bound) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function lzw(data: Uint8Array, earlyChange: number, work: Work): Uint8Array {
   const out = new Out(work, data.length * 3);
   // Each code is an earlier output range: where it starts and how long it is (codes 258 and up), so a

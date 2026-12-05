@@ -94,6 +94,7 @@ describe('metadata', () => {
     expect(pdf.readMetadata()).toEqual({
       info: { Title: 'SECRET-TITLE', Author: 'Änna', Producer: 'x', CreationDate: 'D:20260101000000Z', Trapped: 'False' },
       xmp: null,
+      eInvoice: null,
     });
   });
 

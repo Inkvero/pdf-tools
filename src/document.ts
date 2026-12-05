@@ -5,18 +5,21 @@
 // (pages, version, metadata).
 
 import { countActive } from './active.ts';
+import { describeEmbeddedFiles, Values } from './embedded.ts';
 import { intAt, isDigit } from './bytes.ts';
-import { decryptString } from './crypt.ts';
 import { damaged, limitError, PdfToolsError } from './errors.ts';
 import type { OptionsSnapshot } from './options.ts';
 import { Reader, type Definition } from './reader.ts';
-import type { InfoField, Inspection, Metadata, PageSize } from './types.ts';
+import type { EmbeddedFiles, InfoField, Inspection, Metadata, PageSize } from './types.ts';
 import { isName, PdfDict, PdfName, PdfString, type PdfValue } from './values.ts';
+import { stringBytes, textOf } from './text.ts';
 import type { Work } from './work.ts';
+import { eInvoiceClaim } from './xmp.ts';
 
 export interface Analysis {
   inspection: Inspection;
   metadata: Metadata;
+  embeddedFiles: EmbeddedFiles;
 }
 
 const INFO_FIELDS: InfoField[] = ['Title', 'Author', 'Subject', 'Keywords', 'Creator', 'Producer', 'CreationDate', 'ModDate', 'Trapped'];
@@ -76,7 +79,7 @@ function* readPages(reader: Reader, catalog: PdfDict): Generator<void, PageSize[
       for (let i = kids.length - 1; i >= 0; i -= 1) {
         const kid = reader.resolve(kids[i]);
         if (kid instanceof PdfDict) stack.push({ node: kid, box, rotate });
-        else reader.repaired = true;
+        else reader.pagesRepaired = true;
       }
       continue;
     }
@@ -89,28 +92,6 @@ function* readPages(reader: Reader, catalog: PdfDict): Generator<void, PageSize[
 }
 
 // ---- metadata ----
-
-/** PDFDocEncoding bytes 0x18 to 0x1f and 0x80 to 0xad that differ from Latin-1. */
-const PDFDOC: Record<number, string> = {
-  0x18: '˘', 0x19: 'ˇ', 0x1a: 'ˆ', 0x1b: '˙', 0x1c: '˝', 0x1d: '˛', 0x1e: '˚', 0x1f: '˜',
-  0x80: '•', 0x81: '†', 0x82: '‡', 0x83: '…', 0x84: '—', 0x85: '–', 0x86: 'ƒ', 0x87: '⁄', 0x88: '‹', 0x89: '›',
-  0x8a: '−', 0x8b: '‰', 0x8c: '„', 0x8d: '“', 0x8e: '”', 0x8f: '‘', 0x90: '’', 0x91: '‚', 0x92: '™', 0x93: 'ﬁ',
-  0x94: 'ﬂ', 0x95: 'Ł', 0x96: 'Œ', 0x97: 'Š', 0x98: 'Ÿ', 0x99: 'Ž', 0x9a: 'ı', 0x9b: 'ł', 0x9c: 'œ', 0x9d: 'š',
-  0x9e: 'ž', 0xa0: '€',
-};
-
-/** A text string: UTF-16BE or UTF-8 with a byte order mark, else PDFDocEncoding. */
-function textOf(b: Uint8Array): string {
-  if (b[0] === 0xfe && b[1] === 0xff) {
-    let s = '';
-    for (let i = 2; i + 1 < b.length; i += 2) s += String.fromCharCode((b[i] << 8) | b[i + 1]);
-    return s;
-  }
-  if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) return new TextDecoder('utf-8').decode(b.subarray(3));
-  let s = '';
-  for (const c of b) s += PDFDOC[c] ?? String.fromCharCode(c);
-  return s;
-}
 
 /** The PDF/A part and conformance an XMP packet declares (any prefix bound to the pdfaid namespace). */
 function pdfaClaim(xmp: string): Inspection['pdfa'] {
@@ -148,17 +129,15 @@ function readInfo(reader: Reader): { fields: InfoField[]; custom: number; values
     out.fields.push(field);
     if (value instanceof PdfName) out.values[field] = value.name;
     else if (value instanceof PdfString) {
-      const holder: Definition | undefined = own ?? definition;
-      let bytes = value.bytes();
-      if (holder && reader.security && reader.encrypted(holder)) bytes = decryptString(reader.security, holder.num, holder.gen, bytes);
-      out.values[field] = textOf(bytes);
+      out.values[field] = textOf(stringBytes(reader, value, own ?? definition));
     }
   }
   for (const k of keys) if (!(INFO_FIELDS as string[]).includes(k)) out.custom += 1;
   return out;
 }
 
-function readXmp(reader: Reader, catalog: PdfDict): string | null {
+/** The XMP packet as text (decoded as 0.1.0 decoded it), with its bytes. */
+function readXmp(reader: Reader, catalog: PdfDict): { text: string; bytes: Uint8Array } | null {
   const { value, definition } = reader.resolveWithDefinition(catalog.get('Metadata'));
   if (!(value instanceof PdfDict) || !value.stream) return null;
   let bytes: Uint8Array;
@@ -171,9 +150,9 @@ function readXmp(reader: Reader, catalog: PdfDict): string | null {
     reader.repaired = true;
     return null;
   }
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) return textOf(bytes);
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes.subarray(2));
-  return new TextDecoder('utf-8').decode(bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? bytes.subarray(3) : bytes);
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return { text: textOf(bytes), bytes };
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return { text: new TextDecoder('utf-16le').decode(bytes.subarray(2)), bytes };
+  return { text: new TextDecoder('utf-8').decode(bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? bytes.subarray(3) : bytes), bytes };
 }
 
 // ---- the whole analysis ----
@@ -227,8 +206,19 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
   const catalog = findCatalog(reader);
   const pageSizes = yield* readPages(reader, catalog);
   const info = readInfo(reader);
-  const xmp = readXmp(reader, catalog);
-  const active = yield* countActive(reader);
+  const packet = readXmp(reader, catalog);
+  const xmp = packet?.text ?? null;
+  const counted = new Set<string>();
+  // The walk over every value that detection makes also finds what the description of the embedded files needs.
+  const values = new Values(reader);
+  const active = yield* countActive(reader, counted, (v, def) => {
+    reader.quiet = true;
+    try {
+      values.visit(v, def);
+    } finally {
+      reader.quiet = false;
+    }
+  });
 
   let version = header.version;
   const catalogVersion = reader.resolve(catalog.get('Version'));
@@ -251,10 +241,22 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
       linearized,
       shadowedObjects: reader.shadowedCount(),
       hiddenObjects: reader.defs.filter((d) => d.hidden && !d.container && !d.alternateOf).length,
-      repaired: reader.repaired,
+      repaired: reader.repaired || reader.pagesRepaired,
     },
     metadata: { infoFields: info.fields, customInfoFields: info.custom, xmp: xmp !== null },
     active,
   };
-  return { inspection, metadata: { info: info.values, xmp } };
+  // What follows reads nothing the inspection depends on, and runs after it is complete: what the description
+  // costs (lookups that may mark the file repaired, decompression) cannot change it.
+  reader.quiet = true;
+  let embeddedFiles;
+  try {
+    embeddedFiles = yield* describeEmbeddedFiles(reader, catalog, counted, active.unresolved, values);
+  } finally {
+    reader.quiet = false;
+  }
+  // The e-invoice declaration is read from the packet's own bytes (see xmp.ts); the metadata fields above read the
+  // packet as 0.1.0 did.
+  const eInvoice = yield* eInvoiceClaim(packet?.bytes ?? null, () => work.checkpoint());
+  return { inspection, metadata: { info: info.values, xmp, eInvoice }, embeddedFiles };
 }

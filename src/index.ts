@@ -4,12 +4,26 @@
 import { analyse, type Analysis } from './document.ts';
 import { PdfToolsError } from './errors.ts';
 import { DEFAULT_LIMITS, readArguments } from './options.ts';
-import type { Inspection, Limits, Metadata, OpenOptions, PdfDoc } from './types.ts';
+import type { EmbeddedFiles, Inspection, Limits, Metadata, OpenOptions, PdfDoc } from './types.ts';
 import { drive, Work } from './work.ts';
 
 export { PdfToolsError } from './errors.ts';
 export type { PdfToolsErrorCode, PdfToolsErrorDetails } from './errors.ts';
-export type { ActiveCounts, ActiveKind, InfoField, Inspection, Limits, Metadata, OpenOptions, PageSize, PdfDoc } from './types.ts';
+export type {
+  ActiveCounts,
+  ActiveKind,
+  EInvoiceClaim,
+  EmbeddedFile,
+  EmbeddedFiles,
+  InfoField,
+  Inspection,
+  Limits,
+  Metadata,
+  OpenOptions,
+  PageSize,
+  PdfDoc,
+  XmlCheck,
+} from './types.ts';
 
 /** The default limits, for untrusted uploads of up to 20 MB. */
 export const defaultLimits: Readonly<Limits> = DEFAULT_LIMITS;
@@ -27,10 +41,18 @@ class OpenedDoc implements PdfDoc {
   readMetadata(): Metadata {
     return structuredClone(this.#analysis.metadata);
   }
+  readEmbeddedFiles(): EmbeddedFiles {
+    // A copy of every object; the strings are shared, so that a name used by many files costs once.
+    const { files, complete } = this.#analysis.embeddedFiles;
+    return {
+      files: files.map((f) => ({ ...f, xml: f.xml && { ...f.xml, root: f.xml.root && { ...f.xml.root } } })),
+      complete,
+    };
+  }
 }
 
 /**
- * Opens a PDF under the limits and reads everything `inspect` and `readMetadata` report. Rejects with
+ * Opens a PDF under the limits and reads everything `inspect`, `readMetadata` and `readEmbeddedFiles` report. Rejects with
  * `PdfToolsError` for every problem; anything that cannot be read within the limits is an error, never an
  * empty report.
  */

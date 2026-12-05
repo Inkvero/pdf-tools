@@ -27,6 +27,7 @@
 // long scans check the time limit. Nothing is kept in global state.
 
 import { allOffsets, commentEnd, firstAtLeast, isDigit, keywordAt, latin1, skipSpace } from './bytes.ts';
+import { gapForm, MAX_COMMENT, MAX_COMMENTS, MAX_GENERATION_DIGITS, MAX_NUMBER, MAX_OBJECT_DIGITS, MAX_SPACE, plainDigits, plainNumber } from './canonical.ts';
 import { limitError } from './errors.ts';
 import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
@@ -101,6 +102,8 @@ export const isNumberStart = (c: number | undefined): boolean => c !== undefined
 
 /** The bytes of a literal string, decoded as pdf.js decodes them (Lexer.getString). */
 function decodeString(raw: Uint8Array): Uint8Array {
+  // Without a backslash the bytes are the string.
+  if (raw.indexOf(0x5c) < 0) return raw.slice();
   const out: number[] = [];
   for (let i = 0; i < raw.length; i += 1) {
     const c = raw[i];
@@ -135,6 +138,107 @@ function decodeString(raw: Uint8Array): Uint8Array {
     }
   }
   return new Uint8Array(out);
+}
+
+/** Whether a hex string holds a character that is neither a hex digit nor white space (pdf.js skips it, qpdf does not). */
+function hexIrregular(raw: Uint8Array): boolean {
+  // The written form: hex digits only, an even number of them (no white space, no odd last digit that readers
+  // complete differently).
+  for (const c of raw) if (hexDigit(c) < 0) return true;
+  return raw.length % 2 === 1;
+}
+
+/**
+ * Whether a literal string is outside its written form: a raw CR or LF in it (MuPDF and qpdf read a CR or CR LF
+ * as LF, pdf.js and pypdf keep it), a backslash before a line end (pypdf takes two line ends after it as one), or
+ * an escape readers read differently.
+ */
+function literalIrregular(raw: Uint8Array): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const c = raw[i];
+    if (c === 0x0d || c === 0x0a) return true;
+    if (c === 0x5c) {
+      if (escapeIrregular(raw, i) || raw[i + 1] === 0x0d || raw[i + 1] === 0x0a) return true;
+      i += 1;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether the escape at `i` (a backslash) is one readers read differently: an escape that is not defined (`\\q`),
+ * an octal code above 377, or a backslash at the end of the data.
+ */
+function escapeIrregular(b: Uint8Array, i: number): boolean {
+  const e = b[i + 1];
+  if (e === undefined) return true;
+  if (e >= 0x30 && e <= 0x37) {
+    let x = e - 0x30;
+    for (let n = 2; n <= 3 && b[i + n] >= 0x30 && b[i + n] <= 0x37; n += 1) x = x * 8 + b[i + n] - 0x30;
+    return x > 0xff;
+  }
+  // n r t b f ( ) \ and a line end
+  return !(e === 0x6e || e === 0x72 || e === 0x74 || e === 0x62 || e === 0x66 || e === 0x28 || e === 0x29 || e === 0x5c || e === 0x0d || e === 0x0a);
+}
+
+/** The index of the first value in sorted `list` that is at least `x` (list.length when none). */
+function lowerBound(list: number[], x: number): number {
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (list[mid] < x) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+/** Whether a number token is written as an optional sign, digits and at most one point (`1.2.3`, `--1` are not). */
+function numberIrregular(b: Uint8Array, start: number, end: number): boolean {
+  let points = 0;
+  let digits = 0;
+  for (let i = start; i < end; i += 1) {
+    const c = b[i];
+    if (c === 0x2e) points += 1;
+    else if (c === 0x2b || c === 0x2d) {
+      if (i !== start) return true;
+    } else if (c >= 0x30 && c <= 0x39) digits += 1;
+    else return true;
+  }
+  return points > 1 || digits === 0;
+}
+
+/** A control byte that is not white space (C0 other than NUL, HT, LF, FF, CR; and DEL): not part of PDF syntax. */
+const isControl = (c: number): boolean => (c < 0x20 && c !== 0x00 && c !== 0x09 && c !== 0x0a && c !== 0x0c && c !== 0x0d) || c === 0x7f;
+
+/** Whether the white space from `from` to `to` holds no NUL, form feed or vertical tab (read differently by some readers). */
+export function plainGap(b: Uint8Array, from: number, to: number): boolean {
+  for (let i = from; i < to; i += 1) if (b[i] === 0x00 || b[i] === 0x0b || b[i] === 0x0c) return false;
+  return true;
+}
+
+/** Space, tab, CR or LF: the white space every reader skips alike. */
+const isPlainSpace = (c: number): boolean => c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d;
+
+/** Whether a key of `entries` is written twice. */
+function repeatsKey(entries: [string, PdfValue][]): boolean {
+  if (entries.length <= 12) {
+    for (let i = 1; i < entries.length; i += 1) for (let j = 0; j < i; j += 1) if (entries[i][0] === entries[j][0]) return true;
+    return false;
+  }
+  return new Set(entries.map((e) => e[0])).size !== entries.length;
+}
+
+/** Whether `b` from `start` to `end` is space, tab, CR and LF only. */
+export function spaceOnly(b: Uint8Array, start: number, end: number): boolean {
+  for (let i = start; i < end; i += 1) if (!isPlainSpace(b[i])) return false;
+  return true;
+}
+
+/** Whether `b` from `start` to `end` is digits only. */
+export function digitsOnly(b: Uint8Array, start: number, end: number): boolean {
+  for (let i = start; i < end; i += 1) if (!isDigit(b[i])) return false;
+  return end > start;
 }
 
 /** The bytes of a hex string, decoded as pdf.js decodes them: other characters ignored, an odd digit padded. */
@@ -205,6 +309,11 @@ export interface ReadOptions {
 /** One reading of a value. */
 export interface ValueReading {
   value: PdfValue;
+  /**
+   * The canonical form of the value and the white space and comments around it, up to the next token or to
+   * `stream`: -1 when outside the form, else how many comments it holds.
+   */
+  form: number;
   /** Where the next token starts. */
   end: number;
   /** Where the value's last token ends. */
@@ -220,6 +329,14 @@ export interface ValueReading {
   lengthCandidates: number;
   /** How many values it parsed. */
   values: number;
+  /**
+   * Syntax that readers read differently, though this reading is pdf.js's: a reference qpdf does not read as
+   * one (R glued to the generation, a real number), a literal string with an escape that is not defined or an
+   * octal code above 377, a hex string with a character that is neither a hex digit nor white space, a key
+   * that is not a name, a word that is not a value (a stray `R`, `}`, an unknown keyword), a number written
+   * with more than one sign or point, or a control byte outside strings.
+   */
+  irregular?: boolean;
 }
 
 /** One indirect object read at an offset. */
@@ -241,6 +358,10 @@ export interface ParsedObject {
   values: number;
   /** Where the header's `obj` keyword is. */
   objAt: number;
+  /** Syntax that readers read differently (see ValueReading). */
+  irregular?: boolean;
+  /** Whether the object after its header is in the canonical form (see canonical.ts). */
+  plain: boolean;
 }
 
 // Tokens.
@@ -261,15 +382,109 @@ type Token = (
 ) & {
   /** pdf.js would give up on the object at this token; marked when the token is used. */
   odd?: boolean;
+  /** Written in a way readers read differently (see ValueReading); marked when the token is used. */
+  irregular?: boolean;
+  /** For a name: it holds a byte above ASCII. */
+  wide?: boolean;
+  /**
+   * The canonical form (see canonical.ts) of the token and the white space and comments before it, when not 0:
+   * FORM_GAP for white space or a comment outside the form, the comments before it (up to 3) times FORM_COMMENT,
+   * and FORM_TOKEN for a token outside the form.
+   */
+  form?: number;
 };
+
+const FORM_GAP = 1;
+const FORM_COMMENT = 2;
+const FORM_COMMENTS = 6;
+const FORM_TOKEN = 8;
 
 const isCmd = (t: Token, v: string): boolean => t.k === CMD && t.v === v;
 
+/** With how each encoding writes U+FFFD (as Latin-1 characters): a decoded U+FFFD without it marks invalid bytes. */
+const DECODERS = ([['utf-8', '\xef\xbf\xbd'], ['gbk', '\x84\x31\xa4\x37']] as const).map(([label, replacement]) => ({ lenient: new TextDecoder(label), strict: new TextDecoder(label, { fatal: true }), replacement }));
+
+/** `bytes` decoded with `d`, or null when they are not valid in its encoding (an exception only in the rare case of a U+FFFD written in them). */
+function decodeOrNull(d: (typeof DECODERS)[number], bytes: Uint8Array): string | null {
+  const text = d.lenient.decode(bytes);
+  if (!text.includes('\uFFFD')) return text;
+  try {
+    return d.strict.decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/** Whether two keys are one: written twice, or two that pypdf decodes to one text. */
+function pypdfRepeats(entries: [string, PdfValue][]): boolean {
+  const seen = new Set<string>();
+  const wide: string[] = [];
+  for (const [k] of entries) {
+    if (seen.has(k)) return true;
+    seen.add(k);
+    if (WIDE.test(k)) wide.push(k);
+  }
+  // A key pypdf reads as its own bytes (in ASCII, or neither UTF-8 nor GBK) is its own text, different from every
+  // other key's bytes: only the keys it decodes otherwise can meet another text.
+  const decoded = new Map<string, string>();
+  pypdfNames(wide).forEach((text, k) => {
+    if (text !== wide[k]) decoded.set(wide[k], text);
+  });
+  const texts = new Set<string>();
+  for (const text of decoded.values()) {
+    if (texts.has(text) || (seen.has(text) && !decoded.has(text))) return true;
+    texts.add(text);
+  }
+  return false;
+}
+
+const WIDE = /[\x80-\xff]/;
+
+/**
+ * Names (their bytes as Latin-1 characters) as pypdf decodes them: UTF-8, else GBK, else Latin-1. Names above ASCII
+ * are decoded together, one call per encoding, joined by an ASCII byte none of them holds (an ASCII byte ends any
+ * byte sequence in both encodings); only when every ASCII byte occurs in them is each name decoded on its own.
+ */
+function pypdfNames(names: string[]): string[] {
+  const out = [...names];
+  let pending = names.map((_, i) => i);
+  let free = 0x0a;
+  while (free < 128 && pending.some((i) => names[i].includes(String.fromCharCode(free)))) free = free === 0x0a ? 0 : free + 1 === 0x0a ? 0x0b : free + 1;
+  if (free >= 128) free = -1;
+  if (free < 0) {
+    const one = (d: (typeof DECODERS)[number], name: string): string | null => {
+      const t = d.lenient.decode(Buffer.from(name, 'latin1'));
+      return !t.includes('\uFFFD') ? t : name.includes(d.replacement) ? decodeOrNull(d, Buffer.from(name, 'latin1')) : null;
+    };
+    for (const i of pending) out[i] = one(DECODERS[0], names[i]) ?? one(DECODERS[1], names[i]) ?? names[i];
+    return out;
+  }
+  const separator = String.fromCharCode(free);
+  for (const d of DECODERS) {
+    if (pending.length === 0) break;
+    const texts = d.lenient.decode(Buffer.from(pending.map((i) => names[i]).join(separator), 'latin1')).split(separator);
+    const left: number[] = [];
+    pending.forEach((i, k) => {
+      const t = !texts[k].includes('\uFFFD') ? texts[k] : names[i].includes(d.replacement) ? decodeOrNull(d, Buffer.from(names[i], 'latin1')) : null;
+      if (t === null) left.push(i);
+      else out[i] = t;
+    });
+    pending = left;
+  }
+  return out;
+}
+
 /** A parser over one buffer: the file, or the decompressed data of an object stream. */
 export class Lexer {
+  /** Whether a reference with a generation other than 0 was read (the description compares generations only then). */
+  generations = false;
   private bytes: Uint8Array;
   private readonly work: Work;
   private pos = 0;
+  /** The canonical form of the value being read: whether it is still being followed, broken, and its comments. */
+  private formOpen = false;
+  private formBad = false;
+  private formComments = 0;
   private buf1!: Token;
   private buf2!: Token;
   private depth = 0;
@@ -282,6 +497,7 @@ export class Lexer {
   /** How streams are read in this reading (see ReadOptions). */
   private options: ReadOptions = {};
   private nestedStream = false;
+  private irregular = false;
   private indirectLength = false;
   private lengthCandidates = 0;
   /** Where the last token used ends. */
@@ -290,8 +506,12 @@ export class Lexer {
   private endstreams: number[] | undefined;
   /** Where the string opened by the parenthesis at each offset closes, plus one (0: not known). */
   private closes: Int32Array | undefined;
-  /** The last hex string scanned: no `>` lies between its start and its end. */
-  private lastHex = { start: -1, end: -1 };
+  /** The last hex string scanned: no `>` lies between its start and its end; `bad`, its last character that is neither a hex digit nor white space (-1: none). */
+  private lastHex = { start: -1, end: -1, bad: -1 };
+  /** Where the string scans found an escape readers read differently, in order once sorted. */
+  private escapes: number[] = [];
+  /** How far string scans have noted escapes: each escape is noted once, in order, so the list stays sorted. */
+  private escapesTo = 0;
 
   constructor(bytes: Uint8Array, work: Work) {
     this.bytes = bytes;
@@ -303,30 +523,67 @@ export class Lexer {
     this.bytes = bytes;
     this.endstreams = undefined;
     this.closes = undefined;
-    this.lastHex = { start: -1, end: -1 };
+    this.lastHex = { start: -1, end: -1, bad: -1 };
+    this.escapes = [];
+    this.escapesTo = 0;
   }
 
   // ---- tokens (pdf.js Lexer.getObj) ----
 
   private token(): Token {
-    const odd = { flag: false };
+    const odd = { flag: false, space: false, form: 0 };
     const t = this.readToken(odd);
     if (odd.flag) t.odd = true;
+    if (odd.space) t.irregular = true;
+    let form = odd.form;
+    // A number glued to the next (`1.2.3` is 1.2 then .3 for pdf.js, one bad token for qpdf).
+    // (Or to a word: `65535null` is one bad token for qpdf.)
+    if (t.k === NUM) {
+      // A number in its plain form is never irregular in itself.
+      const plain = t.end - t.start <= MAX_NUMBER && plainNumber(this.bytes, t.start, t.end);
+      if (!plain) form |= FORM_TOKEN;
+      if ((!plain && numberIrregular(this.bytes, t.start, t.end)) || isNumberStart(this.bytes[t.end]) || (t.end < this.bytes.length && this.cls[this.bytes[t.end]] === 0)) t.irregular = true;
+    } else if (t.k === CMD) {
+      if (this.hasControl(t.start, t.end)) t.irregular = true;
+      // Delimiters that begin no value: outside the form.
+      if (t.v === '{' || t.v === '}' || t.v === ')' || t.v === '>') form |= FORM_TOKEN;
+    }
+    if (form !== 0) t.form = form;
     return t;
   }
 
-  private readToken(odd: { flag: boolean }): Token {
+  private hasControl(start: number, end: number): boolean {
+    for (let i = start; i < end; i += 1) if (isControl(this.bytes[i])) return true;
+    return false;
+  }
+
+  private readToken(odd: { flag: boolean; space: boolean; form: number }): Token {
     const b = this.bytes;
     const CLASS = this.cls;
     let i = this.pos;
-    // whitespace and comments
+    // whitespace and comments (NUL and FF are white space by the format, but not for every reader); their
+    // canonical form is noted on the way: space, LF and CR in runs of at most MAX_SPACE, short comments
+    let form = 0;
     for (;;) {
-      while (i < b.length && CLASS[b[i]] === 1) i += 1;
+      // (A run longer than MAX_SPACE, or any other white space byte in it, is outside the form.)
+      const run = i;
+      while (i < b.length && CLASS[b[i]] === 1) {
+        const c = b[i];
+        if (c !== 0x20 && c !== 0x0a && c !== 0x0d) {
+          form |= FORM_GAP;
+          if (c === 0x00 || c === 0x0c) odd.space = true;
+        }
+        i += 1;
+      }
+      if (i - run > MAX_SPACE) form |= FORM_GAP;
       if (b[i] !== 0x25) break;
       const end = commentEnd(b, i);
       if (end - i >= SCAN_CHECK) this.work.checkpoint();
+      if (end - i > MAX_COMMENT) form |= FORM_GAP;
+      if ((form & FORM_COMMENTS) !== FORM_COMMENTS) form += FORM_COMMENT;
       i = end;
     }
+    odd.form = form;
     const start = i;
     if (i >= b.length) {
       this.pos = i;
@@ -404,9 +661,17 @@ export class Lexer {
     const special = (c: number | undefined): boolean => c === undefined || CLASS[c] !== 0;
     let i = at + 1;
     let out = '';
+    // A `#` not followed by two hex digits, or one that decodes to NUL: readers read the name differently.
+    let irregular = false;
+    // A byte above ASCII, written directly or by #xx: pypdf decodes name bytes as UTF-8, else GBK, else Latin-1, so
+    // that two keys other readers tell apart can be one for it (see dict).
+    let wide = false;
     while (i < b.length && !special(b[i])) {
       const c = b[i];
       i += 1;
+      if (c > 0x7e) wide = true;
+      // A control byte in a name (other than white space, which ends it): readers read it differently.
+      if (isControl(c)) irregular = true;
       if (c !== 0x23) {
         out += String.fromCharCode(c);
         continue;
@@ -414,11 +679,13 @@ export class Lexer {
       const c1 = b[i];
       if (special(c1)) {
         out += '#';
+        irregular = true;
         break;
       }
       const x = hexDigit(c1);
       if (x < 0) {
         out += '#' + String.fromCharCode(c1);
+        irregular = true;
         i += 1;
         continue;
       }
@@ -426,18 +693,24 @@ export class Lexer {
       const x2 = hexDigit(c2);
       if (x2 < 0) {
         out += '#' + String.fromCharCode(c1);
+        irregular = true;
         i += 1;
         if (special(c2)) break;
         out += String.fromCharCode(c2);
         i += 1;
         continue;
       }
-      out += String.fromCharCode((x << 4) | x2);
+      if (x === 0 && x2 === 0) irregular = true;
+      const v = (x << 4) | x2;
+      if (v > 0x7e) wide = true;
+      out += String.fromCharCode(v);
       i += 2;
     }
+    // A name of more than 127 bytes once decoded: pdf.js warns as it reads it.
+    if (out.length > 127) irregular = true;
     if (!this.qpdf && out.includes('\x0b')) this.ambiguous = true;
     this.pos = i;
-    return { k: NAME, v: out, start: at, end: i };
+    return { k: NAME, v: out, start: at, end: i, ...(irregular ? { irregular } : {}), ...(wide ? { wide } : {}) };
   }
 
   /**
@@ -455,6 +728,7 @@ export class Lexer {
       for (let i = at; i < b.length; i += 1) {
         const c = b[i];
         if (c === 0x5c) {
+          if (i >= this.escapesTo && escapeIrregular(b, i)) this.escapes.push(i);
           i += 1;
         } else if (c === 0x28) {
           open.push(i);
@@ -477,34 +751,64 @@ export class Lexer {
         this.closes ??= new Int32Array(b.length + 1);
         for (const o of open) this.closes[o] = b.length + 1;
         end = b.length;
+      } else {
+        // The string itself, for the next read that starts here (a lookahead, then the read of the value).
+        this.closes ??= new Int32Array(b.length + 1);
+        this.closes[at] = end + 1;
       }
+      this.escapesTo = Math.max(this.escapesTo, end);
     }
+    // An escape readers read differently, inside: every scan that covered these bytes noted it. (A string that
+    // starts at an inner parenthesis was scanned as part of the outer one, with the same escapes.)
+    const k = lowerBound(this.escapes, at);
+    const irregular = k < this.escapes.length && this.escapes[k] < Math.min(end, b.length);
     if (end >= b.length) {
       // Unterminated: pdf.js keeps what there is, to the end of data.
       this.pos = b.length;
-      return { k: STR, a: at + 1, b: b.length, start: at, end: b.length };
+      return { k: STR, a: at + 1, b: b.length, start: at, end: b.length, ...(irregular ? { irregular } : {}) };
     }
     this.pos = end + 1;
-    return { k: STR, a: at + 1, b: end, start: at, end: end + 1 };
+    return { k: STR, a: at + 1, b: end, start: at, end: end + 1, ...(irregular ? { irregular } : {}) };
   }
 
   /** A hex string, up to `>` or the end of data. */
   private hex(at: number): Token {
     const b = this.bytes;
     // No `>` lies inside the last hex string, so one that starts within it ends where it ended.
-    let end = at > this.lastHex.start && at < this.lastHex.end ? this.lastHex.end : b.indexOf(0x3e, at + 1);
+    const inner = at > this.lastHex.start && at < this.lastHex.end;
+    let end = inner ? this.lastHex.end : b.indexOf(0x3e, at + 1);
     if (end < 0) end = b.length;
     if (end - at >= SCAN_CHECK) this.work.checkpoint();
-    this.lastHex = { start: at, end };
+    if (!inner) {
+      let bad = -1;
+      for (let i = end - 1; i > at; i -= 1) {
+        if (hexDigit(b[i]) < 0 && !isPlainSpace(b[i])) {
+          bad = i;
+          break;
+        }
+      }
+      this.lastHex = { start: at, end, bad };
+    }
     this.pos = Math.min(b.length, end + 1);
-    return { k: HEX, a: at + 1, b: end, start: at, end: this.pos };
+    // A character that is neither a hex digit nor space, tab, CR or LF: pdf.js skips it, qpdf and pypdf refuse it.
+    const irregular = this.lastHex.bad > at;
+    return { k: HEX, a: at + 1, b: end, start: at, end: this.pos, ...(irregular ? { irregular } : {}) };
   }
 
   // ---- values (pdf.js Parser.getObj) ----
 
+  /** Adds a token's form (or, with `gapOnly`, that of the white space and comments before it) to the value's. */
+  private addForm(form: number | undefined, gapOnly: boolean): void {
+    if (form === undefined || !this.formOpen) return;
+    if (form & FORM_GAP || (!gapOnly && form & FORM_TOKEN)) this.formBad = true;
+    this.formComments += (form & FORM_COMMENTS) >> 1;
+  }
+
   /** Uses up `buf1`. */
   private shift(): void {
+    if (this.buf1.form !== undefined) this.addForm(this.buf1.form, false);
     if (this.buf1.odd) this.odd = true;
+    if (this.buf1.irregular) this.irregular = true;
     this.consumedEnd = this.buf1.end;
     this.buf1 = this.buf2;
     this.buf2 = this.token();
@@ -538,14 +842,32 @@ export class Lexer {
         this.odd = true;
         return null;
       case NUM:
+        // An integer beyond what every reader holds exactly: qpdf fails to convert it, pdf.js rounds it.
+        if (Number.isInteger(t.v) && !Number.isSafeInteger(t.v)) this.irregular = true;
         if (Number.isInteger(t.v) && this.buf1.k === NUM && Number.isInteger(this.buf1.v) && isCmd(this.buf2, 'R')) {
           const gen = this.buf1.v;
+          // The canonical form: `num gen R`, one space apart, in plain digits.
+          if (this.formOpen) {
+            const b = this.bytes;
+            const g = this.buf1;
+            if (g.start !== t.end + 1 || b[t.end] !== 0x20 || this.buf2.start !== g.end + 1 || b[g.end] !== 0x20 || !plainDigits(b, t.start, t.end, MAX_OBJECT_DIGITS) || !plainDigits(b, g.start, g.end, MAX_GENERATION_DIGITS)) this.formBad = true;
+          }
+          // Digits only, and plain white space (no comment) between the three tokens: what qpdf and pypdf read as a
+          // reference.
+          if (!digitsOnly(this.bytes, t.start, t.end) || !digitsOnly(this.bytes, this.buf1.start, this.buf1.end) || this.buf1.start === t.end || this.buf2.start === this.buf1.end || !spaceOnly(this.bytes, t.end, this.buf1.start) || !spaceOnly(this.bytes, this.buf1.end, this.buf2.start)) {
+            this.irregular = true;
+          }
           this.shift();
           this.shift();
+          // A reference to object 0, or with a generation a free entry or nothing has: qpdf reads null.
+          if (t.v === 0 || gen >= 65535) this.irregular = true;
+          // An object number above 8388607: MuPDF warns as it parses it (it parses a whole object stream at once).
+          if (t.v > 8388607) this.irregular = true;
           if (t.v < 0 || gen < 0 || !Number.isSafeInteger(t.v) || !Number.isSafeInteger(gen)) {
             this.odd = true;
             return null;
           }
+          if (gen !== 0) this.generations = true;
           return new PdfRef(t.v, gen);
         }
         return t.v;
@@ -553,17 +875,21 @@ export class Lexer {
         return new PdfName(t.v);
       case STR: {
         const raw = this.bytes.subarray(t.a, t.b);
-        return new PdfString(() => decodeString(raw));
+        return new PdfString(() => decodeString(raw), () => literalIrregular(raw), raw.length);
       }
       case HEX: {
         const raw = this.bytes.subarray(t.a, t.b);
-        return new PdfString(() => decodeHex(raw));
+        return new PdfString(() => decodeHex(raw), () => hexIrregular(raw), raw.length);
       }
       case LIT:
         return t.v;
       case CMD:
         if (t.v === '[') return this.array();
         if (t.v === '<<') return this.dict();
+        // A word where a value should be: readers skip it, take it as null, or give up on the object.
+        this.irregular = true;
+        // An R without its two numbers: outside the canonical form.
+        if (t.v === 'R') this.formBad = true;
         return new PdfKeyword(t.v);
     }
   }
@@ -589,6 +915,7 @@ export class Lexer {
     this.enter();
     try {
       const entries: [string, PdfValue][] = [];
+      let wideKeys = false;
       if (this.qpdf) {
         // qpdf pairs the items in order: a key that is not a name takes its value along; a key without a
         // value before `>>` is null.
@@ -603,23 +930,31 @@ export class Lexer {
         if (this.buf1.k !== NAME) {
           // pdf.js: "key must be a name object"; the token is skipped.
           this.ambiguous = true;
+          this.irregular = true;
           this.countValue();
           this.shift();
           continue;
         }
         const key = this.buf1.v;
+        if (this.buf1.wide) wideKeys = true;
         this.shift();
         if ((this.buf1 as Token).k === EOF) break;
         // A key without a value: pdf.js takes `>>` as its value and reads on; qpdf ends the dictionary.
         if (isCmd(this.buf1, '>>')) this.ambiguous = true;
         entries.push([key, this.getObj()]);
       }
+      // A key written twice: readers keep the first or the last. (Or two keys pypdf decodes to one text.)
+      if (entries.length > 1 && (wideKeys ? pypdfRepeats(entries) : repeatsKey(entries))) this.irregular = true;
       const d = new PdfDict(entries);
       if (this.buf1.k === EOF) {
         this.odd = true;
         return d;
       }
       if (isCmd(this.buf2, 'stream')) {
+        // The canonical form ends at `stream`: the data is not part of it.
+        this.addForm(this.buf1.form, false);
+        this.addForm(this.buf2.form, true);
+        this.formOpen = false;
         // A stream after a dictionary that is not the object's top-level value: no producer writes it and
         // readers disagree (pdf.js reads a stream, qpdf ends the dictionary and reads on in the data).
         const nested = this.depth > 1;
@@ -639,6 +974,10 @@ export class Lexer {
   /** The data of a stream whose dictionary just ended: pdf.js Parser.makeStream. */
   private stream(d: PdfDict): void {
     const b = this.bytes;
+    // The one form: `>>`, white space without comments, `stream`, then LF or CR LF (a CR alone, a comment or
+    // anything else on the line is read differently: some readers start the data there, others after).
+    const kw = this.buf2.end;
+    if (!(b[kw] === 0x0a || (b[kw] === 0x0d && b[kw + 1] === 0x0a)) || b.subarray(this.buf1.end, this.buf2.start).includes(0x25)) this.irregular = true;
     // The data starts after the end of the line that holds `stream` (pdf.js Lexer.skipToNextLine).
     let start = commentEnd(b, this.buf2.end);
     if (b[start] === 0x0d) start += b[start + 1] === 0x0a ? 2 : 1;
@@ -661,6 +1000,11 @@ export class Lexer {
       if (isCmd(next, 'endstream')) {
         length = wanted;
         this.pos = next.end;
+        // `endstream` right after the data, or after one end of line: with more white space between, MuPDF
+        // reads the data on to `endstream`.
+        const gap = next.start - (start + wanted);
+        const at = start + wanted;
+        if (!(gap === 0 || (gap === 1 && (b[at] === 0x0a || b[at] === 0x0d)) || (gap === 2 && b[at] === 0x0d && b[at + 1] === 0x0a))) this.irregular = true;
       }
     }
     if (length < 0) {
@@ -675,6 +1019,9 @@ export class Lexer {
       }
       // pdf.js never looks at the last 9 bytes for `endstream`: one there is found here, but pdf.js gives up.
       if (at.offset >= b.length - 9) this.odd = true;
+      // Data whose extent the /Length does not give (one missing, or wrong): readers find its end differently.
+      // (A /Length by reference not known in this reading is read again with each candidate: see rereadStreams.)
+      if (this.options.mode !== 'first' && !(declared instanceof PdfRef && wanted === undefined)) this.irregular = true;
       length = at.offset - start;
       // pdf.js then reads the whole word that starts with `end` as one token.
       this.pos = at.offset;
@@ -724,15 +1071,23 @@ export class Lexer {
     this.odd = false;
     this.ambiguous = false;
     this.nestedStream = false;
+    this.irregular = false;
     this.indirectLength = false;
     this.lengthCandidates = 0;
     this.qpdf = qpdf;
     this.cls = qpdf ? CLASS_QPDF : CLASS;
     this.options = options;
+    this.formOpen = true;
+    this.formBad = false;
+    this.formComments = 0;
     try {
       this.refill(offset);
       const value = this.getObj();
+      // The white space and comments after the value, up to the next token (`endobj`, or the next object).
+      this.addForm(this.buf1.form, true);
+      this.formOpen = false;
       return {
+        form: this.formBad ? -1 : this.formComments,
         value,
         end: this.buf1.start,
         valueEnd: this.consumedEnd,
@@ -742,6 +1097,7 @@ export class Lexer {
         indirectLength: this.indirectLength,
         lengthCandidates: this.lengthCandidates,
         values: this.objectValues,
+        ...(this.irregular ? { irregular: true } : {}),
       };
     } finally {
       this.qpdf = false;
@@ -790,11 +1146,16 @@ export class Lexer {
     // An empty object (`1 0 obj endobj`) is null; a header with nothing after it holds nothing to read.
     const none = { nestedStream: false, indirectLength: false, lengthCandidates: 0, values: 0 };
     const objAt = header.after - 3;
-    if (keywordAt(b, start, 'endobj')) return { num: header.num, gen: header.gen, value: null, end: start + 6, endobj: true, odd: false, objAt, ...none };
-    if (start >= b.length) return { num: header.num, gen: header.gen, value: null, end: start, endobj: false, odd: false, objAt, ...none };
+    // An empty object: qpdf warns and reads null.
+    // The white space and comments between `obj` and the value, in the canonical form.
+    const gap = gapForm(b, header.after, start);
+    if (keywordAt(b, start, 'endobj')) return { num: header.num, gen: header.gen, value: null, end: start + 6, endobj: true, odd: false, objAt, ...none, irregular: true, plain: gap >= 0 && gap <= MAX_COMMENTS };
+    if (start >= b.length) return { num: header.num, gen: header.gen, value: null, end: start, endobj: false, odd: false, objAt, ...none, plain: gap >= 0 && gap <= MAX_COMMENTS };
     const r = this.valueAt(start, options);
     const after = skipSpace(b, r.end);
     const endobj = keywordAt(b, after, 'endobj');
+    // Between `obj` and the value, and between the value and `endobj`: no NUL, form feed or vertical tab.
+    const gaps = !plainGap(b, header.after, start) || !plainGap(b, r.valueEnd, after);
     return {
       num: header.num,
       gen: header.gen,
@@ -807,7 +1168,10 @@ export class Lexer {
       lengthCandidates: r.lengthCandidates,
       values: r.values,
       objAt,
+      plain: gap >= 0 && r.form >= 0 && gap + r.form <= MAX_COMMENTS,
       ...(r.alternate !== undefined ? { alternate: r.alternate } : {}),
+      // An object whose whole value is a reference: qpdf expects `endobj` after the number, pypdf fails on it.
+      ...(r.irregular || gaps || r.value instanceof PdfRef ? { irregular: true } : {}),
     };
   }
 }

@@ -1,0 +1,396 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The e-invoice an XMP packet declares: the properties of the Factur-X and ZUGFeRD PDF/A extension schemas,
+// as an RDF reading gives them to the document.
+//
+// The packet must be well-formed XML (the check of xml.ts, which reads no DTD). It is then read with a small
+// tokenizer: start tags and their attributes, end tags, and the text between them; a CDATA section in it
+// gives no declaration. Namespaces are resolved in scope (bindings on the element and its ancestors), and only
+// the properties of an rdf:Description about the document (rdf:about absent or empty, no rdf:ID or
+// rdf:nodeID) directly under rdf:RDF count, as its attributes or as its child elements with a plain value.
+
+import type { EInvoiceClaim } from './types.ts';
+import { OverBudget, Scan } from './scan.ts';
+import { checkText, decodeText, xmlValue } from './xml.ts';
+
+/** The namespaces of the invoice properties, compared exactly: Factur-X 1.0 and ZUGFeRD 2.1 and later share one. */
+const SCHEMAS = new Map<string, EInvoiceClaim['schema']>([
+  ['urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#', 'factur-x'],
+  ['urn:zugferd:pdfa:CrossIndustryDocument:invoice:2p0#', 'zugferd-2.0'],
+  ['urn:ferd:pdfa:CrossIndustryDocument:invoice:1p0#', 'zugferd-1.0'],
+]);
+const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
+/** A language tag of the plain form: letters, then subtags of letters and digits, each of 1 to 8. */
+const LANGUAGE = /^[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*$/;
+/** A character outside printable ASCII, or one RFC 3986 allows nowhere in an address. One class: no backtracking. */
+/** Patterns tested through the Scan, each on a value already taken and charged. */
+const BLANK = /^[ \t\r\n]*$/;
+const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+const RAW_SPACE = /[\t\n\r]/;
+const NOT_ADDRESS = /[^\x21-\x7e]|[<>"{}|\\^`]/;
+const XML_NAMESPACE = 'http://www.w3.org/XML/1998/namespace';
+const PROPERTIES = ['DocumentType', 'DocumentFileName', 'Version', 'ConformanceLevel'] as const;
+/**
+ * The longest value, as written, the reading decodes (a namespace name, rdf:about, rdf:resource, rdf:datatype, a
+ * property of the declaration): a longer one gives no declaration, decided before it is decoded.
+ */
+const MAX_VALUE = 4096;
+const PROPERTY_NAMES: ReadonlySet<string> = new Set(PROPERTIES);
+type Property = (typeof PROPERTIES)[number];
+
+
+
+interface Tag {
+  name: string;
+  attributes: [string, string][];
+  selfClosing: boolean;
+  /** Where the text after the tag starts. */
+  end: number;
+}
+
+/** Where comments and processing instructions were (one for a run of them). */
+const MARK: Tag = { name: '!', attributes: [], selfClosing: true, end: 0 };
+
+/** The start tag at `at` (just after `<`), or null when it does not read as one. */
+function startTag(scan: Scan, at: number): Tag | null {
+  const n = scan.text.length;
+  const space = (c: number): boolean => c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d;
+  const nameEnd = (from: number, stop: (c: number) => boolean): number => scan.run(from, n, (c) => !space(c) && !stop(c));
+  let i = nameEnd(at, (c) => c === 0x3e || c === 0x2f);
+  const name = scan.take(at, i);
+  if (name === '') return null;
+  const attributes: [string, string][] = [];
+  for (;;) {
+    i = scan.run(i, n, space);
+    const c = scan.code(i);
+    if (c === 0x3e) return { name, attributes, selfClosing: false, end: i + 1 };
+    if (c === 0x2f && scan.code(i + 1) === 0x3e) return { name, attributes, selfClosing: true, end: i + 2 };
+    const from = i;
+    i = nameEnd(i, (d) => d === 0x3d || d === 0x3e || d === 0x2f);
+    const key = scan.take(from, i);
+    i = scan.run(i, n, space);
+    if (key === '' || scan.code(i) !== 0x3d) return null;
+    i = scan.run(i + 1, n, space);
+    const quote = scan.code(i);
+    if (quote !== 0x22 && quote !== 0x27) return null;
+    const close = scan.find(quote === 0x22 ? '"' : "'", i + 1, n);
+    if (close < 0) return null;
+    attributes.push([key, scan.take(i + 1, close)]);
+    i = close + 1;
+  }
+}
+
+/**
+ * The e-invoice declaration of an XMP packet, or null.
+ *
+ * No declaration (null) when it is not certain what the packet declares: properties in more than one of the
+ * namespaces, one property with two different values, a packet that is not well-formed or holds a CDATA
+ * section or an unbound prefix, a property element that is not a plain value (child elements, a comment,
+ * attributes other than xml:lang, a reference to anything but a predefined entity or a character), or more
+ * than one rdf:RDF. Values are exactly the text, references decoded and white space kept.
+ */
+export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void, seen?: (scan: Scan) => void): Generator<void, EInvoiceClaim | null, void> {
+  if (packet === null) return null;
+  // The packet's own bytes, in the subset of XML the check of xml.ts reads: UTF-8, names in ASCII, namespaces
+  // checked on every element, within its limits.
+  const xmp = decodeText(packet);
+  if (xmp === null) return null;
+  // All reading of the packet's text goes through one Scan (see scan.ts): charged, yielding as the work is done,
+  // and ending with no declaration past the work budget.
+  const scan = new Scan(xmp, checkpoint);
+  seen?.(scan);
+  try {
+    // No invoice namespace written out in the packet: no declaration, and nothing to parse. (One written with a
+    // character reference gives none either: a conservative null.)
+    const n = xmp.length;
+    if (![...SCHEMAS.keys()].some((uri) => scan.find(uri, 0, n) >= 0)) return null;
+    // (The packet's text is decoded once, for the check and for the reading.)
+    const xml = yield* checkText(xmp, checkpoint);
+    if (!xml.wellFormed) return null;
+    return yield* claim(scan);
+  } catch (error) {
+    if (error instanceof OverBudget) return null;
+    throw error;
+  }
+}
+
+function* claim(scan: Scan): Generator<void, EInvoiceClaim | null, void> {
+  const xmp = scan.text;
+  const n = xmp.length;
+  // The tags, one at a time with the text after each, read one ahead: nothing is kept per tag.
+  let i = 0;
+  /** The next tag and the text after it; MARK for a run of comments and processing instructions; null at the end, or for something not read. */
+  const nextTag = function* (): Generator<void, { tag: Tag; text: string } | null | undefined, void> {
+    let marked = false;
+    while (i < n) {
+      if (scan.due()) yield;
+      const lt = scan.find('<', i, n);
+      if (lt < 0) break;
+      if (scan.at('<!--', lt) || scan.at('<?', lt)) {
+        // One mark for a run of comments and processing instructions, so that a property value split by one is
+        // not read as its first part. (The packet is well-formed: each ends.)
+        i = scan.at('<!--', lt) ? scan.find('-->', lt + 4, n) + 3 : scan.find('?>', lt + 2, n) + 2;
+        marked = true;
+        continue;
+      }
+      if (marked) {
+        i = lt;
+        return { tag: MARK, text: '' };
+      }
+      // A CDATA section (a DOCTYPE is not well-formed here): not read.
+      const c1 = scan.code(lt + 1);
+      if (c1 === 0x21) return undefined;
+      const following = (from: number): string => {
+        const next = scan.find('<', from, n);
+        return scan.take(from, next < 0 ? n : next);
+      };
+      if (c1 === 0x2f) {
+        const end = scan.find('>', lt, n);
+        i = end + 1;
+        return { tag: { name: `/${scan.take(lt + 2, end).trim()}`, attributes: [], selfClosing: false, end: end + 1 }, text: following(i) };
+      }
+      const tag = startTag(scan, lt + 1);
+      if (!tag) return undefined;
+      i = tag.end;
+      return { tag, text: following(tag.end) };
+    }
+    return marked ? { tag: MARK, text: '' } : null;
+  };
+
+  // The elements, with namespaces resolved in scope: one map of prefix to the stack of its bindings, a binding
+  // pushed when its element opens and popped when it closes, so the work is linear in the size of the packet.
+  interface Open {
+    uri: string | null;
+    local: string;
+    /** The prefixes this element binds, to unbind when it closes. */
+    bound: string[];
+    /** An rdf:Description about the document, directly under rdf:RDF. */
+    about: boolean;
+    /**
+     * Where the element stands in RDF/XML: rdf:RDF, a node element, a property element whose content is a node
+     * (or text), a property element of parseType Resource (its content is property elements), content that is no
+     * RDF (a literal, or outside rdf:RDF).
+     */
+    role: 'rdf' | 'node' | 'property' | 'resource' | 'other';
+    /** The xml:lang in scope. */
+    lang: string;
+    /** For a property element: how many node elements it holds, and whether it has rdf:resource (then it holds none). */
+    nodes: number;
+    resource: boolean;
+    /** For a property element: it has property attributes (then it holds nothing). */
+    attributes: boolean;
+    /** For a property element: text other than white space in it, and elements in it. */
+    text: boolean;
+    children: number;
+  }
+  const scope = new Map<string, string[]>([['xml', [XML_NAMESPACE]]]);
+  const lookup = (prefix: string): string | undefined => scope.get(prefix)?.at(-1);
+  const unbind = (bound: string[]): void => {
+    for (const p of bound) scope.get(p)!.pop();
+  };
+  const stack: Open[] = [];
+  const values = new Map<EInvoiceClaim['schema'], Map<Property, Map<string, string>>>();
+  const add = (schema: EInvoiceClaim['schema'], prop: string, value: string | null, lang: string): boolean => {
+    if (!PROPERTY_NAMES.has(prop)) return true;
+    if (value === null) return false;
+    let props = values.get(schema);
+    if (!props) values.set(schema, (props = new Map()));
+    let set = props.get(prop as Property);
+    if (!set) props.set(prop as Property, (set = new Map()));
+    // One value in two languages is two statements for an RDF reader: not one value.
+    if (set.has(value) && set.get(value) !== lang) return false;
+    set.set(value, lang);
+    return true;
+  };
+  let rdfRoots = 0;
+  const blank = (t: string): boolean => scan.fits(BLANK, t, t.length);
+  /** Text in the element open at the top of the stack: white space only in RDF structure; noted in a property. */
+  const content = (t: string): boolean => {
+    const owner = stack.at(-1);
+    if (!owner || blank(t)) return true;
+    if (owner.role === 'rdf' || owner.role === 'node' || owner.role === 'resource') return false;
+    if (owner.role === 'property') owner.text = true;
+    return true;
+  };
+  /** How many rdf:RDF elements are open: no comment or processing instruction may stand inside one. */
+  let inRdf = 0;
+  let current = yield* nextTag();
+  for (;;) {
+    if (current === undefined) return null;
+    if (current === null) break;
+    const following = yield* nextTag();
+    if (following === undefined) return null;
+    const { tag, text } = current;
+    current = following;
+    if (tag === MARK) {
+      // A comment or processing instruction inside rdf:RDF: not every RDF/XML parser reads around it.
+      if (inRdf > 0) return null;
+      continue;
+    }
+    if (tag.name.startsWith('/')) {
+      const closed = stack.pop();
+      if (closed) {
+        unbind(closed.bound);
+        if (closed.role === 'rdf') inRdf -= 1;
+        // A property element holds one of: text, one node element, nothing with rdf:resource, property elements
+        // with parseType Resource; never two of them.
+        if (closed.role === 'property' && (((closed.resource || closed.attributes) && (closed.children > 0 || closed.text)) || (closed.children > 0 && closed.text))) return null;
+      }
+      if (!content(text)) return null;
+      continue;
+    }
+    const parent = stack.at(-1);
+    const bound: string[] = [];
+    for (const [k, v] of tag.attributes) {
+      if (k === 'xmlns' || k.startsWith('xmlns:')) {
+        const uri = v.length > MAX_VALUE ? null : yield* xmlValue(v, true, scan);
+        if (uri === null) return null;
+        const prefix = k === 'xmlns' ? '' : scan.part(k, 6);
+        let list = scope.get(prefix);
+        if (!list) scope.set(prefix, (list = []));
+        list.push(uri);
+        bound.push(prefix);
+      }
+    }
+    const resolve = (qname: string, attribute: boolean): { uri: string | null; local: string } | null => {
+      const colon = scan.index(qname, ':');
+      if (colon < 0) return { uri: attribute ? null : lookup('') || null, local: qname };
+      // A name that starts with a colon is no qualified name: the packet is not namespace-well-formed.
+      if (colon === 0) return null;
+      const uri = lookup(scan.part(qname, 0, colon));
+      return uri ? { uri, local: scan.part(qname, colon + 1) } : null;
+    };
+    const el = resolve(tag.name, false);
+    if (!el) return null;
+    const attrs: { uri: string | null; local: string; value: string }[] = [];
+    for (const [k, v] of tag.attributes) {
+      if (k === 'xmlns' || k.startsWith('xmlns:')) continue;
+      const a = resolve(k, true);
+      if (!a) return null;
+      attrs.push({ ...a, value: v });
+    }
+    const isRdf = (x: { uri: string | null; local: string }, local: string): boolean => x.uri === RDF && x.local === local;
+    if (isRdf(el, 'RDF')) rdfRoots += 1;
+    // xml:base anywhere moves relative references, rdf:about="" among them, to another resource.
+    if (attrs.some((a) => a.uri === XML_NAMESPACE && a.local === 'base')) return null;
+    const lang = attrs.find((a) => a.uri === XML_NAMESPACE && a.local === 'lang')?.value ?? parent?.lang ?? '';
+    const parseType = attrs.find((a) => a.uri === RDF && a.local === 'parseType')?.value;
+    let propertyAttributes = false;
+    // A property of parseType Literal (or any other than Resource): not a shape read here.
+    if (parseType !== undefined && parseType !== 'Resource' && (parent?.role === 'node' || parent?.role === 'resource')) return null;
+    const role: Open['role'] = isRdf(el, 'RDF')
+      ? 'rdf'
+      : parent === undefined || parent.role === 'other'
+        ? 'other'
+        : parent.role === 'rdf' || parent.role === 'property'
+          ? 'node'
+          : parseType === 'Resource'
+            ? 'resource'
+            : parseType === undefined
+              ? 'property'
+              : 'other';
+    // Only the shape of RDF/XML producers write is read, so that no packet an RDF/XML parser rejects gives a claim:
+    // node elements (rdf:Description, a container, a typed node) with rdf:about; property elements (rdf:li only in
+    // a container) with rdf:resource, rdf:datatype or rdf:parseType Resource; one node at most in a
+    // property. Anything else in the RDF namespace (rdf:ID, rdf:nodeID, rdf:bagID, rdf:aboutEach, an rdf:li
+    // attribute, rdf:parseType Literal, a node element where a property belongs) and unqualified attributes
+    // (an unqualified about too: not every RDF/XML parser takes it) make it null.
+    // Inside rdf:RDF: language tags of the plain form, addresses in printable ASCII without the characters RFC 3986
+    // allows nowhere, no element without a namespace, no unqualified attribute (on rdf:RDF either).
+    // (xml:lang is inherited: its form is checked anywhere in the packet, ancestors of rdf:RDF included.)
+    for (const a of attrs) if (a.uri === XML_NAMESPACE && a.local === 'lang' && !scan.fits(LANGUAGE, a.value, 64)) return null;
+    if (role !== 'other') {
+      for (const a of attrs) {
+        if (a.uri === RDF && (a.local === 'about' || a.local === 'resource' || a.local === 'datatype')) {
+          const v = a.value.length > MAX_VALUE ? null : yield* xmlValue(a.value, true, scan);
+          if (v === null || scan.fits(NOT_ADDRESS, v, v.length)) return null;
+        }
+        if (role === 'rdf' && a.uri === null) return null;
+      }
+      if (role !== 'rdf' && el.uri === null) return null;
+    }
+    if (role !== 'rdf' && role !== 'other') {
+      const container = parent !== undefined && parent.uri === RDF && (parent.local === 'Bag' || parent.local === 'Seq' || parent.local === 'Alt');
+      if (el.uri === RDF) {
+        const allowed = role === 'node' ? el.local === 'Description' || el.local === 'Bag' || el.local === 'Seq' || el.local === 'Alt' : el.local === 'li' && container;
+        if (!allowed) return null;
+      } else if (role !== 'node' && container) return null;
+      for (const a of attrs) {
+        if (a.uri === RDF) {
+          const ok = role === 'node' ? a.local === 'about' : a.local === 'resource' || a.local === 'datatype' || (a.local === 'parseType' && a.value === 'Resource');
+          if (!ok) return null;
+        } else if (a.uri === null) return null;
+      }
+      if (role === 'node' && parent?.role === 'property' && ++parent.nodes > 1) return null;
+      if (role === 'node' && parent?.role === 'property' && parent.resource) return null;
+      if (parseType === 'Resource' && attrs.some((a) => a.uri === RDF && (a.local === 'resource' || a.local === 'datatype'))) return null;
+      // Property attributes (attributes of other namespaces than RDF and XML) only on an empty property element
+      // without parseType or datatype.
+      if ((role === 'property' || role === 'resource') && attrs.some((a) => a.uri !== RDF && a.uri !== XML_NAMESPACE && a.uri !== null)) {
+        if (parseType !== undefined || attrs.some((a) => a.uri === RDF && a.local === 'datatype')) return null;
+        propertyAttributes = true;
+      }
+    }
+    if (role === 'node') {
+      // Any subject other than the document an absolute URI, so that it is never the document whatever the base.
+      for (const a of attrs) {
+        if (a.local === 'about' && (a.uri === RDF || a.uri === null) && a.value !== '' && !scan.fits(SCHEME, a.value, a.value.length)) return null;
+      }
+    }
+    // A node about the document: an rdf:Description or a typed node, wherever it stands, with rdf:about="" (RDF/XML
+    // still reads the unqualified about and ID of older writers as rdf:about and rdf:ID). Without an about it is
+    // a blank node, not the document.
+    const about =
+      role === 'node' &&
+      attrs.every((a) => !((a.uri === RDF || (a.uri === null && (a.local === 'about' || a.local === 'ID'))) && (a.local === 'ID' || a.local === 'nodeID' || (a.local === 'about' && a.value !== '')))) &&
+      attrs.some((a) => (a.uri === RDF || a.uri === null) && a.local === 'about');
+    if (about) {
+      for (const a of attrs) {
+        const schema = a.uri === null ? undefined : SCHEMAS.get(a.uri);
+        if (!schema) continue;
+        // A value as written with a raw tab or end of line: not every RDF/XML parser normalises it.
+        if (PROPERTY_NAMES.has(a.local) && scan.fits(RAW_SPACE, a.value, a.value.length)) return null;
+        if (a.value.length > MAX_VALUE || !add(schema, a.local, yield* xmlValue(a.value, true, scan), lang)) return null;
+      }
+    }
+    if (parent?.about) {
+      const schema = el.uri === null ? undefined : SCHEMAS.get(el.uri);
+      if (schema && PROPERTY_NAMES.has(el.local)) {
+        // A plain value: the text up to the matching end tag, nothing in between, no attribute but xml:lang, and no
+        // raw carriage return (not every RDF/XML parser turns it into a line feed).
+        const plain = !tag.selfClosing && following?.tag.name === `/${tag.name}` && attrs.every((a) => a.uri === XML_NAMESPACE && a.local === 'lang');
+        if (!plain || text.length > MAX_VALUE || scan.index(text, '\r') >= 0 || !add(schema, el.local, yield* xmlValue(text, false, scan), lang)) return null;
+      }
+    }
+    if (parent?.role === 'property') parent.children += 1;
+    if (tag.selfClosing) {
+      unbind(bound);
+      if (!content(text)) return null;
+    } else {
+      stack.push({ ...el, bound, about, role, lang, nodes: 0, resource: attrs.some((a) => a.uri === RDF && a.local === 'resource'), attributes: propertyAttributes, text: false, children: 0 });
+      if (role === 'rdf') inRdf += 1;
+      if (!content(text)) return null;
+    }
+  }
+  if (rdfRoots > 1 || values.size !== 1) return null;
+  const [[schema, props]] = values;
+  const one = (prop: Property): string | null | undefined => {
+    const set = props.get(prop);
+    if (!set) return null;
+    return set.size === 1 ? [...set.keys()][0] : undefined;
+  };
+  const claim: EInvoiceClaim = { schema, documentType: null, documentFileName: null, version: null, conformanceLevel: null };
+  const fields: [Property, 'documentType' | 'documentFileName' | 'version' | 'conformanceLevel'][] = [
+    ['DocumentType', 'documentType'],
+    ['DocumentFileName', 'documentFileName'],
+    ['Version', 'version'],
+    ['ConformanceLevel', 'conformanceLevel'],
+  ];
+  for (const [prop, field] of fields) {
+    const v = one(prop);
+    if (v === undefined) return null;
+    claim[field] = v;
+  }
+  return claim;
+}

@@ -15,8 +15,9 @@
 import { endsToken, offsetsOf, firstAtLeast, intAt, isDelimiter, isDigit, isWhite, keywordAt, skipSpace } from './bytes.ts';
 import { decryptStream, openSecurity, revisionOf, type SecurityHandler } from './crypt.ts';
 import { damaged, PdfToolsError } from './errors.ts';
-import { decode, filtersOf } from './filters.ts';
-import { Lexer, mergeEnds, pdfNumber, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
+import { MAX_COMMENTS, plainObjectStreamHeader } from './canonical.ts';
+import { decode, filtersOf, flateIsWhole } from './filters.ts';
+import { digitsOnly, Lexer, mergeEnds, pdfNumber, plainGap, spaceOnly, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
 import { isName, PdfDict, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
@@ -37,15 +38,94 @@ export interface Definition {
   undecodable?: boolean;
   /** For qpdf's reading of an object whose syntax pdf.js reads otherwise: the definition as pdf.js reads it. */
   alternateOf?: Definition;
+  /** A further reading made because pdf.js and qpdf read the object's syntax differently (not another length). */
+  syntax?: boolean;
+  /** Syntax in it that readers read differently (see ValueReading in lexer.ts). */
+  irregular?: boolean;
+  /** For a member of an object stream: its value is a whole number written in digits only. */
+  digits?: boolean;
+  /** Whether the object after its header (for a member, its slot) is in the canonical form (see canonical.ts). */
+  plain?: boolean;
+  /** For an object stream: whether the header of numbers its data begins with is in the canonical form. */
+  membersPlain?: boolean;
 }
 
-type Entry = { type: 0 } | { type: 1; offset: number } | { type: 2; stream: number; index: number };
+/** A cross-reference entry; for an object in use, `odd` when its fields are not written in 10 and 5 digits. */
+type Entry = { type: 0 } | { type: 1; offset: number; gen: number; odd?: boolean } | { type: 2; stream: number; index: number };
+
+/** White space or a delimiter: where a name or number token ends. */
+const tokenEnds = (c: number | undefined): boolean =>
+  c === undefined || c === 0x00 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d || c === 0x20 || c === 0x2f || c === 0x3c || c === 0x3e || c === 0x5b || c === 0x5d || c === 0x28 || c === 0x29 || c === 0x25;
+const isSpace = (c: number | undefined): boolean => c === 0x00 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d || c === 0x20;
+
+/**
+ * Whether the integers of dictionary `dict`, written as `text`, are written as every reader reads them: each of
+ * `keys` present at most once, as a whole number in digits, directly (not a reference, not `6.0` or `+6`), and
+ * each of `arrays` an array of such numbers. qpdf refuses a trailer whose /Size is a reference or a real
+ * number; other readers read an offset or a count written otherwise differently, or not at all.
+ */
+export function plainIntegers(dict: PdfDict, text: Uint8Array, keys: string[], arrays: string[] = []): boolean {
+  const buf = Buffer.from(text.buffer, text.byteOffset, text.length);
+  /** Each place `/key` is written, as a whole name: the offset after it and its white space. */
+  const places = (key: string): number[] => {
+    const out: number[] = [];
+    for (let i = buf.indexOf(`/${key}`, 0, 'latin1'); i >= 0; i = buf.indexOf(`/${key}`, i + 1, 'latin1')) {
+      let j = i + 1 + key.length;
+      if (!tokenEnds(buf[j])) continue;
+      while (isSpace(buf[j])) j += 1;
+      out.push(j);
+    }
+    return out;
+  };
+  /** Whether the token at `at` is digits only, and where it ends. */
+  const digitsAt = (at: number): number => {
+    let j = at;
+    while (j < buf.length && buf[j] >= 0x30 && buf[j] <= 0x39) j += 1;
+    return j > at && tokenEnds(buf[j]) ? j : -1;
+  };
+  for (const key of keys) {
+    const all = dict.all(key);
+    if (all.length === 0) continue;
+    if (all.length !== 1 || typeof all[0] !== 'number') return false;
+    const at = places(key);
+    if (at.length === 0 || at.some((x) => digitsAt(x) < 0)) return false;
+  }
+  for (const key of arrays) {
+    const all = dict.all(key);
+    if (all.length === 0) continue;
+    if (all.length !== 1 || !Array.isArray(all[0]) || !all[0].every((x) => typeof x === 'number')) return false;
+    const at = places(key);
+    if (at.length === 0) return false;
+    for (const x of at) {
+      if (buf[x] !== 0x5b) return false;
+      let j = x + 1;
+      for (;;) {
+        while (isSpace(buf[j])) j += 1;
+        if (buf[j] === 0x5d) break;
+        const e = digitsAt(j);
+        if (e < 0) return false;
+        j = e;
+      }
+    }
+  }
+  return true;
+}
+
+/** After spaces at `at`, one end of line (LF, CR LF or CR): the offset after it, or -1. */
+function lineEndAt(b: Uint8Array, at: number): number {
+  let i = at;
+  while (b[i] === 0x20) i += 1;
+  if (b[i] === 0x0d) return b[i + 1] === 0x0a ? i + 2 : i + 1;
+  return b[i] === 0x0a ? i + 1 : -1;
+}
 
 interface Section {
   kind: 'table' | 'stream';
   offset: number;
   entries: Map<number, Entry>;
   trailer: PdfDict | undefined;
+  /** For a table: where its `trailer` keyword is. */
+  trailerAt?: number;
   /** For a table: the cross-reference stream its /XRefStm names (a hybrid-reference file). */
   hybrid?: Section;
 }
@@ -55,6 +135,8 @@ export interface Trailer {
   Info?: PdfValue;
   Encrypt?: PdfValue;
   ID?: PdfValue;
+  /** Read for the description of embedded files only. */
+  Size?: PdfValue;
 }
 
 /** Whether `c` can be part of a number token. */
@@ -143,9 +225,67 @@ export class Reader {
   private chainLength = 0;
   private chainBroken = false;
   private readonly inForceCache = new Map<number, Definition | null>();
+  /** Objects whose lookup finds no definition where the cross-reference chain points (the file needs repair). */
+  private readonly repairing = new Set<number>();
+  /**
+   * While set, lookups only note what they find: the description of the embedded files looks up objects 0.1.0
+   * never looked up, and must leave what the inspection reports as it was.
+   */
+  quiet = false;
+
+  /** Whether any lookup, quiet or not, found an object the file needs repair to reach. */
+  repairNoted(): boolean {
+    return this.repaired || this.repairing.size > 0;
+  }
   /** Object numbers that have a definition which could not be parsed. */
   readonly undecodable = new Set<number>();
   repaired = false;
+  /**
+   * Set when the page tree has a kid that is not a dictionary: the inspection reports the file repaired, as it
+   * did, but this is about pages, not about the file's structure.
+   */
+  pagesRepaired = false;
+  /** Whether a cross-reference stream's data is not exactly as long as its entries declare. */
+  xrefStreamSizes = false;
+  /** Whether a trailer's syntax is read differently by pdf.js and qpdf. */
+  trailerSyntax = false;
+  /** Whether a cross-reference table entry is not written as 10 digits, 5 digits and n or f, then an end of line. */
+  xrefTableForm = false;
+  /** Whether a cross-reference stream has an entry of a type other than 0, 1 or 2 (readers drop it or refuse the file). */
+  xrefEntryType = false;
+  /**
+   * Whether a trailer's /Size is missing, or an integer of a trailer, a cross-reference stream or an object
+   * stream (/Size, /Prev, /XRefStm, /W, /Index, /N, /First) is not a whole number written in digits directly.
+   */
+  trailerSize = false;
+  /** The trailer of the section the chain starts from (for a cross-reference stream, its dictionary). */
+  newestTrailer: PdfDict | undefined;
+  /** The sections of the chain, with the cross-reference streams of hybrid files. */
+  private chainSections: Section[] = [];
+
+  /**
+   * Whether every cross-reference stream of the chain is listed, as in use at its own offset, by the entries in
+   * force (qpdf warns when the entry for a cross-reference stream itself is missing).
+   */
+  xrefStreamsListed(): boolean {
+    for (const sec of this.chainSections) {
+      if (sec.kind !== 'stream') continue;
+      const d = this.defsAt.get(sec.offset);
+      const e = d ? this.entries.get(d.num) : undefined;
+      if (!d || !e || e.type !== 1 || e.offset !== sec.offset) return false;
+    }
+    return true;
+  }
+  /** Whether startxref, a /Prev or an /XRefStm gives an offset that is not exactly that of its section. */
+  chainOffsets = false;
+  /**
+   * Whether an object stream holds an object of its own number, an entry gives an object as held by itself, an
+   * object stream lacks `/Type /ObjStm` (pypdf does not read it then), or its header gives another number than the
+   * entry for an index.
+   */
+  objectStreamForm = false;
+  /** The most bytes an object stream or a cross-reference stream decoded to. */
+  largestDecoded = 0;
   objectStreams = false;
   xrefStreams = false;
   trailer: Trailer = {};
@@ -162,6 +302,7 @@ export class Reader {
   private addDefinition(d: Definition): void {
     this.defs.push(d);
     this.inForceCache.delete(d.num);
+    this.repairing.delete(d.num);
     let list = this.byNum.get(d.num);
     if (!list) this.byNum.set(d.num, (list = []));
     list.push(d);
@@ -170,7 +311,7 @@ export class Reader {
   private addParsed(parsed: ParsedObject, offset: number, hidden: boolean, keyed = true): void {
     this.objOfDefinitions.add(parsed.objAt);
     if (this.readingObjs.has(parsed.objAt)) this.readKeys.add(`${parsed.objAt}:${parsed.num}:${parsed.gen}`);
-    const d: Definition = { num: parsed.num, gen: parsed.gen, value: parsed.value, offset, order: offset, hidden };
+    const d: Definition = { num: parsed.num, gen: parsed.gen, value: parsed.value, offset, order: offset, hidden, ...(parsed.irregular ? { irregular: true } : {}), ...(parsed.plain ? { plain: true } : {}) };
     if (parsed.odd) {
       // pdf.js would give up on this object; what could be read is kept, and the object counts as unresolved.
       d.undecodable = true;
@@ -187,7 +328,7 @@ export class Reader {
     if (keyed || !this.defsAt.has(offset)) this.defsAt.set(offset, d);
     this.addDefinition(d);
     // Where pdf.js and qpdf read the syntax differently, qpdf's reading is a further candidate definition.
-    if (parsed.alternate !== undefined) this.addDefinition({ ...d, value: parsed.alternate, hidden: true, undecodable: false, alternateOf: d });
+    if (parsed.alternate !== undefined) this.addDefinition({ ...d, value: parsed.alternate, hidden: true, undecodable: false, alternateOf: d, syntax: true });
     const s = parsed.value instanceof PdfDict ? parsed.value.stream : undefined;
     if (s && s.declaredLength !== undefined && s.declaredLength !== s.data.length) this.repaired = true;
   }
@@ -486,13 +627,24 @@ export class Reader {
   private readTable(at: number): number {
     const { bytes } = this;
     const entries = new Map<number, Entry>();
+    // The one form every reader reads alike: `xref`, an end of line; each subsection `first count` with one
+    // space, an end of line; the entries; then `trailer` (spaces before an end of line are allowed).
     let i = skipSpace(bytes, at + 4);
+    if (lineEndAt(bytes, at + 4) !== i) this.xrefTableForm = true;
+    let subsections = 0;
+    let empty = false;
     let count = 0;
     for (;;) {
       const first = intAt(bytes, i, 10);
       if (!first) break;
       const n = intAt(bytes, skipSpace(bytes, first.end), 10);
       if (!n) break;
+      subsections += 1;
+      if (n.value === 0) empty = true;
+      if (n.value === 0 && first.value !== 0) this.xrefTableForm = true;
+      // `first count` and the end of line right after (MuPDF reports a subsection with spaces before it broken).
+      const eol = bytes[n.end] === 0x0d ? (bytes[n.end + 1] === 0x0a ? n.end + 2 : n.end + 1) : bytes[n.end] === 0x0a ? n.end + 1 : -1;
+      if (skipSpace(bytes, first.end) !== first.end + 1 || bytes[first.end] !== 0x20 || eol !== skipSpace(bytes, n.end)) this.xrefTableForm = true;
       let j = skipSpace(bytes, n.end);
       let k = 0;
       for (; k < n.value; k += 1) {
@@ -507,7 +659,21 @@ export class Reader {
         count += 1;
         if ((count & 4095) === 0) this.work.xrefEntries(4096);
         const num = first.value + k;
-        if (!entries.has(num)) entries.set(num, type === 0x6e ? { type: 1, offset: offset.value } : { type: 0 });
+        const odd = offset.end - j !== 10 || gen.end - g !== 5;
+        // One space between the fields, and an end of line after the type (qpdf rebuilds a table otherwise): the
+        // white space after the type, from s0 on, `length` bytes.
+        const s0 = t + 1;
+        const length = skipSpace(bytes, s0) - s0;
+        // Every entry 20 bytes: SP CR, SP LF or CR LF after the type (MuPDF reads entries of 20 bytes).
+        const pair = (bytes[s0] === 0x20 && (bytes[s0 + 1] === 0x0a || bytes[s0 + 1] === 0x0d)) || (bytes[s0] === 0x0d && bytes[s0 + 1] === 0x0a);
+        // After the last entry, one empty line (LF or CR LF) may come before `trailer`, as pdf-lib writes it.
+        // (SP CR then LF is one end of line, not an empty one.)
+        const blank = length === 3 ? bytes[s0 + 2] === 0x0a && bytes[s0 + 1] !== 0x0d : length === 4 && bytes[s0 + 2] === 0x0d && bytes[s0 + 3] === 0x0a;
+        const eol = (length === 2 && pair) || (blank && pair && keywordAt(bytes, s0 + length, 'trailer'));
+        if (odd || g !== offset.end + 1 || t !== gen.end + 1 || bytes[offset.end] !== 0x20 || bytes[gen.end] !== 0x20 || !eol) this.xrefTableForm = true;
+        // Object 0 is the head of the free list: MuPDF warns, and pdf.js rebuilds the file, when it is in use.
+        if (num === 0 && type === 0x6e) this.xrefTableForm = true;
+        if (!entries.has(num)) entries.set(num, type === 0x6e ? { type: 1, offset: offset.value, gen: gen.value, ...(odd ? { odd } : {}) } : { type: 0 });
         j = skipSpace(bytes, t + 1);
       }
       if (k < n.value) {
@@ -517,6 +683,9 @@ export class Reader {
       }
       i = j;
     }
+    // At least one subsection header, and no empty one (MuPDF reports it broken) except `0 0` alone, which some
+    // producers write in an update whose objects are in its /XRefStm: pypdf cannot read a table without one.
+    if (!keywordAt(bytes, i, 'trailer') || bytes.subarray(at, i).includes(0x25) || subsections === 0 || (empty && subsections > 1)) this.xrefTableForm = true;
     this.work.xrefEntries(count & 4095);
     this.work.section();
     const section: Section = { kind: 'table', offset: at, entries, trailer: undefined };
@@ -529,10 +698,17 @@ export class Reader {
   private readTrailer(at: number, standalone = false): number {
     this.trailersRead.add(at);
     try {
-      const { value, end } = this.lexer.valueAt(skipSpace(this.bytes, at + 7));
+      const start = skipSpace(this.bytes, at + 7);
+      const { value, end, alternate, odd, irregular, valueEnd } = this.lexer.valueAt(start);
+      // Syntax readers read differently, or that pdf.js gives up on: noted for the description.
+      if (alternate !== undefined || odd || irregular || !plainGap(this.bytes, at + 7, start)) this.trailerSyntax = true;
+      if (value instanceof PdfDict && (!value.has('Size') || !plainIntegers(value, this.bytes.subarray(at, valueEnd), ['Size', 'Prev', 'XRefStm']))) this.trailerSize = true;
       if (value instanceof PdfDict) {
         const table = this.sections.at(-1);
-        if (!standalone && table && table.kind === 'table' && !table.trailer && table.offset < at) table.trailer = value;
+        if (!standalone && table && table.kind === 'table' && !table.trailer && table.offset < at) {
+          table.trailer = value;
+          table.trailerAt = at;
+        }
         else this.standaloneTrailers.push({ offset: at, dict: value });
         this.addTargets(value);
         return end;
@@ -695,8 +871,9 @@ export class Reader {
           continue;
         }
         if (!parsed) continue;
-        this.addDefinition({ ...d, value: parsed.value, hidden: true, undecodable: false, alternateOf: d });
-        if (parsed.alternate !== undefined) this.addDefinition({ ...d, value: parsed.alternate, hidden: true, undecodable: false, alternateOf: d });
+        // A reading with the /Length the reference gives that still has to look for endstream is irregular.
+        this.addDefinition({ ...d, value: parsed.value, hidden: true, undecodable: false, alternateOf: d, ...(parsed.irregular ? { irregular: true } : {}) });
+        if (parsed.alternate !== undefined) this.addDefinition({ ...d, value: parsed.alternate, hidden: true, undecodable: false, alternateOf: d, syntax: true });
         if (parsed.nestedStream && !d.undecodable) {
           d.undecodable = true;
           this.undecodable.add(d.num);
@@ -844,6 +1021,10 @@ export class Reader {
     if (this.readXrefStreamDefs.has(d)) return;
     this.readXrefStreamDefs.add(d);
     this.xrefStreams = true;
+    if (d.container || !dict.stream || !dict.has('Size') || !plainIntegers(dict, this.bytes.subarray(d.offset, dict.stream.start), ['Size', 'Prev', 'Length'], ['W', 'Index'])) this.trailerSize = true;
+    // /Index in pairs: qpdf reports damage for a number left over, pdf.js ignores it.
+    const index = dict.get('Index');
+    if (Array.isArray(index) && index.length % 2 !== 0) this.trailerSize = true;
     for (const v of this.variants(d, dict)) {
       try {
         this.readXrefStream(d, dict, v.data);
@@ -961,14 +1142,22 @@ export class Reader {
         const a = int(index[i]);
         const b = int(index[i + 1]);
         if (a === undefined || b === undefined) throw damaged('a cross-reference stream has a wrong index', d.offset);
+        // An empty subsection: qpdf reports damage and rebuilds the file.
+        if (b === 0) this.xrefStreamSizes = true;
         ranges.push([a, b]);
       }
     } else ranges.push([0, size]);
     const total = ranges.reduce((n, [, c]) => n + c, 0);
     const { names, parms } = filtersOf(dict, (v) => this.resolve(v));
     const data = decode(raw, names, parms, this.work);
+    this.largestDecoded = Math.max(this.largestDecoded, data.length);
+    // Flate data that is not one whole zlib stream: qpdf warns. (Rows with a predictor take a byte more each.)
+    const flated = names[0] === 'FlateDecode' || names[0] === 'Fl';
+    if (flated && !flateIsWhole(raw, 2 * data.length + 1024)) this.xrefStreamSizes = true;
     const rows = Math.floor(data.length / rowWidth);
     if (rows < total) this.repaired = true;
+    // More data than /Index or /Size declares: readers that check the size refuse the section.
+    if (data.length !== total * rowWidth) this.xrefStreamSizes = true;
     // Entries are charged for what the data holds, not for what /Index or /Size declares.
     this.work.xrefEntries(Math.min(rows, total));
     const field = (at: number, width: number): number => {
@@ -987,9 +1176,14 @@ export class Reader {
         const num = first + k;
         if ((row & 65535) === 65535) this.work.checkpoint();
         if (entries.has(num)) continue;
+        // Object 0 is the head of the free list: readers warn or rebuild the file when it is in use.
+        if (num === 0 && type !== 0) this.xrefEntryType = true;
         if (type === 0) entries.set(num, { type: 0 });
-        else if (type === 1) entries.set(num, { type: 1, offset: second });
-        else if (type === 2) entries.set(num, { type: 2, stream: second, index: third });
+        else if (type === 1) entries.set(num, { type: 1, offset: second, gen: third });
+        else if (type === 2) {
+          entries.set(num, { type: 2, stream: second, index: third });
+          if (second === num) this.objectStreamForm = true;
+        } else this.xrefEntryType = true;
       }
     }
     const section: Section = { kind: 'stream', offset: d.offset, entries, trailer: dict };
@@ -1010,6 +1204,88 @@ export class Reader {
     return undefined;
   }
 
+  /**
+   * Whether every number a cross-reference section lists is below its own trailer's /Size and below `size` (the
+   * newest /Size), and `size` is one more than the highest of them: MuPDF rebuilds a file otherwise.
+   */
+  entriesWithin(size: number): boolean {
+    let highest = -1;
+    for (const section of this.sections) {
+      const own = section.trailer?.get('Size');
+      const limit = typeof own === 'number' ? Math.min(own, size) : size;
+      for (const num of section.entries.keys()) {
+        if (num >= limit) return false;
+        if (num > highest) highest = num;
+      }
+    }
+    // The newest /Size is one more than the highest number listed, as the format has it: MuPDF refuses a /Size
+    // out of its range and rebuilds the file.
+    return size === highest + 1;
+  }
+
+  /**
+   * Whether every in-use entry of every cross-reference section gives the exact offset of a header of its object,
+   * under its generation (pypdf drops an object whose entry points at white space or a comment before it; qpdf
+   * rebuilds a file whose entry gives another generation, in any section).
+   */
+  entriesExact(): boolean {
+    for (const section of this.sections) {
+      for (const [num, e] of section.entries) {
+        if (e.type !== 1) continue;
+        const d = this.defsAt.get(e.offset);
+        // (Under the generation its header gives, too: qpdf reads every section of a hybrid file.)
+        if (!d || d.num !== num || d.gen !== e.gen) return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Whether every object the cross-reference chain gives as held by an object stream is read from the definition
+   * of that stream in force, and that definition is a stream (an update that redefines or frees the stream leaves
+   * readers without the objects it held, though an earlier definition of the stream holds them).
+   */
+  objectStreamsInForce(): boolean {
+    for (const [num, e] of this.entries) {
+      if (e.type !== 2) continue;
+      const container = this.inForce(e.stream);
+      if (!container || !(container.value instanceof PdfDict) || !container.value.stream) return false;
+      const d = this.inForce(num);
+      if (d && d.container !== container) return false;
+    }
+    return true;
+  }
+
+  /**
+   * The texts of the cross-reference chain the description reads: where each table's trailer starts (after its
+   * keyword), and each cross-reference stream's definition.
+   */
+  chainTexts(): { trailers: number[]; streams: Definition[] } {
+    const trailers: number[] = [];
+    const streams: Definition[] = [];
+    for (const sec of this.chainSections) {
+      if (sec.kind === 'table' && sec.trailerAt !== undefined) trailers.push(sec.trailerAt + 7);
+      const d = sec.kind === 'stream' ? this.defsAt.get(sec.offset) : undefined;
+      if (d) streams.push(d);
+    }
+    return { trailers, streams };
+  }
+
+  /** Whether any reference read has a generation other than 0. */
+  referencesWithGenerations(): boolean {
+    return this.lexer.generations || this.streamLexer?.generations === true;
+  }
+
+  /** The definition read with its header at `offset`, if any. */
+  definitionAt(offset: number): Definition | undefined {
+    return this.defsAt.get(offset);
+  }
+
+  /** The offset the last `startxref` gives: where the chain of cross-reference sections starts. */
+  chainStart(): number | undefined {
+    return this.startxrefs.at(-1);
+  }
+
   /** Follows the last `startxref` and every /Prev, and settles the trailer and the entries in force. */
   buildChain(): void {
     const chain: Section[] = [];
@@ -1023,9 +1299,12 @@ export class Reader {
       }
       visited.add(s);
       chain.push(s);
+      // The offset must be that of the section itself, at the start of a line: `xref`, or the header of the stream.
+      if (this.sectionAt.get(at) !== s || (at > 0 && this.bytes[at - 1] !== 0x0a && this.bytes[at - 1] !== 0x0d)) this.chainOffsets = true;
       if (s.kind === 'table') {
         const x = this.resolve(s.trailer?.get('XRefStm'));
         const hybrid = typeof x === 'number' ? this.findSection(x) : undefined;
+        if (hybrid && (this.sectionAt.get(x as number) !== hybrid || (this.bytes[(x as number) - 1] !== 0x0a && this.bytes[(x as number) - 1] !== 0x0d))) this.chainOffsets = true;
         if (hybrid && hybrid.kind === 'stream' && !visited.has(hybrid)) {
           s.hybrid = hybrid;
           visited.add(hybrid);
@@ -1038,6 +1317,7 @@ export class Reader {
     if (this.chainBroken) this.repaired = true;
     // Lookups made before the chain was known (while reading cross-reference streams) are dropped.
     this.inForceCache.clear();
+    this.repairing.clear();
 
     for (const s of chain) {
       for (const part of s.hybrid ? [s, s.hybrid] : [s]) {
@@ -1045,6 +1325,8 @@ export class Reader {
       }
     }
     this.chainLength = chain.length;
+    this.newestTrailer = chain[0]?.trailer;
+    this.chainSections = chain.flatMap((sec) => (sec.hybrid ? [sec, sec.hybrid] : [sec]));
 
     // The trailer: newest first, each key from the newest section that has it. Without a chain, every
     // trailer in the file, the last one first.
@@ -1054,7 +1336,7 @@ export class Reader {
           ...this.sections.filter((s) => s.trailer).map((s) => ({ offset: s.offset, dict: s.trailer! })),
           ...this.standaloneTrailers,
         ].sort((a, b) => b.offset - a.offset).map((t) => t.dict);
-    for (const key of ['Root', 'Info', 'Encrypt', 'ID'] as const) {
+    for (const key of ['Root', 'Info', 'Encrypt', 'ID', 'Size'] as const) {
       for (const t of dicts) {
         const v = t.get(key);
         if (v !== undefined && v !== null) {
@@ -1162,6 +1444,8 @@ export class Reader {
       if (combos.length === 0) throw damaged('an object stream has a wrong header', d.offset);
       yield;
       this.objectStreams = true;
+      if (!isName(dict.get('Type'), 'ObjStm') || dict.all('Type').length !== 1) this.objectStreamForm = true;
+      if (d.container || !plainIntegers(dict, this.bytes.subarray(d.offset, dict.stream.start), ['N', 'First'])) this.trailerSize = true;
       const variants = this.variants(d, dict);
       for (let c = 0; c < combos.length; c += 1) {
         for (let v = 0; v < variants.length; v += 1) {
@@ -1186,6 +1470,8 @@ export class Reader {
       for (const [num, e] of section.entries) {
         if (e.type !== 2) continue;
         for (const member of held.get(`${e.stream} ${e.index}`) ?? []) {
+          // The header gives another number than the entry: qpdf, MuPDF and pypdf then do not find the object.
+          if (member.num !== num) this.objectStreamForm = true;
           if (member.num !== num && !this.definitionsOf(num).some((x) => x.container === member.container && x.index === member.index)) {
             this.addDefinition({ ...member, num });
           }
@@ -1199,6 +1485,7 @@ export class Reader {
     }
     // Lookups made before the objects in object streams were known are dropped.
     this.inForceCache.clear();
+    this.repairing.clear();
   }
 
   private *readObjectStream(d: Definition, dict: PdfDict, raw: Uint8Array, alternate: boolean, n: number, first: number): Generator<void, void, void> {
@@ -1207,6 +1494,12 @@ export class Reader {
     }
     this.work.announce(n);
     const data = this.streamData(d, dict, raw);
+    this.largestDecoded = Math.max(this.largestDecoded, data.length);
+    // Flate data that is not one whole zlib stream: qpdf warns when it reads the stream. (An encrypted file is
+    // never complete, so its data is not looked at again.)
+    const firstFilter = filtersOf(dict, (v) => this.resolve(v)).names[0];
+    const flated = firstFilter === 'FlateDecode' || firstFilter === 'Fl';
+    if (!this.security && flated && !flateIsWhole(raw, 2 * data.length + 1024)) this.objectStreamForm = true;
     const pairs: [number, number][] = [];
     let at = 0;
     for (let i = 0; i < n; i += 1) {
@@ -1217,24 +1510,37 @@ export class Reader {
       at = off.end;
       if ((i & 4095) === 4095) this.work.checkpoint();
     }
+    // The header of numbers in the canonical form (the first reading of the stream is the one readers make).
+    if (!alternate) d.membersPlain = plainObjectStreamHeader(data, first);
     const lexer = (this.streamLexer ??= new Lexer(data, this.work));
     lexer.reset(data);
     for (let i = 0; i < pairs.length; i += 1) {
       yield;
       this.work.object();
       const [num, off] = pairs[i];
+      if (num === d.num) this.objectStreamForm = true;
       const offset = first + off;
       if (offset >= data.length) throw damaged('an object stream has a wrong offset', d.offset);
       let value: PdfValue;
       let odd: boolean;
       let alternateValue: PdfValue | undefined;
+      let irregular = false;
+      let digits = false;
+      let plain = false;
       try {
         const r = lexer.valueAt(offset, { lengths: this.lengthsOf });
         ({ value, alternate: alternateValue } = r);
+        // A member whose whole value is a reference: pypdf cannot read the object stream.
+        irregular = r.irregular === true || value instanceof PdfRef;
         // pdf.js reads a member only within its slot (up to the next member's offset): a member that runs past
         // it, or holds a nested stream, is one pdf.js gives up on.
         const slotEnd = i + 1 < pairs.length ? first + pairs[i + 1][1] : data.length;
         odd = r.odd || r.nestedStream || r.valueEnd > slotEnd;
+        // Anything but white space after the value in its slot: pdf.js ignores it, MuPDF fails on the stream (a
+        // top-level object would lack its `endobj`).
+        if (r.valueEnd <= slotEnd && !spaceOnly(data, r.valueEnd, slotEnd)) irregular = true;
+        digits = typeof value === 'number' && digitsOnly(data, skipSpace(data, offset), r.valueEnd);
+        plain = r.form >= 0 && r.form <= MAX_COMMENTS;
       } catch (error) {
         if (error instanceof PdfToolsError) throw error;
         throw damaged('an object in an object stream cannot be read', d.offset);
@@ -1247,10 +1553,10 @@ export class Reader {
       // A member read from the second reading of the stream is a further reading of the member at the same
       // index in the first: it adds only what it has beyond that one.
       const earlier = alternate ? this.firstReading.get(`${d.num} ${d.offset} ${i}`) : undefined;
-      const member: Definition = { num, gen: 0, value, offset: d.offset, order: d.order + (i + 1) / (pairs.length + 2), hidden: d.hidden || alternate, container: d, index: i, ...(odd ? { undecodable: true } : {}), ...(earlier ? { alternateOf: earlier } : {}) };
+      const member: Definition = { num, gen: 0, value, offset: d.offset, order: d.order + (i + 1) / (pairs.length + 2), hidden: d.hidden || alternate, container: d, index: i, ...(odd ? { undecodable: true } : {}), ...(earlier ? { alternateOf: earlier } : {}), ...(irregular ? { irregular: true } : {}), ...(digits ? { digits } : {}), ...(plain ? { plain } : {}) };
       this.addDefinition(member);
       if (!alternate) this.firstReading.set(`${d.num} ${d.offset} ${i}`, member);
-      if (alternateValue !== undefined) this.addDefinition({ ...member, value: alternateValue, hidden: true, undecodable: false, alternateOf: member });
+      if (alternateValue !== undefined) this.addDefinition({ ...member, value: alternateValue, hidden: true, undecodable: false, alternateOf: member, syntax: true });
       if (odd) {
         this.undecodable.add(num);
         this.repaired = true;
@@ -1262,11 +1568,13 @@ export class Reader {
 
   /** The definition of object `num` in force: the one the cross-reference chain gives, else the latest in file order. */
   inForce(num: number): Definition | undefined {
-    const cached = this.inForceCache.get(num);
-    if (cached !== undefined) return cached ?? undefined;
-    const found = this.findInForce(num);
-    this.inForceCache.set(num, found ?? null);
-    return found;
+    let found = this.inForceCache.get(num);
+    if (found === undefined) {
+      found = this.findInForce(num) ?? null;
+      this.inForceCache.set(num, found);
+    }
+    if (!this.quiet && this.repairing.has(num)) this.repaired = true;
+    return found ?? undefined;
   }
 
   private findInForce(num: number): Definition | undefined {
@@ -1281,11 +1589,34 @@ export class Reader {
         const members = list.filter((d) => d.container && d.container.num === e.stream && d.index === e.index);
         if (members.length > 0) return members.reduce((a, b) => (b.container!.order > a.container!.order ? b : a));
       }
-      if (list.length > 0) this.repaired = true;
+      if (list.length > 0) this.repairing.add(num);
     }
     const visible = list.filter((d) => !d.hidden);
     const pool = visible.length > 0 ? visible : list;
     return pool.length > 0 ? pool.reduce((a, b) => (b.order >= a.order ? b : a)) : undefined;
+  }
+
+  /**
+   * Whether the definition of object `num` in force is the one an in-use entry of the cross-reference chain
+   * leads to (not one chosen by file order, for an object the chain does not list or lists elsewhere).
+   */
+  listedInForce(num: number): boolean {
+    const e = this.entries.get(num);
+    const d = this.inForce(num);
+    if (!e || !d || e.type === 0) return false;
+    if (e.type === 1) return d.num === num && (this.defsAt.get(e.offset) === d || (this.headerOffset > 0 && this.defsAt.get(e.offset + this.headerOffset) === d));
+    return d.container !== undefined && d.container.num === e.stream && d.index === e.index;
+  }
+
+  /**
+   * The generation the in-use cross-reference entry of `num` gives: 0 for an object in an object stream;
+   * undefined for no entry, a free one, or one whose fields are not written in 10 and 5 digits.
+   */
+  entryGeneration(num: number): number | undefined {
+    const e = this.entries.get(num);
+    if (!e || e.type === 0) return undefined;
+    if (e.type === 2) return 0;
+    return e.odd ? undefined : e.gen;
   }
 
   /** `v` with references followed to the definitions in force; null for a missing object, a loop or a chain longer than maxDepth. */

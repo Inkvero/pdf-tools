@@ -15,11 +15,20 @@ export class PdfName {
 /** A literal or hex string; its bytes are decoded only when they are needed (metadata). */
 export class PdfString {
   private readonly decode: () => Uint8Array;
-  constructor(decode: () => Uint8Array) {
+  private readonly check: (() => boolean) | undefined;
+  /** How many bytes it is written in, between its delimiters: at least as many as it decodes to. */
+  readonly written: number;
+  constructor(decode: () => Uint8Array, irregular?: () => boolean, written = 0) {
     this.decode = decode;
+    this.check = irregular;
+    this.written = written;
   }
   bytes(): Uint8Array {
     return this.decode();
+  }
+  /** Whether it is written outside its written form, which readers may decode differently (see lexer.ts). */
+  irregular(): boolean {
+    return this.check?.() ?? false;
   }
 }
 

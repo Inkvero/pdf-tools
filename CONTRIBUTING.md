@@ -38,6 +38,7 @@ Some tests compare the results with other PDF readers, and some test files are w
 - [qpdf](https://qpdf.sourceforge.io/) counts pages, lists every object as JSON, and writes linearised, object-stream and encrypted test files.
 - [Poppler](https://poppler.freedesktop.org/)'s `pdfinfo` counts pages.
 - pdf.js (a development dependency) counts pages and finds attachments and scripts.
+- saxes (a development dependency) is the reference for the well-formedness check of embedded XML files.
 
 Install qpdf and Poppler with your package manager (`brew install qpdf poppler`, `apt-get install qpdf poppler-utils`). When one is missing, the tests that need it are skipped; in CI (when the `CI` environment variable is set) a missing tool fails them instead.
 

@@ -25,11 +25,21 @@ export interface PdfObject {
 /** Objects stored in one object stream. */
 export interface ObjectStream {
   num: number;
-  members: { num: number; body: string }[];
+  /** The members; `unlisted` ones get no cross-reference entry (free, or shadowed by an object of the same number). */
+  members: { num: number; body: string; unlisted?: boolean }[];
+  /** Written before the header of numbers (for tests of what may stand there). */
+  prefix?: string;
+  /** The separator after each number of the header (one space by default), and what ends the header (an LF). */
+  separator?: string;
+  headerEnd?: string;
   /** Write the stream without compression. */
   plain?: boolean;
   /** Leave out `/Type /ObjStm` (readers that follow the cross-reference stream read it all the same). */
   untyped?: boolean;
+  /** Further entries of the stream dictionary. */
+  extra?: string;
+  /** Leave out the end of the Flate data (its checksum): readers inflate it as far as it goes. */
+  cut?: boolean;
 }
 
 export interface Section {
@@ -43,6 +53,8 @@ export interface Section {
   predictor?: boolean;
   /** Text written verbatim after the objects and before the cross-reference section. */
   junk?: string;
+  /** Leave out the end of the cross-reference stream's Flate data (its checksum). */
+  cutXref?: boolean;
 }
 
 export interface BuildOptions extends Section {
@@ -111,15 +123,16 @@ function writeSection(w: Writer, section: Section, crypt: Encryption | undefined
     s.members.forEach((m, index) => {
       // Objects inside an object stream are not encrypted on their own: the stream is.
       const member = `${plainStrings(m.body)}\n`;
-      header += `${m.num} ${body.length} `;
+      header += `${m.num}${s.separator ?? ' '}${body.length}${s.separator ?? ' '}`;
       body += member;
-      w.offsets.set(m.num, { type: 2, stream: s.num, index });
+      if (!m.unlisted) w.offsets.set(m.num, { type: 2, stream: s.num, index });
     });
-    header += '\n';
+    header = `${s.prefix ?? ''}${header}${s.headerEnd ?? '\n'}`;
     const raw = latin1(header + body);
     let data = s.plain ? raw : flate(raw);
+    if (s.cut) data = data.subarray(0, data.length - 4);
     if (crypt) data = crypt.stream(s.num, 0, data);
-    const at = push(w, `${s.num} 0 obj\n<< ${s.untyped ? '' : '/Type /ObjStm '}/N ${s.members.length} /First ${header.length}${s.plain ? '' : ' /Filter /FlateDecode'} /Length ${data.length} >>\nstream\n`);
+    const at = push(w, `${s.num} 0 obj\n<< ${s.untyped ? '' : '/Type /ObjStm '}/N ${s.members.length} /First ${header.length}${s.plain ? '' : ' /Filter /FlateDecode'}${s.extra ? ` ${s.extra}` : ''} /Length ${data.length} >>\nstream\n`);
     push(w, data);
     push(w, '\nendstream\nendobj\n');
     w.offsets.set(s.num, { type: 1, offset: at, gen: 0 });
@@ -199,7 +212,8 @@ function writeSection(w: Writer, section: Section, crypt: Encryption | undefined
     parms = ` /DecodeParms << /Predictor 12 /Columns ${rowWidth} >>`;
   }
   const index = prev === undefined ? '' : ` /Index [${listed.map((n) => `${n} 1`).join(' ')}]`;
-  const compressed = flate(data);
+  const whole = flate(data);
+  const compressed = section.cutXref ? whole.subarray(0, whole.length - 4) : whole;
   push(w, `${num} 0 obj\n<< /Type /XRef /Size ${num + 1} /W [1 4 2]${index} /Filter /FlateDecode${parms} ${trailer} /Length ${compressed.length} >>\nstream\n`);
   push(w, compressed);
   push(w, `\nendstream\nendobj\nstartxref\n${at}\n%%EOF\n`);
@@ -250,6 +264,7 @@ export interface DocParts {
   objectStreams?: ObjectStream[];
   xref?: Section['xref'];
   predictor?: boolean;
+  cutXref?: boolean;
   trailer?: string;
   encrypt?: BuildOptions['encrypt'];
   /** Put the catalog, the page tree and the page into an object stream (number 50). */
@@ -274,6 +289,7 @@ export function doc(parts: DocParts = {}): Uint8Array {
     objectStreams,
     xref: parts.xref ?? (objectStreams.length ? 'stream' : 'table'),
     predictor: parts.predictor,
+    cutXref: parts.cutXref,
     trailer: parts.trailer,
     encrypt: parts.encrypt,
     version: parts.version,
