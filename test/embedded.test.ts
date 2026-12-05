@@ -683,13 +683,13 @@ describe('the XMP declaration', () => {
   });
 
   it('a declaration without the file', async () => {
-    const r = await report(doc({ catalog: '/Metadata 9 0 R', objects: [{ num: 9, dict: '/Type /Metadata /Subtype /XML', stream: invoiceXmp() }] }));
+    const r = await report(doc({ catalog: '/Metadata 9 0 R', objects: [{ num: 9, dict: '/Type /Metadata /Subtype /XML', stream: Buffer.from(invoiceXmp(), 'utf8') }] }));
     expect(r.files).toEqual({ files: [], complete: true });
     expect(r.eInvoice).toEqual(claim(FACTUR));
   });
 
   it('a metadata stream with a second definition: the one in force is read; the files are not affected', async () => {
-    const updated = appendUpdate(invoiceDoc(FACTUR), { objects: [{ num: 12, dict: '/Type /Metadata /Subtype /XML', stream: invoiceXmp({ props: { DocumentFileName: 'other.xml' } }) }] });
+    const updated = appendUpdate(invoiceDoc(FACTUR), { objects: [{ num: 12, dict: '/Type /Metadata /Subtype /XML', stream: Buffer.from(invoiceXmp({ props: { DocumentFileName: 'other.xml' } }), 'utf8') }] });
     const r = await report(updated);
     expect(r.eInvoice?.documentFileName).toBe('other.xml');
     expect(r.files.complete).toBe(true);
@@ -2016,6 +2016,18 @@ describe('the end of the file: startxref, its number, %%EOF, at most one end of 
     const at = t.lastIndexOf('startxref');
     const r = await report(latin1(`${t.slice(0, at)}startxref\n${/startxref\n(\d+)/.exec(t.slice(at))![1]}\n%startxref\n9\n%%EOF\n`));
     expect(r.files.complete).toBe(false);
+  });
+});
+
+describe('the e-invoice declaration of a packet that is not well-formed by its encoding', () => {
+  it('a byte that is not UTF-8 in the packet: no e-invoice, though the metadata reads as before', async () => {
+    const xmp = invoiceXmp({ props: { DocumentType: 'INVOICE', DocumentFileName: 'facture\u00e9.xml', Version: '1.0', ConformanceLevel: 'EN 16931' } });
+    const utf8 = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], xmp }));
+    expect(utf8.eInvoice?.documentFileName).toBe('facture\u00e9.xml');
+    const latin = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], xmp: new Uint8Array(Buffer.from(xmp, 'latin1')) }));
+    expect(latin.eInvoice).toBeNull();
+    expect(latin.inspection.metadata.xmp).toBe(true);
+    expect(latin.inspection.pdfa).toEqual(utf8.inspection.pdfa);
   });
 });
 

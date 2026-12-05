@@ -56,8 +56,8 @@ export interface Attachment {
 
 export interface AttachmentDocOptions {
   attachments: Attachment[];
-  /** The XMP packet, or none. */
-  xmp?: string | null;
+  /** The XMP packet (text, written in UTF-8; or its bytes), or none. */
+  xmp?: string | Uint8Array | null;
   /** File specifications, the name tree and the /AF array in an object stream (with a cross-reference stream). */
   objectStream?: boolean;
   xref?: 'table' | 'stream';
@@ -125,7 +125,8 @@ export function attachmentDoc(o: AttachmentDocOptions): Uint8Array {
   if (!o.noNames) catalog += ' /Names << /EmbeddedFiles 10 0 R >>';
   if (!o.noAF) catalog += ' /AF 11 0 R';
   if (o.xmp !== null && o.xmp !== undefined) {
-    objects.push({ num: 12, dict: '/Type /Metadata /Subtype /XML', stream: o.xmp });
+    // Written in UTF-8, as producers write XMP.
+    objects.push({ num: 12, dict: '/Type /Metadata /Subtype /XML', stream: typeof o.xmp === 'string' ? new Uint8Array(Buffer.from(o.xmp, 'utf8')) : o.xmp });
     catalog += ' /Metadata 12 0 R';
   }
   const parts: DocParts = {
