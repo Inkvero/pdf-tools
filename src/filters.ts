@@ -104,36 +104,13 @@ export function inflateWhole(data: Uint8Array, work: Work): Uint8Array {
  * stream of the file structure already decoded within the budget, so not counted against it again. qpdf warns
  * about data that ends before its checksum; other readers read it as far as it goes.
  */
-export function flateIsWhole(data: Uint8Array, bound: number, decoded?: Uint8Array): boolean {
-  // Most often the data ends with the Adler-32 checksum of what it decodes to: then it is whole, without inflating
-  // it again. (Otherwise inflated again, to tell data cut short from bytes after the stream.)
-  if (decoded && data.length >= 6) {
-    const end = data.length;
-    const stored = ((data[end - 4] << 24) | (data[end - 3] << 16) | (data[end - 2] << 8) | data[end - 1]) >>> 0;
-    if (stored === adler32(decoded)) return true;
-  }
+export function flateIsWhole(data: Uint8Array, bound: number): boolean {
   try {
     inflateSync(data, { maxOutputLength: Math.max(1, bound) });
     return true;
   } catch {
     return false;
   }
-}
-
-/** The Adler-32 checksum of `data` (RFC 1950). */
-function adler32(data: Uint8Array): number {
-  let a = 1;
-  let b = 0;
-  for (let i = 0; i < data.length; ) {
-    const end = Math.min(data.length, i + 5552);
-    for (; i < end; i += 1) {
-      a += data[i];
-      b += a;
-    }
-    a %= 65521;
-    b %= 65521;
-  }
-  return ((b << 16) | a) >>> 0;
 }
 
 function lzw(data: Uint8Array, earlyChange: number, work: Work): Uint8Array {

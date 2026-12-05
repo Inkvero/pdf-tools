@@ -1482,11 +1482,9 @@ export class Reader {
     this.largestDecoded = Math.max(this.largestDecoded, data.length);
     // Flate data that is not one whole zlib stream: qpdf warns when it reads the stream. (An encrypted file is
     // never complete, so its data is not looked at again.)
-    const filters = filtersOf(dict, (v) => this.resolve(v));
-    const flated = filters.names[0] === 'FlateDecode' || filters.names[0] === 'Fl';
-    // (The data decoded is what the Flate data inflates to when Flate is the only filter, without parameters.)
-    const plain = filters.names.length === 1 && filters.parms[0] === undefined;
-    if (!this.security && flated && !flateIsWhole(raw, 2 * data.length + 1024, plain ? data : undefined)) this.objectStreamForm = true;
+    const firstFilter = filtersOf(dict, (v) => this.resolve(v)).names[0];
+    const flated = firstFilter === 'FlateDecode' || firstFilter === 'Fl';
+    if (!this.security && flated && !flateIsWhole(raw, 2 * data.length + 1024)) this.objectStreamForm = true;
     const pairs: [number, number][] = [];
     let at = 0;
     for (let i = 0; i < n; i += 1) {

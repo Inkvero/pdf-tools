@@ -470,17 +470,17 @@ export class Lexer {
     // canonical form is noted on the way: space, LF and CR in runs of at most MAX_SPACE, short comments
     let form = 0;
     for (;;) {
-      let run = 0;
+      // (A run longer than MAX_SPACE, or any other white space byte in it, is outside the form.)
+      const run = i;
       while (i < b.length && CLASS[b[i]] === 1) {
         const c = b[i];
-        if (c === 0x20 || c === 0x0a || c === 0x0d) {
-          if (++run > MAX_SPACE) form |= FORM_GAP;
-        } else {
+        if (c !== 0x20 && c !== 0x0a && c !== 0x0d) {
           form |= FORM_GAP;
           if (c === 0x00 || c === 0x0c) odd.space = true;
         }
         i += 1;
       }
+      if (i - run > MAX_SPACE) form |= FORM_GAP;
       if (b[i] !== 0x25) break;
       const end = commentEnd(b, i);
       if (end - i >= SCAN_CHECK) this.work.checkpoint();

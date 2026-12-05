@@ -39,14 +39,15 @@ export function plainNumber(b: Uint8Array, from: number, to: number): boolean {
   let i = from;
   if (b[i] === 0x2d) i += 1;
   const intStart = i;
-  while (i < to && isDigit(b[i])) i += 1;
+  let c = b[i];
+  while (i < to && c >= 0x30 && c <= 0x39) c = b[++i];
   const intEnd = i;
   if (intEnd - intStart > 1 && b[intStart] === 0x30) return false;
   if (i === to) return intEnd > intStart;
-  if (b[i] !== 0x2e) return false;
-  i += 1;
-  const fracStart = i;
-  while (i < to && isDigit(b[i])) i += 1;
+  if (c !== 0x2e) return false;
+  const fracStart = ++i;
+  c = b[i];
+  while (i < to && c >= 0x30 && c <= 0x39) c = b[++i];
   return i === to && i > fracStart;
 }
 
