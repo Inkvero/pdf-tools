@@ -116,7 +116,7 @@ function further(trailer: string, body = ''): Uint8Array {
   return new Uint8Array(Buffer.concat([bytes, object, latin1(section)]));
 }
 
-/** The update alone: complete (the control for the three files below). */
+/** The update alone: complete (the control for the two files below). */
 export const furtherUpdate = (): Uint8Array => further('');
 
 /** The update's trailer names the table before it as its cross-reference stream (/XRefStm). */
