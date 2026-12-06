@@ -903,7 +903,7 @@ function* describeSpecs(w: Walk, specs: Spec[], listed: Map<PdfDict, string[]>, 
  *   that rebuilds the file by scanning takes the last one);
  * - every older definition is a dictionary, not a stream, not in an object stream, not hidden, under the
  *   generation of the one in force, and listed as in use at its very offset by an earlier section of the chain,
- *   in a file without hybrid-reference sections (a table with /XRefStm);
+ *   in a file whose every cross-reference section is a table without /XRefStm;
  * - no older definition has /Names or /AF at all (a reader that falls back to it finds no file);
  * - apart from /Names, /AF and /Metadata, every older definition has the keys of the one in force, each once,
  *   with equal values (the same pages): numbers, booleans, null, names and words alike, strings by their bytes,

@@ -97,8 +97,21 @@ const keys = (count: number): string => Array.from({ length: count }, (_, i) => 
 
 const same = (n: number): string[] => Array.from({ length: n }, () => catalog());
 
+/** A catalog entry whose value is a dictionary of `count` numbers (with /Type, /Pages and the entry, `count + 3` values). */
+const nested = (count: number): string => `/Extra << ${Array.from({ length: count }, (_, i) => `/N${i} 0`).join(' ')} >>`;
+
 /** A string of `count` bytes written as hex, as the value of a catalog entry. */
 const hex = (count: number): string => `/Extra <${'41'.repeat(count)}>`;
+
+/** The accepted file with one more update that only names a cross-reference stream that is not there (/XRefStm 0). */
+export function namesMissingStream(): Uint8Array {
+  const bytes = updated();
+  const num = 40;
+  const object = latin1(`${num} 0 obj\nnull\nendobj\n`);
+  const table = bytes.length + object.length;
+  const section = `xref\n${num} 1\n${String(bytes.length).padStart(10, '0')} 00000 n \ntrailer\n<< /Size ${num + 1} /Root 1 0 R /Prev ${lastStartxref(bytes)} /XRefStm 0 >>\nstartxref\n${table}\n%%EOF\n`;
+  return new Uint8Array(Buffer.concat([bytes, object, latin1(section)]));
+}
 
 /**
  * The accepted file with one more update that changes no object and is written as a hybrid-reference section: a
@@ -122,6 +135,13 @@ export function hybridUpdated(): Uint8Array {
 /** Files in the accepted form: complete. */
 export const ACCEPTED: UpdateCase[] = [
   {
+    name: 'a nested dictionary that takes the values compared to 4096',
+    bytes: () => updated({ older: [catalog(nested(4093))], newest: catalog(`${nested(4093)} ${ATTACHED}`) }),
+    complete: true,
+    single: () => single(nested(4093)),
+    structure: { revisions: 2, shadowedObjects: 1 },
+  },
+  {
     name: '4096 keys compared',
     bytes: () => updated({ older: [catalog(keys(4094))], newest: catalog(`${keys(4094)} ${ATTACHED}`) }),
     complete: true,
@@ -140,13 +160,6 @@ export const ACCEPTED: UpdateCase[] = [
     bytes: () => updated(),
     complete: true,
     single: () => single(),
-    structure: { revisions: 2, shadowedObjects: 1 },
-  },
-  {
-    name: 'written with cross-reference streams',
-    bytes: () => updated({ xref: 'stream' }),
-    complete: true,
-    single: () => single('', [], 'stream'),
     structure: { revisions: 2, shadowedObjects: 1 },
   },
   {
@@ -213,6 +226,34 @@ export const ACCEPTED: UpdateCase[] = [
 
 /** Files that differ from one in the accepted form in one point: not complete, as before. */
 export const REFUSED: UpdateCase[] = [
+  {
+    name: 'written with cross-reference streams',
+    bytes: () => updated({ xref: 'stream' }),
+    complete: false,
+    single: () => single('', [], 'stream'),
+    structure: { revisions: 2, shadowedObjects: 1 },
+  },
+  {
+    name: 'the update alone written with a cross-reference stream',
+    bytes: () => appendUpdate(buildPdf({ objects: [{ num: 1, body: catalog() }, ...PAGES] }), { objects: [{ num: 1, body: catalog(ATTACHED) }, ...ATTACHMENT], xref: 'stream' }),
+    complete: false,
+    single: () => single(),
+    structure: { revisions: 2, shadowedObjects: 1, xrefStreams: true },
+  },
+  {
+    name: 'a nested dictionary that takes the values compared to 4097',
+    bytes: () => updated({ older: [catalog(nested(4094))], newest: catalog(`${nested(4094)} ${ATTACHED}`) }),
+    complete: false,
+    single: () => single(nested(4094)),
+    structure: { revisions: 2, shadowedObjects: 1 },
+  },
+  {
+    name: 'strings written in 98304 bytes compared, most of them in the older catalog',
+    bytes: () => updated({ older: [catalog(hex(32768))], newest: catalog(`/Extra (${'A'.repeat(32768)}) ${ATTACHED}`) }),
+    complete: false,
+    single: () => single(hex(32768)),
+    structure: { revisions: 2, shadowedObjects: 1 },
+  },
   {
     name: 'an array one item longer in the catalog in force',
     bytes: () => updated({ older: [catalog('/Extra [1]')], newest: catalog(`/Extra [1 2] ${ATTACHED}`) }),

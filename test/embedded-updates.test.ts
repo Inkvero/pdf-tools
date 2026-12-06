@@ -5,7 +5,8 @@
 // and that the rule changes nothing but `complete`. Every file is made in code (see support/updates.ts).
 
 import { open, type EmbeddedFiles, type Inspection, type Metadata } from '../src/index.ts';
-import { ACCEPTED, hybridUpdated, NAME, REFUSED, type UpdateCase } from './support/updates.ts';
+import { appendUpdate } from './support/build.ts';
+import { ACCEPTED, hybridUpdated, namesMissingStream, NAME, REFUSED, type UpdateCase } from './support/updates.ts';
 
 interface Report {
   files: EmbeddedFiles;
@@ -37,10 +38,17 @@ describe('an update that rewrites the catalog otherwise: not complete', () => {
   for (const c of REFUSED) it(`${c.complete ? 'complete' : 'not complete'}: ${c.name}`, () => check(c));
 });
 
-describe('an update written as a hybrid-reference section', () => {
-  it('not complete: the catalog has two definitions in a file with /XRefStm', async () => {
-    const r = await report(hybridUpdated());
-    expect(r.files.files.map((f) => f.name)).toEqual([NAME]);
-    expect(r.files.complete).toBe(false);
-  });
+describe('a cross-reference table that names a cross-reference stream (/XRefStm)', () => {
+  const cases: [string, () => Uint8Array][] = [
+    ['in the newest revision', hybridUpdated],
+    ['in a middle revision', () => appendUpdate(hybridUpdated(), { objects: [{ num: 41, body: 'null' }] })],
+    ['that is not there', namesMissingStream],
+  ];
+  for (const [name, bytes] of cases) {
+    it(`not complete: ${name}`, async () => {
+      const r = await report(bytes());
+      expect(r.files.files.map((f) => f.name)).toEqual([NAME]);
+      expect(r.files.complete).toBe(false);
+    });
+  }
 });
