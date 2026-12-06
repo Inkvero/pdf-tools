@@ -23,7 +23,7 @@ import { inflateWhole } from './filters.ts';
 import { plainIntegers, type Definition, type Reader } from './reader.ts';
 import { plainText, printableAscii, stringBytes, textOf } from './text.ts';
 import type { EmbeddedFile, EmbeddedFiles } from './types.ts';
-import { isName, PdfDict, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
+import { isName, PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import { checkXml } from './xml.ts';
 
 /** Nodes visited between two yields. */
@@ -57,6 +57,15 @@ const MAX_ENTRIES = 1000;
 
 /** The text a report may carry however small the file, in characters (see describeSpecs). */
 const MIN_REPORT_TEXT = 1 << 20;
+
+/** The most definitions of the catalog that may stay complete (see olderCatalogsAllowed). */
+const MAX_CATALOG_DEFINITIONS = 8;
+/** The most values compared between the catalog in force and its older definitions, all of them together. */
+const MAX_CATALOG_NODES = 4096;
+/** The most bytes of strings, as written, compared between the catalog in force and its older definitions. */
+const MAX_CATALOG_STRING_BYTES = 65536;
+/** The keys an older catalog may lack or have otherwise: what an update adds to attach a file, and the XMP. */
+const CATALOG_UPDATE_KEYS = ['Names', 'AF', 'Metadata'];
 
 /** Whether a media type is XML: `text/xml`, `application/xml`, or a type with the `+xml` suffix. */
 const isXmlType = (type: string | null): boolean => {
@@ -886,6 +895,102 @@ function* describeSpecs(w: Walk, specs: Spec[], listed: Map<PdfDict, string[]>, 
 }
 
 /**
+ * Whether object `num`, read with more than one definition (`defs`, further readings left out), still has one
+ * reading for the description: it is the catalog, and an incremental update rewrote it only to attach files, the
+ * way some invoice toolkits save a file and then add its invoice. Every point must hold:
+ * - it is the catalog the newest trailer's /Root names, with at most MAX_CATALOG_DEFINITIONS definitions;
+ * - the definition in force is the one the cross-reference chain lists, and the last one in the file (a reader
+ *   that rebuilds the file by scanning takes the last one);
+ * - every older definition is a dictionary, not a stream, not in an object stream, not hidden, under the
+ *   generation of the one in force, and listed as in use at its very offset by an earlier section of the chain,
+ *   in a file whose every cross-reference section is a table and whose trailers have no /XRefStm;
+ * - no older definition has /Names or /AF at all (a reader that falls back to it finds no file);
+ * - apart from /Names, /AF and /Metadata, every older definition has the keys of the one in force, each once,
+ *   with equal values (the same pages): numbers, booleans, null, names and words alike, strings by their bytes,
+ *   references by number and generation, arrays item by item, dictionaries entry by entry in order (none with a
+ *   stream), nested no deeper than maxDepth. The values compared, all older definitions together, are counted
+ *   with those still waiting to be compared: past MAX_CATALOG_NODES, no. So are the bytes the strings compared
+ *   are written in, before any is decoded: past MAX_CATALOG_STRING_BYTES, no.
+ * A reader that reads an older definition then shows fewer files than the report, never others.
+ */
+function* olderCatalogsAllowed(w: Walk, num: number, defs: Definition[]): Generator<void, boolean, void> {
+  const { reader, maxDepth, tick } = w;
+  const root = reader.newestTrailer?.get('Root');
+  if (!(root instanceof PdfRef) || root.num !== num) return false;
+  // The count first, before any comparison.
+  if (defs.length < 2 || defs.length > MAX_CATALOG_DEFINITIONS) return false;
+  const current = reader.inForce(num);
+  if (!current || !defs.includes(current) || !reader.listedInForce(num)) return false;
+  if (!(current.value instanceof PdfDict) || current.value.stream) return false;
+  for (const d of defs) {
+    if (d === current) continue;
+    if (d.order >= current.order) return false;
+    if (!(d.value instanceof PdfDict) || d.value.stream || d.container || d.hidden || d.gen !== current.gen) return false;
+    if (!reader.listedByEarlierSection(d)) return false;
+  }
+  // The keys of the definition in force, each once (but for the three an update may change).
+  const keys = new Map<string, PdfValue>();
+  for (const [k, v] of current.value.entries) {
+    if (tick()) yield;
+    if (CATALOG_UPDATE_KEYS.includes(k)) continue;
+    if (keys.has(k)) return false;
+    keys.set(k, v);
+  }
+  let nodes = 0;
+  let strings = 0;
+  const stack: { a: PdfValue; b: PdfValue; depth: number }[] = [];
+  for (const d of defs) {
+    if (d === current) continue;
+    const older = d.value as PdfDict;
+    const seen = new Set<string>();
+    for (const [k, v] of older.entries) {
+      if (tick()) yield;
+      if (k === 'Names' || k === 'AF') return false;
+      if (k === 'Metadata') continue;
+      const b = keys.get(k);
+      if (b === undefined || seen.has(k)) return false;
+      seen.add(k);
+      stack.push({ a: v, b, depth: 1 });
+      if (nodes + stack.length > MAX_CATALOG_NODES) return false;
+    }
+    if (seen.size !== keys.size) return false;
+    // Every pair taken from the stack is one value compared; what is on the stack is still to be counted.
+    while (stack.length > 0) {
+      if (tick()) yield;
+      const { a, b, depth } = stack.pop()!;
+      nodes += 1;
+      if (a === null || typeof a === 'boolean' || typeof a === 'number') {
+        if (a !== b) return false;
+      } else if (a instanceof PdfName) {
+        if (!(b instanceof PdfName) || a.name !== b.name) return false;
+      } else if (a instanceof PdfKeyword) {
+        if (!(b instanceof PdfKeyword) || a.word !== b.word) return false;
+      } else if (a instanceof PdfRef) {
+        if (!(b instanceof PdfRef) || a.num !== b.num || a.gen !== b.gen) return false;
+      } else if (a instanceof PdfString) {
+        if (!(b instanceof PdfString)) return false;
+        // What both are written in bounds the decoding: counted before a byte is decoded.
+        strings += a.written + b.written;
+        if (strings > MAX_CATALOG_STRING_BYTES) return false;
+        if (compareBytes(stringBytes(reader, a, d), stringBytes(reader, b, current)) !== 0) return false;
+      } else if (Array.isArray(a)) {
+        if (!Array.isArray(b) || a.length !== b.length || depth >= maxDepth) return false;
+        if (nodes + stack.length + a.length > MAX_CATALOG_NODES) return false;
+        for (let i = 0; i < a.length; i += 1) stack.push({ a: a[i], b: b[i], depth: depth + 1 });
+      } else {
+        if (!(b instanceof PdfDict) || a.stream || b.stream || a.entries.length !== b.entries.length || depth >= maxDepth) return false;
+        if (nodes + stack.length + a.entries.length > MAX_CATALOG_NODES) return false;
+        for (let i = 0; i < a.entries.length; i += 1) {
+          if (a.entries[i][0] !== b.entries[i][0]) return false;
+          stack.push({ a: a.entries[i][1], b: b.entries[i][1], depth: depth + 1 });
+        }
+      }
+    }
+  }
+  return true;
+}
+
+/**
  * What the readers list against what is described: annotations, listings, streams, the files counted, and one
  * reading of every object read.
  */
@@ -931,15 +1036,19 @@ function* checkAgreement(
     // (References under two generations: one is not the generation of the definition in force,
     // 'reference-generation'.)
     if (reader.inForce(num)?.gen !== gen || reader.entryGeneration(num) !== gen) incomplete('generation');
-    if (primary.length !== 1) {
+    // More than one: only a catalog that an update rewrote to attach a file (see olderCatalogsAllowed), read as
+    // the definition in force. (Every older definition is checked for the canonical form with every other
+    // definition in the file, above.)
+    if (primary.length !== 1 && !(yield* olderCatalogsAllowed(w, num, primary))) {
       incomplete('one-definition');
       continue;
     }
+    const def = primary.length === 1 ? primary[0] : reader.inForce(num)!;
     // (An undecodable definition is counted as unresolved: 'unresolved'.)
     // Written in the canonical form, within the windows and limits of every reader's tokenizer.
-    if (!canonicalDefinition(reader, primary[0])) incomplete('form');
+    if (!canonicalDefinition(reader, def)) incomplete('form');
     // The object stream that holds it: its data said to be in another file is not read by pdf.js.
-    const container = primary[0].container?.value;
+    const container = def.container?.value;
     // (A /Length that does not fit the data, or is not written in digits, is refused for every stream above.)
     if (container instanceof PdfDict && EXTERNAL_DATA.some((k) => has(container, k))) incomplete('object-stream');
   }

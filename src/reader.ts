@@ -1609,6 +1609,34 @@ export class Reader {
   }
 
   /**
+   * Whether every cross-reference section read, on the chain or not, is a table, and no trailer dictionary read,
+   * of a section or standing alone, has /XRefStm (whatever it leads to).
+   */
+  private tablesOnly(): boolean {
+    const table = (section: Section): boolean => section.kind === 'table' && section.hybrid === undefined && section.trailer !== undefined;
+    return this.sections.every(table) && this.chainSections.every(table) && !this.trailerDicts().some((t) => t.has('XRefStm'));
+  }
+
+  /**
+   * Whether a section of the cross-reference chain other than the one whose entry is in force lists `def` as in
+   * use (type 1) at exactly its offset: a definition an earlier revision wrote and listed, not one found by
+   * scanning. Offsets are matched exactly, as in a file whose header is at byte 0. Only in a file whose every
+   * cross-reference section is a table and whose trailers have no /XRefStm.
+   */
+  listedByEarlierSection(def: Definition): boolean {
+    if (def.container) return false;
+    // Tables only: with a cross-reference stream, or a table that names one (/XRefStm, whatever it leads to), a
+    // revision may have two listings, and readers differ on which they take.
+    if (!this.tablesOnly()) return false;
+    const current = this.entries.get(def.num);
+    for (const section of this.chainSections) {
+      const e = section.entries.get(def.num);
+      if (e && e !== current && e.type === 1 && e.offset === def.offset && this.defsAt.get(e.offset) === def) return true;
+    }
+    return false;
+  }
+
+  /**
    * The generation the in-use cross-reference entry of `num` gives: 0 for an object in an object stream;
    * undefined for no entry, a free one, or one whose fields are not written in 10 and 5 digits.
    */
