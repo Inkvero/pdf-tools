@@ -208,8 +208,10 @@ is not a proof about every reader.
 conservative. These fine files report `complete: false`: **encrypted files** (their files are still listed,
 decrypted; PDF/A forbids encryption), files with bytes before `%PDF-` or after the final `%%EOF` and its end of
 line, files with syntax outside the one form anywhere (also in objects the description does not read), attachments
-stored with a filter other than Flate, **signed or incrementally updated files whose update rewrites the catalog, the `/Names` dictionary, a file
-specification or anything else the description reads**, files that needed repair, and files that embed an
+stored with a filter other than Flate, **signed or incrementally updated files whose update rewrites the `/Names` dictionary, a file
+specification or anything else the description reads** (an update that only adds `/Names` and `/AF` to a catalog
+that had neither, and may change its `/Metadata`, is allowed: see
+[docs/api.md](docs/api.md#embeddedfiles) for the exact form), files that needed repair, and files that embed an
 uncompressed PDF (its own objects are found in the stream data, as a rebuilding reader would find them).
 
 Each stream is decoded and checked once, however many file specifications give it, under `maxStreamBytes` and

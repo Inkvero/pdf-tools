@@ -342,6 +342,18 @@ it, each `/EF` dictionary and stream, and every object a value used is referred 
 
 - has one definition only, is the one an in-use cross-reference entry leads to, and the references to it, its
   header and its entry give one generation (0 for a member of an object stream);
+- the one exception is the catalog of a file whose incremental updates rewrote it only to attach files, as some
+  invoice toolkits save a document and then add its invoice. The catalog may then have up to 8 definitions when
+  every one of these holds: the definition in force is the one the cross-reference chain lists and the last one
+  in the file; every older definition is a dictionary (not a stream), not in an object stream, under the same
+  generation, and listed as in use at its exact offset by an earlier cross-reference section; no older
+  definition has a `/Names` or an `/AF` key at all (also not one with the value `null`, nor a `/Names` of
+  destinations only); and apart from `/Names`, `/AF` and `/Metadata`, every older definition has the same keys as
+  the one in force, each once, with equal values (numbers, names, strings by their bytes, references by number
+  and generation, arrays item by item, dictionaries entry by entry in the same order), at most 4 096 values
+  compared in all. A reader that falls back to an older catalog then finds no file and the same pages: it shows
+  fewer files than the report, never others. Any other object read with more than one definition, also when an
+  update writes it again unchanged, keeps the report not complete;
 - if it lies in an object stream, that stream does not say its data is in another file, and has a `/Length` that
   fits its data.
 
@@ -429,7 +441,10 @@ Files that are fine but report `complete: false` by these rules, so that a calle
 - a file whose embedded files are stored with a filter other than `/FlateDecode` (ASCIIHex, ASCII85, LZW,
   RunLength, a chain);
 - a file with an incremental update that rewrites anything the description reads (a signature, or an edit by some
-  invoice toolkits, often rewrites the catalog): the object then has two definitions;
+  invoice toolkits): the object then has two definitions. An update that only adds `/Names` and `/AF` (and may
+  change `/Metadata`) to a catalog that had neither is the exception above; an update that adds, removes or
+  changes any other key of the catalog (as a signature that adds `/AcroForm` does), an older catalog with `/Names`
+  or `/AF`, and an update that rewrites any other object the description reads keep the report not complete;
 - a file that needed repair, for example one whose stream lengths are wrong;
 - a file written with syntax outside the one form anywhere, also in objects the description does not read (an
   unusual string escape in a font name, a stream `/Length` that is one byte short, 19-byte cross-reference entries);
