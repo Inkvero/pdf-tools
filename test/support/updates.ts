@@ -33,6 +33,9 @@ const ATTACHMENT: PdfObject[] = [
   { num: 21, dict: `/Type /EmbeddedFile /Subtype /text#2Fxml /Params << /Size ${XML.length} >> /Filter /FlateDecode`, stream: flate(XML) },
 ];
 
+/** The catalog's /Names given by reference. */
+const NAMES: PdfObject = { num: 9, body: '<< /EmbeddedFiles 10 0 R >>' };
+
 /** An XMP stream: with the Factur-X declaration, or (`plain`) with the PDF/A identification only. */
 const xmpObject = (num: number, plain = false): PdfObject => ({
   num,
@@ -317,11 +320,40 @@ export const REFUSED: UpdateCase[] = [
     structure: { revisions: 2, shadowedObjects: 1 },
   },
   {
-    name: 'a nested dictionary with its keys in another order',
-    bytes: () => updated({ older: [catalog('/ViewerPreferences << /Direction /L2R /DisplayDocTitle true >>')], newest: catalog(`/ViewerPreferences << /DisplayDocTitle true /Direction /L2R >> ${ATTACHED}`) }),
+    name: 'a name with another value',
+    bytes: () => updated({ older: [catalog('/PageLayout /OneColumn')], newest: catalog(`/PageLayout /SinglePage ${ATTACHED}`) }),
     complete: false,
-    single: () => single('/ViewerPreferences << /DisplayDocTitle true /Direction /L2R >>'),
+    single: () => single('/PageLayout /SinglePage'),
     structure: { revisions: 2, shadowedObjects: 1 },
+  },
+  {
+    name: 'a nested dictionary with its keys in another order',
+    bytes: () => updated({ older: [catalog('/ViewerPreferences << /HideMenubar true /HideToolbar true >>')], newest: catalog(`/ViewerPreferences << /HideToolbar true /HideMenubar true >> ${ATTACHED}`) }),
+    complete: false,
+    single: () => single('/ViewerPreferences << /HideToolbar true /HideMenubar true >>'),
+    structure: { revisions: 2, shadowedObjects: 1 },
+  },
+  {
+    name: 'a further update that rewrites the /Names dictionary as it was',
+    bytes: () => appendUpdate(updated({ newest: catalog('/Names 9 0 R /AF 11 0 R'), last: [NAMES] }), { objects: [NAMES] }),
+    complete: false,
+    single: () => buildPdf({ objects: [{ num: 1, body: catalog('/Names 9 0 R /AF 11 0 R') }, ...PAGES, ...ATTACHMENT, NAMES] }),
+    structure: { revisions: 3, shadowedObjects: 2 },
+  },
+  {
+    name: 'the same with the /Names dictionary written once (control)',
+    bytes: () => updated({ newest: catalog('/Names 9 0 R /AF 11 0 R'), last: [NAMES] }),
+    complete: true,
+    single: () => buildPdf({ objects: [{ num: 1, body: catalog('/Names 9 0 R /AF 11 0 R') }, ...PAGES, ...ATTACHMENT, NAMES] }),
+    structure: { revisions: 2, shadowedObjects: 1 },
+  },
+  {
+    // The page tree is not read for the description: as with the catalog written once, the report is complete.
+    name: 'a further update that rewrites the page tree as it was (as with the catalog written once)',
+    bytes: () => appendUpdate(updated(), { objects: PAGES.filter((o) => o.num === 2) }),
+    complete: true,
+    single: () => single(),
+    structure: { revisions: 3, shadowedObjects: 2 },
   },
   {
     name: 'a reference under another generation',
