@@ -62,6 +62,8 @@ const MIN_REPORT_TEXT = 1 << 20;
 const MAX_CATALOG_DEFINITIONS = 8;
 /** The most values compared between the catalog in force and its older definitions, all of them together. */
 const MAX_CATALOG_NODES = 4096;
+/** The most bytes of strings, as written, compared between the catalog in force and its older definitions. */
+const MAX_CATALOG_STRING_BYTES = 65536;
 /** The keys an older catalog may lack or have otherwise: what an update adds to attach a file, and the XMP. */
 const CATALOG_UPDATE_KEYS = ['Names', 'AF', 'Metadata'];
 
@@ -900,12 +902,15 @@ function* describeSpecs(w: Walk, specs: Spec[], listed: Map<PdfDict, string[]>, 
  * - the definition in force is the one the cross-reference chain lists, and the last one in the file (a reader
  *   that rebuilds the file by scanning takes the last one);
  * - every older definition is a dictionary, not a stream, not in an object stream, not hidden, under the
- *   generation of the one in force, and listed as in use at its very offset by an earlier section of the chain;
+ *   generation of the one in force, and listed as in use at its very offset by an earlier section of the chain,
+ *   in a file without hybrid-reference sections (a table with /XRefStm);
  * - no older definition has /Names or /AF at all (a reader that falls back to it finds no file);
  * - apart from /Names, /AF and /Metadata, every older definition has the keys of the one in force, each once,
  *   with equal values (the same pages): numbers, booleans, null, names and words alike, strings by their bytes,
  *   references by number and generation, arrays item by item, dictionaries entry by entry in order (none with a
- *   stream). The values compared, all older definitions together, are counted: past MAX_CATALOG_NODES, no.
+ *   stream), nested no deeper than maxDepth. The values compared, all older definitions together, are counted
+ *   with those still waiting to be compared: past MAX_CATALOG_NODES, no. So are the bytes the strings compared
+ *   are written in, before any is decoded: past MAX_CATALOG_STRING_BYTES, no.
  * A reader that reads an older definition then shows fewer files than the report, never others.
  */
 function* olderCatalogsAllowed(w: Walk, num: number, defs: Definition[]): Generator<void, boolean, void> {
@@ -932,6 +937,7 @@ function* olderCatalogsAllowed(w: Walk, num: number, defs: Definition[]): Genera
     keys.set(k, v);
   }
   let nodes = 0;
+  let strings = 0;
   const stack: { a: PdfValue; b: PdfValue; depth: number }[] = [];
   for (const d of defs) {
     if (d === current) continue;
@@ -962,7 +968,11 @@ function* olderCatalogsAllowed(w: Walk, num: number, defs: Definition[]): Genera
       } else if (a instanceof PdfRef) {
         if (!(b instanceof PdfRef) || a.num !== b.num || a.gen !== b.gen) return false;
       } else if (a instanceof PdfString) {
-        if (!(b instanceof PdfString) || compareBytes(stringBytes(reader, a, d), stringBytes(reader, b, current)) !== 0) return false;
+        if (!(b instanceof PdfString)) return false;
+        // What both are written in bounds the decoding: counted before a byte is decoded.
+        strings += a.written + b.written;
+        if (strings > MAX_CATALOG_STRING_BYTES) return false;
+        if (compareBytes(stringBytes(reader, a, d), stringBytes(reader, b, current)) !== 0) return false;
       } else if (Array.isArray(a)) {
         if (!Array.isArray(b) || a.length !== b.length || depth >= maxDepth) return false;
         if (nodes + stack.length + a.length > MAX_CATALOG_NODES) return false;

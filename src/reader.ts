@@ -1611,10 +1611,13 @@ export class Reader {
   /**
    * Whether a section of the cross-reference chain other than the one whose entry is in force lists `def` as in
    * use (type 1) at exactly its offset: a definition an earlier revision wrote and listed, not one found by
-   * scanning. Offsets are matched exactly, as in a file whose header is at byte 0.
+   * scanning. Offsets are matched exactly, as in a file whose header is at byte 0. Never in a file with a
+   * hybrid-reference section.
    */
   listedByEarlierSection(def: Definition): boolean {
     if (def.container) return false;
+    // A hybrid-reference section has two listings for one revision: its cross-reference stream is no earlier section.
+    if (this.chainSections.some((section) => section.hybrid)) return false;
     const current = this.entries.get(def.num);
     for (const section of this.chainSections) {
       const e = section.entries.get(def.num);

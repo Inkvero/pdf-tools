@@ -92,10 +92,49 @@ export function relist(bytes: Uint8Array, num: number, nth: number): Uint8Array 
 /** `count` numbers in an array, as the value of a catalog entry. */
 const numbers = (count: number): string => `/Extra [${Array.from({ length: count }, () => '0').join(' ')}]`;
 
+/** `count` further catalog entries with a number each (with /Type and /Pages, `count + 2` keys are compared). */
+const keys = (count: number): string => Array.from({ length: count }, (_, i) => `/K${i} 0`).join(' ');
+
 const same = (n: number): string[] => Array.from({ length: n }, () => catalog());
+
+/** A string of `count` bytes written as hex, as the value of a catalog entry. */
+const hex = (count: number): string => `/Extra <${'41'.repeat(count)}>`;
+
+/**
+ * The accepted file with one more update that changes no object and is written as a hybrid-reference section: a
+ * table with an /XRefStm naming a cross-reference stream, which lists itself.
+ */
+export function hybridUpdated(): Uint8Array {
+  const bytes = updated();
+  const num = 40;
+  const at = bytes.length;
+  const row = Buffer.alloc(7);
+  row[0] = 1;
+  row.writeUInt32BE(at, 1);
+  const stream = flate(new Uint8Array(row));
+  const head = `${num} 0 obj\n<< /Type /XRef /Size ${num + 1} /W [1 4 2] /Index [${num} 1] /Filter /FlateDecode /Length ${stream.length} >>\nstream\n`;
+  const object = Buffer.concat([latin1(head), stream, latin1('\nendstream\nendobj\n')]);
+  const table = at + object.length;
+  const section = `xref\n${num} 1\n${String(at).padStart(10, '0')} 00000 n \ntrailer\n<< /Size ${num + 1} /Root 1 0 R /Prev ${lastStartxref(bytes)} /XRefStm ${at} >>\nstartxref\n${table}\n%%EOF\n`;
+  return new Uint8Array(Buffer.concat([bytes, object, latin1(section)]));
+}
 
 /** Files in the accepted form: complete. */
 export const ACCEPTED: UpdateCase[] = [
+  {
+    name: '4096 keys compared',
+    bytes: () => updated({ older: [catalog(keys(4094))], newest: catalog(`${keys(4094)} ${ATTACHED}`) }),
+    complete: true,
+    single: () => single(keys(4094)),
+    structure: { revisions: 2, shadowedObjects: 1 },
+  },
+  {
+    name: 'strings written in 65536 bytes compared',
+    bytes: () => updated({ older: [catalog(hex(16384))], newest: catalog(`${hex(16384)} ${ATTACHED}`) }),
+    complete: true,
+    single: () => single(hex(16384)),
+    structure: { revisions: 2, shadowedObjects: 1 },
+  },
   {
     name: 'the update adds /Names and /AF to the catalog',
     bytes: () => updated(),
@@ -174,6 +213,41 @@ export const ACCEPTED: UpdateCase[] = [
 
 /** Files that differ from one in the accepted form in one point: not complete, as before. */
 export const REFUSED: UpdateCase[] = [
+  {
+    name: 'an array one item longer in the catalog in force',
+    bytes: () => updated({ older: [catalog('/Extra [1]')], newest: catalog(`/Extra [1 2] ${ATTACHED}`) }),
+    complete: false,
+    single: () => single('/Extra [1 2]'),
+    structure: { revisions: 2, shadowedObjects: 1 },
+  },
+  {
+    name: 'an array one item longer in the older catalog',
+    bytes: () => updated({ older: [catalog('/Extra [1 2]')], newest: catalog(`/Extra [1] ${ATTACHED}`) }),
+    complete: false,
+    single: () => single('/Extra [1]'),
+    structure: { revisions: 2, shadowedObjects: 1 },
+  },
+  {
+    name: 'a nested dictionary with one more key in the catalog in force',
+    bytes: () => updated({ older: [catalog('/Extra << /A 1 >>')], newest: catalog(`/Extra << /A 1 /B 2 >> ${ATTACHED}`) }),
+    complete: false,
+    single: () => single('/Extra << /A 1 /B 2 >>'),
+    structure: { revisions: 2, shadowedObjects: 1 },
+  },
+  {
+    name: '4097 keys compared',
+    bytes: () => updated({ older: [catalog(keys(4095))], newest: catalog(`${keys(4095)} ${ATTACHED}`) }),
+    complete: false,
+    single: () => single(keys(4095)),
+    structure: { revisions: 2, shadowedObjects: 1 },
+  },
+  {
+    name: 'strings written in 65538 bytes compared',
+    bytes: () => updated({ older: [catalog(hex(16384) + ' /More (a)')], newest: catalog(`${hex(16384)} /More (a) ${ATTACHED}`) }),
+    complete: false,
+    single: () => single(hex(16384) + ' /More (a)'),
+    structure: { revisions: 2, shadowedObjects: 1 },
+  },
   {
     name: '9 definitions of the catalog',
     bytes: () => updated({ older: same(8) }),

@@ -5,7 +5,7 @@
 // and that the rule changes nothing but `complete`. Every file is made in code (see support/updates.ts).
 
 import { open, type EmbeddedFiles, type Inspection, type Metadata } from '../src/index.ts';
-import { ACCEPTED, NAME, REFUSED, type UpdateCase } from './support/updates.ts';
+import { ACCEPTED, hybridUpdated, NAME, REFUSED, type UpdateCase } from './support/updates.ts';
 
 interface Report {
   files: EmbeddedFiles;
@@ -35,4 +35,12 @@ describe('an update that rewrites the catalog to attach a file', () => {
 
 describe('an update that rewrites the catalog otherwise: not complete', () => {
   for (const c of REFUSED) it(`${c.complete ? 'complete' : 'not complete'}: ${c.name}`, () => check(c));
+});
+
+describe('an update written as a hybrid-reference section', () => {
+  it('not complete: the catalog has two definitions in a file with /XRefStm', async () => {
+    const r = await report(hybridUpdated());
+    expect(r.files.files.map((f) => f.name)).toEqual([NAME]);
+    expect(r.files.complete).toBe(false);
+  });
 });
