@@ -6,7 +6,7 @@
 
 import { open, type EmbeddedFiles, type Inspection, type Metadata } from '../src/index.ts';
 import { appendUpdate } from './support/build.ts';
-import { ACCEPTED, hybridUpdated, namesMissingStream, NAME, REFUSED, type UpdateCase } from './support/updates.ts';
+import { ACCEPTED, furtherUpdate, hybridUpdated, NAME, namesTable, orphanStream, REFUSED, strayTrailer, type UpdateCase } from './support/updates.ts';
 
 interface Report {
   files: EmbeddedFiles;
@@ -38,17 +38,20 @@ describe('an update that rewrites the catalog otherwise: not complete', () => {
   for (const c of REFUSED) it(`${c.complete ? 'complete' : 'not complete'}: ${c.name}`, () => check(c));
 });
 
-describe('a cross-reference table that names a cross-reference stream (/XRefStm)', () => {
-  const cases: [string, () => Uint8Array][] = [
-    ['in the newest revision', hybridUpdated],
-    ['in a middle revision', () => appendUpdate(hybridUpdated(), { objects: [{ num: 41, body: 'null' }] })],
-    ['that is not there', namesMissingStream],
+describe('cross-reference streams and /XRefStm in a file whose catalog an update rewrote', () => {
+  const cases: [string, boolean, () => Uint8Array][] = [
+    ['one more update written as a table', true, furtherUpdate],
+    ['a table with /XRefStm in the newest revision', false, hybridUpdated],
+    ['a table with /XRefStm in a middle revision', false, () => appendUpdate(hybridUpdated(), { objects: [{ num: 41, body: 'null' }] })],
+    ['/XRefStm that names a table', false, namesTable],
+    ['/XRefStm in a trailer dictionary that belongs to no section', false, strayTrailer],
+    ['a cross-reference stream that no section names', false, orphanStream],
   ];
-  for (const [name, bytes] of cases) {
-    it(`not complete: ${name}`, async () => {
+  for (const [name, complete, bytes] of cases) {
+    it(`${complete ? 'complete' : 'not complete'}: ${name}`, async () => {
       const r = await report(bytes());
       expect(r.files.files.map((f) => f.name)).toEqual([NAME]);
-      expect(r.files.complete).toBe(false);
+      expect(r.files.complete).toBe(complete);
     });
   }
 });

@@ -1608,17 +1608,20 @@ export class Reader {
     return d.container !== undefined && d.container.num === e.stream && d.index === e.index;
   }
 
-  /** Whether every cross-reference section read, on the chain or not, is a table whose trailer has no /XRefStm. */
+  /**
+   * Whether every cross-reference section read, on the chain or not, is a table, and no trailer dictionary read,
+   * of a section or standing alone, has /XRefStm (whatever it leads to).
+   */
   private tablesOnly(): boolean {
-    const plain = (section: Section): boolean => section.kind === 'table' && section.hybrid === undefined && section.trailer !== undefined && !section.trailer.has('XRefStm');
-    return this.sections.every(plain) && this.chainSections.every(plain);
+    const table = (section: Section): boolean => section.kind === 'table' && section.hybrid === undefined && section.trailer !== undefined;
+    return this.sections.every(table) && this.chainSections.every(table) && !this.trailerDicts().some((t) => t.has('XRefStm'));
   }
 
   /**
    * Whether a section of the cross-reference chain other than the one whose entry is in force lists `def` as in
    * use (type 1) at exactly its offset: a definition an earlier revision wrote and listed, not one found by
    * scanning. Offsets are matched exactly, as in a file whose header is at byte 0. Only in a file whose every
-   * cross-reference section is a table without /XRefStm.
+   * cross-reference section is a table and whose trailers have no /XRefStm.
    */
   listedByEarlierSection(def: Definition): boolean {
     if (def.container) return false;

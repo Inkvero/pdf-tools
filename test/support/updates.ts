@@ -103,15 +103,31 @@ const nested = (count: number): string => `/Extra << ${Array.from({ length: coun
 /** A string of `count` bytes written as hex, as the value of a catalog entry. */
 const hex = (count: number): string => `/Extra <${'41'.repeat(count)}>`;
 
-/** The accepted file with one more update that only names a cross-reference stream that is not there (/XRefStm 0). */
-export function namesMissingStream(): Uint8Array {
+/**
+ * The accepted file with one more update, a table that lists one new object. `trailer` is added to its trailer, and
+ * `body` is written before the table.
+ */
+function further(trailer: string, body = ''): Uint8Array {
   const bytes = updated();
   const num = 40;
-  const object = latin1(`${num} 0 obj\nnull\nendobj\n`);
+  const object = latin1(`${num} 0 obj\nnull\nendobj\n${body}`);
   const table = bytes.length + object.length;
-  const section = `xref\n${num} 1\n${String(bytes.length).padStart(10, '0')} 00000 n \ntrailer\n<< /Size ${num + 1} /Root 1 0 R /Prev ${lastStartxref(bytes)} /XRefStm 0 >>\nstartxref\n${table}\n%%EOF\n`;
+  const section = `xref\n${num} 1\n${String(bytes.length).padStart(10, '0')} 00000 n \ntrailer\n<< /Size ${num + 1} /Root 1 0 R /Prev ${lastStartxref(bytes)}${trailer} >>\nstartxref\n${table}\n%%EOF\n`;
   return new Uint8Array(Buffer.concat([bytes, object, latin1(section)]));
 }
+
+/** The update alone: complete (the control for the three files below). */
+export const furtherUpdate = (): Uint8Array => further('');
+
+/** The update's trailer names the table before it as its cross-reference stream (/XRefStm). */
+export const namesTable = (): Uint8Array => further(` /XRefStm ${lastStartxref(updated())}`);
+
+/** A trailer dictionary that belongs to no section, in the body of the update, with /XRefStm naming a table. */
+export const strayTrailer = (): Uint8Array => further('', `trailer\n<< /Size 41 /Root 1 0 R /XRefStm ${lastStartxref(updated())} >>\n`);
+
+/** The accepted file whose update also writes a cross-reference stream object that no section of the chain names. */
+export const orphanStream = (): Uint8Array =>
+  updated({ last: [{ num: 30, dict: '/Type /XRef /Size 31 /W [1 4 2] /Index [0 1]', stream: new Uint8Array([0, 0, 0, 0, 0, 255, 255]) }] });
 
 /**
  * The accepted file with one more update that changes no object and is written as a hybrid-reference section: a

@@ -347,7 +347,8 @@ it, each `/EF` dictionary and stream, and every object a value used is referred 
   every one of these holds: the definition in force is the one the cross-reference chain lists and the last one
   in the file; every older definition is a dictionary (not a stream), not in an object stream, under the same
   generation, and listed as in use at its exact offset by an earlier cross-reference section, in a file whose every
-  cross-reference section is a table without `/XRefStm` (not a cross-reference stream); no older
+  cross-reference section is a table (none a cross-reference stream) and whose trailer dictionaries, also one
+  that belongs to no section, have no `/XRefStm`; no older
   definition has a `/Names` or an `/AF` key at all (also not one with the value `null`, nor a `/Names` of
   destinations only); and apart from `/Names`, `/AF` and `/Metadata`, every older definition has the same keys as
   the one in force, each once, with equal values (numbers, names, strings by their bytes, references by number
