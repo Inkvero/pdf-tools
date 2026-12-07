@@ -172,60 +172,80 @@ const MAX_COMPARED_DEPTH = 8;
 const MAX_COMPARED_VALUES = 256;
 const MAX_COMPARED_STRING_BYTES = 4096;
 
-const HEX = Array.from({ length: 256 }, (_, x) => x.toString(16).padStart(2, '0'));
-const hex = (bytes: Uint8Array): string => {
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 1) out += HEX[bytes[i]];
-  return out;
-};
+/** A value prepared once to compare others with: its strings decoded, its limits already checked. */
+type Prepared =
+  | { kind: 'plain'; value: null | boolean | number }
+  | { kind: 'ref'; num: number; gen: number }
+  | { kind: 'name' | 'word'; text: string }
+  | { kind: 'string'; bytes: Uint8Array }
+  | { kind: 'array'; items: Prepared[] }
+  | { kind: 'dict'; keys: string[]; items: Prepared[] };
 
 /**
- * A text that two values share exactly when they are written alike: the same reference (number and
- * generation), name, number, boolean, keyword or null, strings of the same bytes, arrays of values written
- * alike, or dictionaries (not streams) with the same keys in the same order and values written alike. A
- * reference and the value it leads to differ. Undefined for a value beyond the limits above, and for a stream.
+ * `value` prepared for comparison (see `alike`), or undefined when it is beyond the limits above or holds a
+ * stream. `used` counts its values and the bytes its strings are written in.
  */
-function comparable(value: PdfValue): string | undefined {
-  let values = 0;
-  let stringBytes = 0;
-  const text = (v: PdfValue, depth: number): string | undefined => {
-    values += 1;
-    if (values > MAX_COMPARED_VALUES || depth > MAX_COMPARED_DEPTH) return undefined;
-    if (v === null || typeof v !== 'object') return `${typeof v}:${String(v)}`;
-    if (v instanceof PdfRef) return `ref:${v.num} ${v.gen}`;
-    if (v instanceof PdfName) return `name:${JSON.stringify(v.name)}`;
-    if (v instanceof PdfKeyword) return `word:${JSON.stringify(v.word)}`;
-    if (v instanceof PdfString) {
-      stringBytes += v.written;
-      return stringBytes > MAX_COMPARED_STRING_BYTES ? undefined : `str:${hex(v.bytes())}`;
-    }
-    const parts: string[] = [];
-    if (Array.isArray(v)) {
-      for (const x of v) {
-        const t = text(x, depth + 1);
-        if (t === undefined) return undefined;
-        parts.push(t);
-      }
-      return `[${parts.join(' ')}]`;
-    }
-    if (v.stream) return undefined;
-    for (const [key, x] of v.entries) {
-      const t = text(x, depth + 1);
-      if (t === undefined) return undefined;
-      parts.push(`${JSON.stringify(key)}=${t}`);
-    }
-    return `<<${parts.join(' ')}>>`;
-  };
-  return text(value, 0);
+function prepare(value: PdfValue, depth: number, used: { values: number; stringBytes: number }): Prepared | undefined {
+  used.values += 1;
+  if (used.values > MAX_COMPARED_VALUES || depth > MAX_COMPARED_DEPTH) return undefined;
+  if (value === null || typeof value !== 'object') return { kind: 'plain', value };
+  if (value instanceof PdfRef) return { kind: 'ref', num: value.num, gen: value.gen };
+  if (value instanceof PdfName) return { kind: 'name', text: value.name };
+  if (value instanceof PdfKeyword) return { kind: 'word', text: value.word };
+  if (value instanceof PdfString) {
+    used.stringBytes += value.written;
+    return used.stringBytes > MAX_COMPARED_STRING_BYTES ? undefined : { kind: 'string', bytes: value.bytes() };
+  }
+  const items: Prepared[] = [];
+  const list = Array.isArray(value) ? value : value.stream ? undefined : value.entries.map(([, v]) => v);
+  if (!list) return undefined;
+  for (const v of list) {
+    const item = prepare(v, depth + 1, used);
+    if (!item) return undefined;
+    items.push(item);
+  }
+  return Array.isArray(value) ? { kind: 'array', items } : { kind: 'dict', keys: value.entries.map(([key]) => key), items };
 }
 
 /**
- * The first string of a trailer's /ID, as a text to compare by: when /ID is an array whose first element is a
- * string within the limits above.
+ * Whether `value` is written like the prepared one: the same reference (number and generation), name, number,
+ * boolean, keyword or null, a string of the same bytes, an array of values written alike, or a dictionary (not
+ * a stream) with the same keys in the same order and values written alike. A reference and the value it leads
+ * to differ. A string is decoded only when it is written in at least as many bytes as the prepared one holds
+ * and within the limit, so a value is never decoded beyond the limits above; beyond them it differs.
  */
-function firstId(trailer: PdfDict): string | undefined {
+function alike(value: PdfValue, to: Prepared, used: { values: number; stringBytes: number }): boolean {
+  used.values += 1;
+  if (used.values > MAX_COMPARED_VALUES) return false;
+  if (value === null || typeof value !== 'object') return to.kind === 'plain' && to.value === value;
+  if (value instanceof PdfRef) return to.kind === 'ref' && to.num === value.num && to.gen === value.gen;
+  if (value instanceof PdfName) return to.kind === 'name' && to.text === value.name;
+  if (value instanceof PdfKeyword) return to.kind === 'word' && to.text === value.word;
+  if (value instanceof PdfString) {
+    if (to.kind !== 'string' || value.written < to.bytes.length) return false;
+    used.stringBytes += value.written;
+    if (used.stringBytes > MAX_COMPARED_STRING_BYTES) return false;
+    const bytes = value.bytes();
+    if (bytes.length !== to.bytes.length) return false;
+    for (let i = 0; i < bytes.length; i += 1) if (bytes[i] !== to.bytes[i]) return false;
+    return true;
+  }
+  if (Array.isArray(value)) {
+    if (to.kind !== 'array' || to.items.length !== value.length) return false;
+    for (let i = 0; i < value.length; i += 1) if (!alike(value[i], to.items[i], used)) return false;
+    return true;
+  }
+  if (to.kind !== 'dict' || value.stream || to.keys.length !== value.entries.length) return false;
+  for (let i = 0; i < value.entries.length; i += 1) {
+    if (value.entries[i][0] !== to.keys[i] || !alike(value.entries[i][1], to.items[i], used)) return false;
+  }
+  return true;
+}
+
+/** The first element of a trailer's /ID when /ID is an array and that element is a string. */
+function firstId(trailer: PdfDict): PdfString | undefined {
   const id = trailer.get('ID');
-  return Array.isArray(id) && id[0] instanceof PdfString ? comparable(id[0]) : undefined;
+  return Array.isArray(id) && id[0] instanceof PdfString ? id[0] : undefined;
 }
 
 /** Offsets of the keywords that start a cross-reference section or trailer (not inside a longer word). */
@@ -1421,18 +1441,18 @@ export class Reader {
    * trailer (the one the last `startxref` leads to) drops /Encrypt is still decrypted here, where a reader that
    * takes that trailer as it is reads the file as not encrypted. The trailers agree when none has an /Encrypt
    * other than null; or when the newest has one, every trailer that has one gives the same value (the same
-   * reference, or a direct value written alike, see `comparable`), and the newest has an /ID whose first
+   * reference, or a direct value written alike, see `alike`), and the newest has an /ID whose first
    * element is a string, which every trailer with an /ID other than null gives as its first string too. An
    * older trailer may leave out /Encrypt and /ID, as the main trailer of a linearized file does. Each trailer
-   * is looked at once, within the limits of `comparable`. (A broken chain has already made the file repaired.)
+   * is looked at once, within the limits of `alike`. (A broken chain has already made the file repaired.)
    */
   *checkTrailers(): Generator<void, void, void> {
     if (this.chainBroken || this.repaired) return;
     const trailers = this.trailerDicts();
     const encryptOf = (t: PdfDict): PdfValue | undefined => t.get('Encrypt') ?? undefined;
     const deciding = this.decidingTrailer;
-    let encrypt: string | undefined;
-    let id: string | undefined;
+    let encrypt: Prepared | undefined;
+    let id: Prepared | undefined;
     let known = false;
     for (let i = 0; i < trailers.length; i += 1) {
       if ((i & 63) === 63) {
@@ -1448,8 +1468,9 @@ export class Reader {
         // this one, which have no /Encrypt, are looked at again for their /ID.
         known = true;
         const decides = deciding ? encryptOf(deciding) : undefined;
-        encrypt = decides === undefined ? undefined : comparable(decides);
-        id = deciding ? firstId(deciding) : undefined;
+        const first = deciding ? firstId(deciding) : undefined;
+        encrypt = decides === undefined ? undefined : prepare(decides, 0, { values: 0, stringBytes: 0 });
+        id = first ? prepare(first, 0, { values: 0, stringBytes: 0 }) : undefined;
         if (encrypt === undefined || id === undefined) {
           this.repaired = true;
           return;
@@ -1457,7 +1478,9 @@ export class Reader {
         i = -1;
         continue;
       }
-      if ((e !== undefined && t !== deciding && comparable(e) !== encrypt) || (own !== undefined && own !== null && t !== deciding && firstId(t) !== id)) {
+      if (t === deciding) continue;
+      const first = firstId(t);
+      if ((e !== undefined && !alike(e, encrypt!, { values: 0, stringBytes: 0 })) || (own !== undefined && own !== null && (!first || !alike(first, id!, { values: 0, stringBytes: 0 })))) {
         this.repaired = true;
         return;
       }
