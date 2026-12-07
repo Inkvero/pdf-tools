@@ -198,6 +198,7 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
   // Every `obj` keyword that is not the header of a definition read: possibly an object no reading here sees.
   yield* reader.classifyObjWords();
   reader.buildChain();
+  yield* reader.checkTrailers();
   // Encryption, before any object stream is read.
   const encrypted = reader.openEncryption(snapshot.password);
   // 3. Object streams.
