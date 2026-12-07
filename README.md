@@ -342,9 +342,10 @@ reachable is skipped silently:
 Damage that PDF readers tolerate is tolerated and reported as `structure.repaired`: a wrong `startxref`, offsets
 shifted by inserted bytes, cross-reference entries that lead to nothing or to another object, a mail header before
 the file, garbage after it, junk between objects, a wrong stream `/Length`, a missing `endobj`, a cut-off last
-object, a cross-reference chain that loops, a compressed-object entry whose object stream an incremental update
-redefines or frees (the object is still read from the earlier object stream). The file is then read from what the
-scan for object headers and the sequence of objects find, which is every object a reader could reach.
+object, a cross-reference chain that loops, a compressed-object entry whose object stream is not listed as a stream
+in use holding it, for example redefined or freed by an incremental update (the object is still read from the
+object stream that holds it). The file is then read from what the scan for object headers and the sequence of
+objects find, which is every object a reader could reach.
 
 ## What it does not do
 

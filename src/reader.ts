@@ -1483,7 +1483,8 @@ export class Reader {
         if (e.type === 2 && !held.has(`${e.stream} ${e.index}`)) throw damaged('a compressed-object entry leads to no object', section.offset);
       }
     }
-    if (!this.compressedEntriesHeld()) this.repaired = true;
+    yield;
+    if (!(yield* this.compressedEntriesHeld())) this.repaired = true;
     // Lookups made before the objects in object streams were known are dropped.
     this.inForceCache.clear();
     this.repairing.clear();
@@ -1497,11 +1498,14 @@ export class Reader {
    * `findInForce`); one whose stream an update redefined, freed or listed elsewhere is read all the same, and
    * the file is repaired. Each object stream number is looked at once, however many members point into it.
    */
-  private compressedEntriesHeld(): boolean {
+  private *compressedEntriesHeld(): Generator<void, boolean, void> {
     const streams = new Map<number, Definition | null>();
     let i = 0;
     for (const [num, e] of this.entries) {
-      if ((i & 4095) === 4095) this.work.checkpoint();
+      if ((i & 4095) === 4095) {
+        this.work.checkpoint();
+        yield;
+      }
       i += 1;
       if (e.type !== 2) continue;
       let container = streams.get(e.stream);

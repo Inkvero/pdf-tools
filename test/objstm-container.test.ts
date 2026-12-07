@@ -4,7 +4,8 @@
 // A compressed-object entry names its object stream by number only. When an incremental update redefines that
 // number as something other than an object stream holding the object (a number, null, a dictionary, a stream
 // with fewer members), frees it, or lists it where no definition of it starts, the object is still read from
-// the earlier object stream, and the file is reported as repaired. Every file is made in code.
+// the earlier object stream, and the file is reported as repaired; so is a file whose cross-reference sections
+// have no entry for that number at all. Every file is made in code.
 
 import { open, type EmbeddedFiles, type Inspection, type Metadata } from '../src/index.ts';
 import { appendUpdate, buildPdf, flate, latin1, text, type ObjectStream } from './support/build.ts';
@@ -22,12 +23,15 @@ const CORE: ObjectStream['members'] = [
   { num: 20, body: `<< /Type /Filespec /F {{${NAME}}} /UF {{${NAME}}} /AFRelationship /Data /EF << /F 21 0 R >> >>` },
 ];
 
+/** The embedded file stream (21), written as a direct object. */
+const FILE = { num: 21, dict: `/Type /EmbeddedFile /Subtype /text#2Fxml /Params << /Size ${XML.length} >> /Filter /FlateDecode`, stream: flate(XML) };
+
 /** The base file: the embedded file stream (21) as a direct object, object stream 50, a cross-reference stream. */
 function base(filler = 0): Uint8Array {
   const members = [...CORE];
   for (let i = 0; i < filler; i += 1) members.push({ num: 100 + i, body: `${i}` });
   return buildPdf({
-    objects: [{ num: 21, dict: `/Type /EmbeddedFile /Subtype /text#2Fxml /Params << /Size ${XML.length} >> /Filter /FlateDecode`, stream: flate(XML) }],
+    objects: [FILE],
     objectStreams: [{ num: 50, members }],
     xref: 'stream',
   });
@@ -51,6 +55,47 @@ function appendTable(bytes: Uint8Array, body: string, num: number, entry: string
 }
 
 const inUse = (offset: number): string => `${String(offset).padStart(10, '0')} 00000 n `;
+
+/**
+ * `head` (a file without a cross-reference section) followed by a cross-reference stream numbered `num`
+ * (`/W [1 4 2]`, not compressed) with entries for object 0 (free), for itself and for the numbers of `entries`
+ * only: `'n'` for an object in use at its first header `n 0 obj` in `head`, `[stream, index]` for a compressed
+ * object. Its `/Index` leaves out every other number.
+ */
+function withXrefStream(head: string, entries: Record<number, 'n' | [number, number]>, num: number): Uint8Array {
+  const at = head.length;
+  const listed = [0, ...Object.keys(entries).map(Number), num].sort((a, b) => a - b);
+  const row = (type: number, second: number, third: number): string =>
+    String.fromCharCode(type, (second >>> 24) & 255, (second >>> 16) & 255, (second >>> 8) & 255, second & 255, (third >>> 8) & 255, third & 255);
+  let data = '';
+  for (const n of listed) {
+    const e = entries[n];
+    if (n === 0) data += row(0, 0, 65535);
+    else if (n === num) data += row(1, at, 0);
+    else data += e === 'n' ? row(1, headerOffset(latin1(head), n), 0) : row(2, e[0], e[1]);
+  }
+  const runs: string[] = [];
+  for (let i = 0; i < listed.length; ) {
+    let j = i;
+    while (j + 1 < listed.length && listed[j + 1] === listed[j] + 1) j += 1;
+    runs.push(`${listed[i]} ${j - i + 1}`);
+    i = j + 1;
+  }
+  return latin1(`${head}${num} 0 obj\n<< /Type /XRef /Size ${num + 1} /W [1 4 2] /Index [${runs.join(' ')}] /Root 1 0 R /Length ${data.length} >>\nstream\n${data}\nendstream\nendobj\nstartxref\n${at}\n%%EOF\n`);
+}
+
+/** An object stream written by hand, not compressed, with `/N` written as given; `{{text}}` is written `(text)`. */
+function plainObjectStream(num: number, members: { num: number; body: string }[], n: string): string {
+  let header = '';
+  let body = '';
+  for (const m of members) {
+    header += `${m.num} ${body.length} `;
+    body += `${m.body.replace(/\{\{(.*?)\}\}/g, '($1)')}\n`;
+  }
+  header += '\n';
+  const data = header + body;
+  return `${num} 0 obj\n<< /Type /ObjStm /N ${n} /First ${header.length} /Length ${data.length} >>\nstream\n${data}\nendstream\nendobj\n`;
+}
 
 interface Report {
   inspection: Inspection;
@@ -123,6 +168,15 @@ describe('each point of the accepted form decides on its own', () => {
   it('1: the object stream is listed as a compressed object (of another object stream)', () =>
     expectRepaired(appendUpdate(base(), { objectStreams: [{ num: 60, members: [{ num: 50, body: '<< /Type /ObjStm /N 6 /First 0 >>' }] }], xref: 'stream' })));
 
+  it('1: the object stream has no cross-reference entry at all', async () => {
+    // One revision, a cross-reference stream whose /Index leaves out 50: the members are read from the only
+    // object stream numbered 50, and the file is repaired.
+    const head = text(buildPdf({ objects: [FILE], objectStreams: [{ num: 50, members: CORE }], xref: 'none' }));
+    const bytes = withXrefStream(head, { 21: 'n', ...Object.fromEntries(CORE.map((m, i) => [m.num, [50, i]])) }, 51);
+    expect(text(bytes)).toContain('/Index [0 4 9 2 20 2 51 1]');
+    await expectRepaired(bytes);
+  });
+
   it('2: the object stream is listed one byte before its header', () => {
     const b = base();
     return expectRepaired(appendTable(b, '', 50, inUse(headerOffset(b, 50) - 1)));
@@ -149,6 +203,32 @@ describe('a file in the accepted form: not repaired', () => {
   it('an update that lists the object stream again at its exact offset', () => {
     const b = base();
     return expectClean(appendTable(b, '', 50, inUse(headerOffset(b, 50))));
+  });
+});
+
+describe('an object stream whose /N is a reference', () => {
+  // Object 80, in force, gives the six members of CORE; a later, unlisted definition of 80 gives seven. The
+  // header has a pair for a seventh member (30), and a compressed entry points at index 6. The object stream is
+  // read with each value of /N, and a member from any of these readings is the object the entry leads to.
+  const EXTRA = { num: 30, body: '<< /Extra true >>' };
+  const indirectN = (stray: boolean): Uint8Array => {
+    const head = text(buildPdf({ objects: [FILE], xref: 'none' })) + plainObjectStream(50, [...CORE, EXTRA], '80 0 R') + '80 0 obj\n6\nendobj\n' + (stray ? '80 0 obj\n7\nendobj\n' : '');
+    return withXrefStream(head, { 21: 'n', 50: 'n', 80: 'n', ...Object.fromEntries([...CORE, EXTRA].map((m, i) => [m.num, [50, i]])) }, 81);
+  };
+
+  it('a member only the later value of /N reads is held by the object stream: not repaired, and not complete', async () => {
+    const r = await report(indirectN(true));
+    const b = await report(base());
+    expect(r.inspection.structure.repaired).toBe(false);
+    expect(content(r.inspection)).toEqual(content(b.inspection));
+    expect(r.metadata).toEqual(b.metadata);
+    expect(r.files.files).toEqual(b.files.files);
+    // A /N given by reference is outside the one form `complete` vouches for.
+    expect(r.files.complete).toBe(false);
+  });
+
+  it('without the later definition of 80, the entry leads to no object: DAMAGED', async () => {
+    await expect(open(indirectN(false))).rejects.toMatchObject({ code: 'DAMAGED' });
   });
 });
 
