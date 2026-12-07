@@ -63,8 +63,10 @@ export function inspectInChild(bytes, options = {}) {
 
 `--max-old-space-size` bounds the JavaScript heap. Decompressed stream data and the input itself live in
 `ArrayBuffer` memory outside that heap; the library's own limits bound it (`maxBytes`, `maxStreamBytes`,
-`maxInflateBytes`), and on Linux a cgroup or `prlimit --as` on the child bounds it absolutely. Starting a process
-costs some tens of milliseconds; a pool of children that each handle one file at a time avoids that cost.
+`maxInflateBytes`), and on Linux a cgroup or `prlimit --as` on the child bounds it absolutely. A file full of `obj`
+keywords, which could take far more memory than its size while under every other limit, is refused under
+`maxObjects`. Starting a process costs some tens of milliseconds; a pool of children that each handle one file at a
+time avoids that cost.
 
 `test/isolation.test.ts` runs this setup, including a file that runs a child out of memory while the parent goes on.
 

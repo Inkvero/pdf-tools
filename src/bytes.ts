@@ -74,7 +74,7 @@ export function allOffsets(bytes: Uint8Array, word: string): number[] {
 }
 
 /** How much of the file one search step covers before it gives way. */
-const WINDOW = 1 << 20;
+export const WINDOW = 1 << 20;
 
 /** Every offset of `word` in `bytes`, in order, searched one window at a time with a yield between windows. */
 export function* offsetsOf(bytes: Uint8Array, word: string, out: number[]): Generator<void, void, void> {
