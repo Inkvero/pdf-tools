@@ -18,7 +18,7 @@ import { damaged, PdfToolsError } from './errors.ts';
 import { MAX_COMMENTS, plainObjectStreamHeader } from './canonical.ts';
 import { decode, filtersOf, flateIsWhole } from './filters.ts';
 import { digitsOnly, Lexer, mergeEnds, pdfNumber, plainGap, spaceOnly, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
-import { isName, PdfDict, PdfRef, PdfString, type PdfValue } from './values.ts';
+import { isName, PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
 export interface Definition {
@@ -162,6 +162,38 @@ interface Reading {
 
 /** NUL, HT, VT, FF and SP: whitespace for some reader, within a line. */
 const isLineSpace = (c: number): boolean => c === 0x00 || c === 0x09 || c === 0x0b || c === 0x0c || c === 0x20;
+
+/** The deepest nesting, and the most values, compared when two trailers give /Encrypt directly; beyond, they differ. */
+const MAX_COMPARED_DEPTH = 8;
+const MAX_COMPARED_VALUES = 4096;
+
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
+
+/**
+ * Whether `a` and `b` are written alike: the same reference (number and generation), name, number, boolean,
+ * keyword or null, strings of the same bytes, arrays of values written alike, or dictionaries (not streams) with
+ * the same keys in the same order and values written alike. A reference and the value it leads to differ.
+ * `budget.left` counts the values compared in one comparison; past MAX_COMPARED_VALUES, or deeper than
+ * MAX_COMPARED_DEPTH, the values differ.
+ */
+function sameValue(a: PdfValue, b: PdfValue, depth: number, budget: { left: number }): boolean {
+  budget.left -= 1;
+  if (budget.left < 0 || depth > MAX_COMPARED_DEPTH) return false;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return a === b;
+  if (a instanceof PdfRef) return b instanceof PdfRef && a.num === b.num && a.gen === b.gen;
+  if (a instanceof PdfName) return b instanceof PdfName && a.name === b.name;
+  if (a instanceof PdfString) return b instanceof PdfString && sameBytes(a.bytes(), b.bytes());
+  if (a instanceof PdfKeyword) return b instanceof PdfKeyword && a.word === b.word;
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((v, i) => sameValue(v, b[i], depth + 1, budget));
+  if (!(b instanceof PdfDict) || a.stream || b.stream || a.entries.length !== b.entries.length) return false;
+  return a.entries.every(([key, v], i) => b.entries[i][0] === key && sameValue(v, b.entries[i][1], depth + 1, budget));
+}
+
+/** The bytes of the first string of a trailer's /ID: when /ID is an array whose first element is a string. */
+function firstId(trailer: PdfDict): Uint8Array | undefined {
+  const id = trailer.get('ID');
+  return Array.isArray(id) && id[0] instanceof PdfString ? id[0].bytes() : undefined;
+}
 
 /** Offsets of the keywords that start a cross-reference section or trailer (not inside a longer word). */
 function* keywordOffsets(bytes: Uint8Array, out: number[]): Generator<void, void, void> {
@@ -1345,6 +1377,37 @@ export class Reader {
         }
       }
     }
+    // (A broken chain has already made the file repaired.)
+    if (!this.chainBroken && !this.trailersAgree(chain[0]?.trailer)) this.repaired = true;
+  }
+
+  /**
+   * Whether the trailer dictionaries read agree on /Encrypt and, in an encrypted file, on the file identifier.
+   * Each trailer key is taken from the newest trailer that has it, so a file whose newest trailer (`deciding`,
+   * the one the last `startxref` leads to) drops /Encrypt is still decrypted here, where a reader that takes
+   * that trailer as it is reads the file as not encrypted. They agree when no trailer has an /Encrypt other than
+   * null; or when `deciding` has one, every trailer that has one gives the same value (see sameValue: the same
+   * reference, or a direct value written alike), and `deciding` has an /ID whose first element is a string,
+   * whose bytes every trailer with an /ID other than null gives as its first string too. An older trailer may
+   * leave out /Encrypt and /ID, as the main trailer of a linearized file does.
+   */
+  private trailersAgree(deciding: PdfDict | undefined): boolean {
+    const trailers = this.trailerDicts();
+    const encryptOf = (t: PdfDict): PdfValue | undefined => t.get('Encrypt') ?? undefined;
+    if (!trailers.some((t) => encryptOf(t) !== undefined)) return true;
+    const encrypt = deciding ? encryptOf(deciding) : undefined;
+    const id = deciding ? firstId(deciding) : undefined;
+    if (encrypt === undefined || id === undefined) return false;
+    for (const t of trailers) {
+      this.work.checkpoint();
+      const e = encryptOf(t);
+      if (e !== undefined && !sameValue(e, encrypt, 0, { left: MAX_COMPARED_VALUES })) return false;
+      const own = t.get('ID');
+      if (own === undefined || own === null) continue;
+      const first = firstId(t);
+      if (first === undefined || !sameBytes(first, id)) return false;
+    }
+    return true;
   }
 
   /** Revisions: the sections of the chain (a linearised file's first-page section is not one). */
