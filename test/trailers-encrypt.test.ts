@@ -459,6 +459,64 @@ describe('every trailer dictionary read counts, within fixed limits', () => {
     expect(r.inspection.structure.repaired).toBe(true);
   });
 
+  // The limits are counted on what the newest trailer gives: strings by the bytes they are written in between
+  // their delimiters (4,096 in all for one value), values by every value inside (256), depth by nesting (8, the
+  // dictionary being 0). Each is tested on both sides of its limit.
+  const NOT_MARKED = 'not repaired, still decrypted';
+
+  it(`the first /ID string of a single trailer written in 4,096 bytes: ${NOT_MARKED}; in 4,097: repaired`, async () => {
+    const b = base(true);
+    const { id } = keys(b);
+    const withId = (written: number): Uint8Array => latin1(text(b).replace(`<${id}>`, `<${id}${' '.repeat(written - id.length)}>`));
+    const at = await report(withId(4096));
+    expect(at.inspection.encrypted).not.toBeNull();
+    expect(at.inspection.structure.repaired).toBe(false);
+    const over = await report(withId(4097));
+    expect(over.inspection.encrypted).not.toBeNull();
+    expect(over.inspection.structure.repaired).toBe(true);
+  });
+
+  /** The same direct dictionary with `entry` added to it, as the only trailer entry of an update. */
+  const withEntry = (entry: string): Uint8Array => {
+    const b = base(true);
+    return direct(blanked(b), encryptionDictionary(b).replace(/ >>$/, ` ${entry} >>`), keys(b).id);
+  };
+
+  it(`the strings of a direct /Encrypt written in 4,096 bytes together: ${NOT_MARKED}; in 4,097: repaired`, async () => {
+    const dictionary = encryptionDictionary(base(true));
+    const written = [...dictionary.matchAll(/<([0-9a-f]*)>/g)].reduce((sum, m) => sum + m[1].length, 0);
+    expect(dictionary.includes('(')).toBe(false);
+    const sized = (total: number): Uint8Array => withEntry(`/Pad <${' '.repeat(total - written)}>`);
+    const at = await report(sized(4096));
+    expect(at.inspection.encrypted).not.toBeNull();
+    expect(at.inspection.structure.repaired).toBe(false);
+    const over = await report(sized(4097));
+    expect(over.inspection.encrypted).not.toBeNull();
+    expect(over.inspection.structure.repaired).toBe(true);
+  });
+
+  it(`a direct /Encrypt holding 256 values: ${NOT_MARKED}; holding 257: repaired`, async () => {
+    // The dictionary without /Pad holds 18 values; /Pad adds its array and its elements.
+    const holding = (elements: number): Uint8Array => withEntry(`/Pad [${Array(elements).fill('0').join(' ')}]`);
+    const at = await report(holding(237));
+    expect(at.inspection.encrypted).not.toBeNull();
+    expect(at.inspection.structure.repaired).toBe(false);
+    const over = await report(holding(238));
+    expect(over.inspection.encrypted).not.toBeNull();
+    expect(over.inspection.structure.repaired).toBe(true);
+  });
+
+  it(`a direct /Encrypt with a value at depth 8: ${NOT_MARKED}; at depth 9: repaired`, async () => {
+    // /Pad's array is at depth 1, so n nested arrays reach depth n.
+    const nested = (depth: number): Uint8Array => withEntry(`/Pad ${'['.repeat(depth)}${']'.repeat(depth)}`);
+    const at = await report(nested(8));
+    expect(at.inspection.encrypted).not.toBeNull();
+    expect(at.inspection.structure.repaired).toBe(false);
+    const over = await report(nested(9));
+    expect(over.inspection.encrypted).not.toBeNull();
+    expect(over.inspection.structure.repaired).toBe(true);
+  });
+
   it('2,000 stray trailers in stream data, and a huge string in the newest one: opens quickly, repaired', async () => {
     const b = base(true);
     const dictionary = encryptionDictionary(b);
@@ -467,11 +525,16 @@ describe('every trailer dictionary read counts, within fixed limits', () => {
     const holder: PdfObject = { num: 90, dict: '', stream: stray };
     const padded = dictionary.replace(/\/O <([0-9a-f]+)>/, (_, h: string) => `/O <${h}${' '.repeat(200000)}>`);
     const bytes = direct(direct(blanked(b), dictionary, id, [holder]), padded, id);
-    const start = performance.now();
-    const r = await report(bytes);
-    const ms = performance.now() - start;
+    // The same calls on a small file without the stray trailers and the padding give the time to compare with.
+    const timed = async (file: Uint8Array): Promise<{ r: Report; ms: number }> => {
+      const start = performance.now();
+      const r = await report(file);
+      return { r, ms: performance.now() - start };
+    };
+    const small = await timed(direct(direct(blanked(b), dictionary, id), dictionary, id));
+    const { r, ms } = await timed(bytes);
     expect(r.inspection.encrypted).not.toBeNull();
     expect(r.inspection.structure.repaired).toBe(true);
-    expect(ms).toBeLessThan(2000);
+    expect(ms).toBeLessThan(small.ms + 1000);
   });
 });

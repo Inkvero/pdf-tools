@@ -344,10 +344,12 @@ shifted by inserted bytes, cross-reference entries that lead to nothing or to an
 the file, garbage after it, junk between objects, a wrong stream `/Length`, a missing `endobj`, a cut-off last
 object, a cross-reference chain that loops, a compressed-object entry whose object stream is not listed as a stream
 in use holding it, for example redefined or freed by an incremental update (the object is still read from the
-object stream that holds it), trailers that disagree on `/Encrypt`, or on the file identifier of an encrypted file
-(each key is taken from the newest trailer that has it, so a file whose last trailer drops `/Encrypt` is still read
-as encrypted). The file is then read from what the scan for object headers and the sequence of objects find, which
-is every object a reader could reach.
+object stream that holds it). Where the cross-reference data cannot be followed, the file is read from what the
+scan for object headers and the sequence of objects find, which is every object a reader could reach.
+
+Trailers that disagree on `/Encrypt`, or on the file identifier of an encrypted file, are reported as
+`structure.repaired` too. Nothing is read differently for that: each trailer key is taken from the newest trailer
+that has it, so a file whose last trailer drops `/Encrypt` is still read, and reported, as encrypted.
 
 ## What it does not do
 

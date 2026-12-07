@@ -15,12 +15,17 @@ is reads it as not encrypted. That reading does not change; the file is now mark
 
 Nothing else changes: `encrypted`, every count, `pages`, `readMetadata()` and `readEmbeddedFiles()`, including
 `complete` (already `false` for a file with `/Encrypt` in any trailer), are the same, and so are whether
-`open()` succeeds and its error code. Files whose trailers agree are not affected, including linearized
-encrypted files (where only the first-page trailer has `/Encrypt`), files whose older trailers leave out
-`/Encrypt` or `/ID`, an identifier written in another notation (upper- or lower-case hex, or a literal string),
-and plain files whose identifier changes or is dropped in an update.
+`open()` succeeds and its error code. Not marked: linearized encrypted files (where only the first-page trailer
+has `/Encrypt`), files whose older trailers leave out `/Encrypt` or `/ID`, an identifier written in another
+notation (upper- or lower-case hex, or a literal string), and plain files whose identifier changes or is
+dropped in an update.
 
-Every trailer dictionary the library reads counts, also one found by scanning that no cross-reference section
-uses: for example the text `trailer << /Encrypt ... >>` inside the data of a stream stored without a filter. A
-value two trailers are compared by is limited to 256 values nested 8 deep with 4,096 bytes of strings; a larger
-one counts as differing.
+Also marked, by the same rule:
+
+- a file in which bytes that are not a trailer of any cross-reference section read as one with `/Encrypt`:
+  every trailer dictionary the library reads counts, for example the text `trailer << /Encrypt ... >>` inside
+  the data of a stream stored without a filter, in a file that is otherwise plain;
+- an encrypted file whose newest trailer gives a value too large to compare, even when it has a single
+  trailer: a directly written `/Encrypt` of more than 256 values, nested more than 8 deep or with more than
+  4,096 bytes of strings as written, or a first `/ID` string written in more than 4,096 bytes. An `/Encrypt`
+  given by reference is compared by the reference, whatever the dictionary holds.
