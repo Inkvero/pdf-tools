@@ -352,3 +352,100 @@ describe('the trailers of a linearized file: only the first-page trailer has /En
     }
   }
 });
+
+/** `b` with the /Encrypt entry of its trailer overwritten with spaces (offsets stay as they are). */
+function blanked(b: Uint8Array): Uint8Array {
+  const { encrypt } = keys(b);
+  return latin1(text(b).replace(`/Encrypt ${encrypt}`, ' '.repeat(`/Encrypt ${encrypt}`.length)));
+}
+
+/** An update whose trailer gives the encryption dictionary `dictionary` directly, with the identifier `id`. */
+const direct = (bytes: Uint8Array, dictionary: string, id: string, objects: PdfObject[] = []): Uint8Array =>
+  appendUpdate(bytes, {
+    objects: [{ num: 70, body: '<< /Unrelated true >>' }, ...objects],
+    trailer: `/Encrypt ${dictionary} ${idOf(`<${id}>`)}`,
+  });
+
+/** An update as `update` makes it, with `junk` written between its objects and its cross-reference section. */
+const update2 = (bytes: Uint8Array, trailer: string, junk: string): Uint8Array =>
+  appendUpdate(bytes, { objects: [{ num: 70, body: '<< /Unrelated true >>' }], trailer, junk });
+
+const STRAY = 'trailer\n<< /Size 99 /Encrypt 98 0 R >>\n';
+
+describe('every trailer dictionary read counts, within fixed limits', () => {
+  it('directly written dictionaries agree with each other but not with the older reference: repaired', async () => {
+    const b = base(true);
+    const dictionary = encryptionDictionary(b);
+    const id = keys(b).id;
+    const bytes = direct(direct(b, dictionary, id), dictionary, id);
+    expect((await report(bytes)).inspection.structure.repaired).toBe(true);
+  });
+
+  it('only directly written dictionaries, written alike: not repaired', async () => {
+    const b = base(true);
+    const dictionary = encryptionDictionary(b);
+    const id = keys(b).id;
+    const bytes = direct(direct(blanked(b), dictionary, id), dictionary, id);
+    const r = await report(bytes);
+    expect(r.inspection.encrypted).not.toBeNull();
+    expect(r.inspection.structure.repaired).toBe(false);
+  });
+
+  it('directly written dictionaries with their keys in another order: repaired', async () => {
+    const b = base(true);
+    const dictionary = encryptionDictionary(b);
+    const id = keys(b).id;
+    const reordered = dictionary.replace('<< /Filter /Standard /V 5', '<< /V 5 /Filter /Standard');
+    expect(reordered).not.toBe(dictionary);
+    const bytes = direct(direct(blanked(b), dictionary, id), reordered, id);
+    expect((await report(bytes)).inspection.structure.repaired).toBe(true);
+  });
+
+  it('a stray trailer dictionary in the file that names another /Encrypt: repaired', async () => {
+    const b = base(true);
+    const { encrypt, id } = keys(b);
+    const bytes = update2(b, `/Encrypt ${encrypt} ${idOf(`<${id}>`)}`, STRAY);
+    expect((await report(bytes)).inspection.structure.repaired).toBe(true);
+  });
+
+  it('a stray trailer dictionary that gives the same /Encrypt: not repaired', async () => {
+    const b = base(true);
+    const { encrypt, id } = keys(b);
+    const stray = `trailer\n<< /Size 99 /Encrypt ${encrypt} ${idOf(`<${id}>`)} >>\n`;
+    const bytes = update2(b, `/Encrypt ${encrypt} ${idOf(`<${id}>`)}`, stray);
+    expect((await report(bytes)).inspection.structure.repaired).toBe(false);
+  });
+
+  it('a stray trailer dictionary is a trailer dictionary the library reads, in a plain file too', async () => {
+    const b = base(false);
+    const r = await report(update2(b, '', STRAY));
+    expect(r.inspection.encrypted).toBeNull();
+    expect(r.inspection.structure.repaired).toBe(true);
+  });
+
+  it('a directly written /Encrypt beyond the limits is not compared: repaired', async () => {
+    const b = base(true);
+    const dictionary = encryptionDictionary(b);
+    const long = dictionary.replace(/ >>$/, ` /Pad <${'00'.repeat(1000)}${' '.repeat(3000)}> >>`);
+    const bytes = direct(blanked(b), long, keys(b).id);
+    const r = await report(bytes);
+    expect(r.inspection.encrypted).not.toBeNull();
+    expect(r.inspection.structure.repaired).toBe(true);
+  });
+
+  it('2,000 stray trailers in stream data, and a huge string in the newest one: opens quickly, repaired', async () => {
+    const b = base(true);
+    const dictionary = encryptionDictionary(b);
+    const id = keys(b).id;
+    const stray = `trailer\n<< /Encrypt ${dictionary} ${idOf(`<${id}>`)} >>\n`.repeat(2000);
+    const holder: PdfObject = { num: 90, dict: '', stream: stray };
+    const padded = dictionary.replace(/\/O <([0-9a-f]+)>/, (_, h: string) => `/O <${h}${' '.repeat(200000)}>`);
+    const bytes = direct(direct(blanked(b), dictionary, id, [holder]), padded, id);
+    const start = performance.now();
+    const r = await report(bytes);
+    const ms = performance.now() - start;
+    expect(r.inspection.encrypted).not.toBeNull();
+    expect(r.inspection.structure.repaired).toBe(true);
+    expect(ms).toBeLessThan(2000);
+  });
+});
