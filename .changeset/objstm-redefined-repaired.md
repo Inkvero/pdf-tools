@@ -1,5 +1,0 @@
----
-"@inkvero/pdf-tools": patch
----
-
-`inspect()` now reports `structure.repaired: true` for a file with a compressed-object entry whose object stream the cross-reference chain does not give as a stream in use holding that object: the stream's number redefined by an incremental update as something else (a number, null, a dictionary, an object stream without that object), freed, listed as a compressed object, listed at an offset where no definition of it starts, or not listed at all. Before, such a file was reported as not repaired. This changes what `inspect()` returns for such files, as released since 0.1.0. The objects are still read from the object stream that holds them, as before, so the active-content counts, `pages`, `readMetadata()` and the files `readEmbeddedFiles()` lists are unchanged. `readEmbeddedFiles().complete`, already `false` for every repaired file, is now `false` for these files too: it was `true` before for a file whose object stream has no cross-reference entry at all. Well-formed files are unaffected.
