@@ -423,6 +423,32 @@ describe('every trailer dictionary read counts, within fixed limits', () => {
     expect(r.inspection.structure.repaired).toBe(true);
   });
 
+  // Every trailer dictionary the library reads counts, also bytes inside a stream that read as one; a plain file
+  // that carries such text is marked, and nothing else about it changes.
+  it('a plain file with an attachment, stored without a filter, whose text reads as a trailer with /Encrypt: repaired, counts unchanged', async () => {
+    // (The reference names an object the file has: one that names none counts as unresolved, as before.)
+    const notes = (word: string): string => `Notes.\ntrailer\n<< /Size 9 ${word} 4 0 R /ID [<00><00>] >>\nend of notes\n`;
+    const plain = (word: string): Uint8Array => {
+      const file: PdfObject = { num: 21, dict: `/Type /EmbeddedFile /Params << /Size ${notes(word).length} >>`, stream: notes(word) };
+      return buildPdf({
+        objects: [...CORE.map((m) => ({ num: m.num, body: m.body })), file],
+        objectStreams: [],
+        xref: 'table',
+        trailer: '/Info 4 0 R',
+      });
+    };
+    const a = await report(plain('/Encrypt'));
+    const b = await report(plain('/Encrxxx'));
+    expect(a.inspection.structure.repaired).toBe(true);
+    expect(a.inspection.encrypted).toBeNull();
+    expect(b.inspection.structure.repaired).toBe(false);
+    expect(content(a.inspection)).toEqual(content(b.inspection));
+    expect(a.inspection.pages).toBe(b.inspection.pages);
+    expect(a.metadata).toEqual(b.metadata);
+    expect(a.files.files.length).toBe(b.files.files.length);
+    expect(a.files.files.map((f) => [f.name, f.size])).toEqual(b.files.files.map((f) => [f.name, f.size]));
+  });
+
   it('a directly written /Encrypt beyond the limits is not compared: repaired', async () => {
     const b = base(true);
     const dictionary = encryptionDictionary(b);
