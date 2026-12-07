@@ -1483,9 +1483,39 @@ export class Reader {
         if (e.type === 2 && !held.has(`${e.stream} ${e.index}`)) throw damaged('a compressed-object entry leads to no object', section.offset);
       }
     }
+    if (!this.compressedEntriesHeld()) this.repaired = true;
     // Lookups made before the objects in object streams were known are dropped.
     this.inForceCache.clear();
     this.repairing.clear();
+  }
+
+  /**
+   * Whether every compressed-object entry in force leads to its object through the object stream the chain
+   * gives: the entry in force for the stream's number is in use at an offset where a definition of that
+   * number starts, that definition is a stream, and it holds a member at the entry's index filed under the
+   * entry's number. The member is read from whichever object stream of that number holds it (see
+   * `findInForce`); one whose stream an update redefined, freed or listed elsewhere is read all the same, and
+   * the file is repaired. Each object stream number is looked at once, however many members point into it.
+   */
+  private compressedEntriesHeld(): boolean {
+    const streams = new Map<number, Definition | null>();
+    let i = 0;
+    for (const [num, e] of this.entries) {
+      if ((i & 4095) === 4095) this.work.checkpoint();
+      i += 1;
+      if (e.type !== 2) continue;
+      let container = streams.get(e.stream);
+      if (container === undefined) {
+        const ce = this.entries.get(e.stream);
+        const d = ce && ce.type === 1 ? (this.defsAt.get(ce.offset) ?? (this.headerOffset > 0 ? this.defsAt.get(ce.offset + this.headerOffset) : undefined)) : undefined;
+        container = d && d.num === e.stream && d.value instanceof PdfDict && d.value.stream ? d : null;
+        streams.set(e.stream, container);
+      }
+      if (!container) return false;
+      const held = container;
+      if (!(this.byNum.get(num) ?? []).some((m) => m.container === held && m.index === e.index)) return false;
+    }
+    return true;
   }
 
   private *readObjectStream(d: Definition, dict: PdfDict, raw: Uint8Array, alternate: boolean, n: number, first: number): Generator<void, void, void> {

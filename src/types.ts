@@ -118,7 +118,7 @@ export interface Inspection {
      * file's normal sequence of objects. A sign of an unusual or crafted file.
      */
     hiddenObjects: number;
-    /** Whether the file had to be repaired to be read: junk between objects, wrong stream lengths, a cross-reference chain that loops or is missing. */
+    /** Whether the file had to be repaired to be read: junk between objects, wrong stream lengths, a cross-reference chain that loops or is missing, an object stream redefined or freed by an update. */
     repaired: boolean;
   };
   metadata: {
