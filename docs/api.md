@@ -492,7 +492,7 @@ not compared; they see what `inspect().active.embeddedFile` counts, which `compl
 | --- | --- | --- |
 | `maxBytes` | 20 000 000 | size of the input, checked before anything is parsed |
 | `maxPages` | 2 000 | pages |
-| `maxObjects` | 250 000 | object definitions read (every revision, every object stream, hidden ones); separately, cross-reference entries in all sections together, nodes of the page tree, and `obj` keywords looked at while scanning for object headers (anywhere in the file, also in comments, strings and stream data), so that the scan's work and memory are bounded by this limit |
+| `maxObjects` | 250 000 | object definitions read (every revision, every object stream, hidden ones); separately, cross-reference entries in all sections together, nodes of the page tree, and `obj` keywords looked at while scanning for object headers (anywhere in the file, also in comments, strings and stream data), so that what the scan does and keeps for them is bounded. The keywords are counted first: a file with more of them than the limit is refused with `LIMIT_EXCEEDED` whatever else is wrong with it (an encrypted file is not `ENCRYPTED` then, a damaged one not `DAMAGED`) |
 | `maxValues` | 2 000 000 | values parsed, all objects together |
 | `maxObjectValues` | 100 000 | values in one object (each object of an object stream counts on its own) |
 | `maxSections` | 10 000 | cross-reference sections (tables and streams, also those found only through an offset) |

@@ -272,7 +272,7 @@ Every call is bounded. Past a limit it rejects with `PdfToolsError('LIMIT_EXCEED
 | --- | --- | --- |
 | `maxBytes` | 20 000 000 | the size of the input, checked before anything is parsed |
 | `maxPages` | 2 000 | pages in the page tree |
-| `maxObjects` | 250 000 | object definitions read (every revision, every object stream, hidden ones); separately, cross-reference entries in all sections together; separately, `obj` keywords looked at while scanning for object headers, so that the scan's work and memory are bounded |
+| `maxObjects` | 250 000 | object definitions read (every revision, every object stream, hidden ones); separately, cross-reference entries in all sections together; separately, `obj` keywords looked at while scanning for object headers, so that what the scan does and keeps for them is bounded |
 | `maxValues` | 2 000 000 | values parsed (numbers, names, strings, arrays, dictionaries), all objects together |
 | `maxObjectValues` | 100 000 | values in one object |
 | `maxSections` | 10 000 | cross-reference sections (tables and streams), one per revision in an ordinary file |

@@ -90,7 +90,7 @@ describe('obj keywords count against maxObjects', () => {
   }
 
   it('endobj, xobj, objx, Xobj and the like are not counted', async () => {
-    for (const word of [' endobj', ' xobj', ' objx', ' Xobj', ' Objx', ' OBJ', ' ob j', 'aobj ', ' objects']) {
+    for (const word of [' endobj', ' xobj', ' objx', ' Xobj', 'aobj ', 'obja ', '_obj ', 'obj_ ', 'objects ']) {
       await opensAsBefore(withData(word.repeat(5 * LIMIT)), lowered());
     }
   });
@@ -98,6 +98,12 @@ describe('obj keywords count against maxObjects', () => {
   /** A file of `n` objects written directly, with a cross-reference table: 1 to 3 the document, then `null`s. */
   const direct = (n: number): Uint8Array =>
     doc({ objects: Array.from({ length: n - 3 }, (_, i) => ({ num: 4 + i, body: 'null' })) });
+
+  it('headers written in stream data are refused as keywords, with the message about keywords', async () => {
+    const error = await expectCode(inspect(withData('7 0 obj null endobj\n'.repeat(loose + 1)), lowered()), 'LIMIT_EXCEEDED');
+    expect(error.details.limit).toBe('maxObjects');
+    expect(error.message).toContain('obj keywords');
+  });
 
   it('a well-formed file at the limit opens as before; one object more is refused', async () => {
     // 299 objects: 299 headers and definitions, and 300 cross-reference entries (object 0 is one), the count
@@ -127,6 +133,29 @@ describe('obj keywords count against maxObjects', () => {
     expect(text(bytes).match(/\d obj/g)!.length).toBe(3);
     await opensAsBefore(bytes, lowered(211));
   });
+});
+
+describe('a file over the limit is refused for that, whatever else is wrong with it', () => {
+  /** Loose keywords as a comment line after the end of the file: the rest of the file is not touched. */
+  const withKeywords = (bytes: Uint8Array, count: number): Uint8Array => latin1(`${text(bytes)}%${' obj'.repeat(count)}\n`);
+  const few = 10;
+  const many = LIMIT + 1;
+  const secret = (): Uint8Array => doc({ encrypt: { user: 'user', owner: 'owner' } });
+  // A header and a trailer that names no catalog.
+  const damaged = (): Uint8Array => latin1('%PDF-1.7\n1 0 obj\nnull\nendobj\ntrailer\n<< /Size 2 /Root 9 0 R >>\nstartxref\n0\n%%EOF\n');
+
+  const pairs: [string, () => Uint8Array, OpenOptions, 'ENCRYPTED' | 'WRONG_PASSWORD' | 'DAMAGED'][] = [
+    ['an encrypted file without a password', secret, lowered(), 'ENCRYPTED'],
+    ['an encrypted file with a wrong password', secret, { limits: { maxObjects: LIMIT }, password: 'wrong' }, 'WRONG_PASSWORD'],
+    ['a damaged file', damaged, lowered(), 'DAMAGED'],
+  ];
+  for (const [name, make, options, code] of pairs) {
+    it(`${name}: ${code} with few keywords, LIMIT_EXCEEDED with more than the limit`, async () => {
+      await expectCode(inspect(withKeywords(make(), few), options), code);
+      const error = await expectCode(inspect(withKeywords(make(), many), options), 'LIMIT_EXCEEDED');
+      expect(error.details.limit).toBe('maxObjects');
+    });
+  }
 });
 
 /** The document's section for buildPdf (for files that need a section option `doc` does not pass on). */
