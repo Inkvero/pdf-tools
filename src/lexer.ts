@@ -26,7 +26,7 @@
 // parser reads such an object without marking it: it sees more.) Every value counts against `maxValues` and `maxObjectValues`, nesting against `maxDepth`, and
 // long scans check the time limit. Nothing is kept in global state.
 
-import { allOffsets, commentEnd, firstAtLeast, isDigit, keywordAt, latin1, skipSpace } from './bytes.ts';
+import { commentEnd, firstAtLeast, isDigit, keywordAt, latin1, skipSpace, WINDOW } from './bytes.ts';
 import { gapForm, MAX_COMMENT, MAX_COMMENTS, MAX_GENERATION_DIGITS, MAX_NUMBER, MAX_OBJECT_DIGITS, MAX_SPACE, plainDigits, plainNumber } from './canonical.ts';
 import { limitError } from './errors.ts';
 import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
@@ -258,28 +258,49 @@ function decodeHex(raw: Uint8Array): Uint8Array {
   return new Uint8Array(out);
 }
 
+/** How many occurrences of the spellings of an end of stream data are looked at in one step of the search. */
+export const ENDS_PER_STEP = 8192;
+
 /**
- * The ends of stream data pdf.js accepts, in order: every `endstream`, and `endsteam` or `endstrea` before SP, HT,
- * CR or LF. The three lists are sorted and do not overlap (`endstrea` before whitespace is never `endstream`):
- * merged in one pass.
+ * The ends of stream data pdf.js accepts, added to `out` in order: every `endstream`, and `endsteam` or `endstrea`
+ * before SP, HT, CR or LF. Each window of the file is searched for the three full spellings (a search for a
+ * shorter common prefix is much slower on data full of it), and their occurrences are merged in file order.
+ * `endstrea` before whitespace is never `endstream`, and the spellings differ in their seventh byte otherwise, so
+ * no offset is added twice. Gives way after each search window, and within a window after every
+ * `ENDS_PER_STEP` occurrences looked at, so that a window full of them is not one long step. `count`, when given,
+ * is called for each end before it is added (it may throw to stop the search).
  */
-export function mergeEnds(b: Uint8Array, exact: number[], steam: number[], strea: number[]): number[] {
+export function* streamEnds(b: Uint8Array, out: number[], count?: () => void): Generator<void, void, void> {
+  const buffer = Buffer.from(b.buffer, b.byteOffset, b.byteLength);
   const whitespace = (c: number | undefined): boolean => c === 0x20 || c === 0x09 || c === 0x0d || c === 0x0a;
-  const s1 = steam.filter((o) => whitespace(b[o + 8]));
-  const s2 = strea.filter((o) => whitespace(b[o + 8]));
-  const out: number[] = [];
-  let i = 0;
-  let j = 0;
-  let k = 0;
-  while (i < exact.length || j < s1.length || k < s2.length) {
-    const x = i < exact.length ? exact[i] : Infinity;
-    const y = j < s1.length ? s1[j] : Infinity;
-    const z = k < s2.length ? s2[k] : Infinity;
-    if (x <= y && x <= z) out.push(exact[i++]);
-    else if (y <= z) out.push(s1[j++]);
-    else out.push(s2[k++]);
+  let seen = 0;
+  for (let w = 0; w < buffer.length; w += WINDOW) {
+    // Each view reaches past the window by its word's length less one, so a word across the border is found in
+    // the window it starts in, and only there.
+    const exact = buffer.subarray(w, Math.min(buffer.length, w + WINDOW + 8));
+    const short = buffer.subarray(w, Math.min(buffer.length, w + WINDOW + 7));
+    let x = exact.indexOf('endstream', 0, 'latin1');
+    let y = short.indexOf('endsteam', 0, 'latin1');
+    let z = short.indexOf('endstrea', 0, 'latin1');
+    while (x >= 0 || y >= 0 || z >= 0) {
+      const at = Math.min(x < 0 ? Infinity : x, y < 0 ? Infinity : y, z < 0 ? Infinity : z);
+      // `endsteam` and `endstrea` are ends only before whitespace (so an `endstrea` that begins `endstream` is not).
+      let end = true;
+      if (at === x) x = exact.indexOf('endstream', x + 1, 'latin1');
+      else {
+        end = whitespace(b[w + at + 8]);
+        if (at === y) y = short.indexOf('endsteam', y + 1, 'latin1');
+        else z = short.indexOf('endstrea', z + 1, 'latin1');
+      }
+      if (end) {
+        count?.();
+        out.push(w + at);
+      }
+      seen += 1;
+      if (seen % ENDS_PER_STEP === 0) yield;
+    }
+    yield;
   }
-  return out;
 }
 
 /** An object header: `valid` is false when its numbers are not a valid object number and generation. */
@@ -1038,10 +1059,10 @@ export class Lexer {
    */
   private endstreamAt(from: number): { offset: number } | undefined {
     if (!this.endstreams) {
-      const b = this.bytes;
-      const lists = ['endstream', 'endsteam', 'endstrea'].map((w) => allOffsets(b, w));
-      this.work.checkpoint();
-      this.endstreams = mergeEnds(b, lists[0], lists[1], lists[2]);
+      // (A lexer the reader has given no ends to searches here, as the one for object stream data does.)
+      const ends: number[] = [];
+      for (const steps = streamEnds(this.bytes, ends); !steps.next().done; ) this.work.checkpoint();
+      this.endstreams = ends;
     }
     const at = firstAtLeast(this.endstreams, from);
     return at === undefined ? undefined : { offset: at };

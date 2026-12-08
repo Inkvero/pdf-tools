@@ -66,9 +66,11 @@ export function inspectInChild(bytes, options = {}) {
 `maxInflateBytes`), and on Linux a cgroup or `prlimit --as` on the child bounds it absolutely. A file full of `obj`
 keywords, which could take far more memory than its size while under every other limit, is refused under
 `maxObjects`: at the default limits such a file usually peaks at 130 to 170 MB of resident memory in a fresh process (183 MB
-at most seen), and a file with just under 250 000 of them at 140 to 205 MB. That is not yet the most a file can cost: a file of
-20 MB full of `xref`, `startxref` or `endstream` keywords, which no limit counts, peaks at about 260 to 350 MB
-(386 MB seen once), and a file with close to `maxObjects` real objects at about 350 MB. Size the memory limit of the
+at most seen), and a file with just under 250 000 of them at 140 to 205 MB. A file full of `xref`, `trailer`,
+`startxref` or `endstream` keywords is refused the same way, under `maxSections` or `maxObjects`, at 118 to 128 MB.
+The most a file within the limits costs is then a file of real objects, and its memory follows `maxObjects`: about
+360 MB for the headers of 250 000 objects alone, about 265 MB at 100 000 (most runs within 20 MB of each other, a
+rare run up to 90 MB higher). Size the memory limit of the
 child from these figures (see [Measured worst cases](../SECURITY.md#measured-worst-cases)), and from your own value
 of `maxObjects` if you raise it. Starting a process costs some tens of milliseconds; a pool of children that each handle one file at a
 time avoids that cost.

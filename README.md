@@ -272,10 +272,10 @@ Every call is bounded. Past a limit it rejects with `PdfToolsError('LIMIT_EXCEED
 | --- | --- | --- |
 | `maxBytes` | 20 000 000 | the size of the input, checked before anything is parsed |
 | `maxPages` | 2 000 | pages in the page tree |
-| `maxObjects` | 250 000 | object definitions read (every revision, every object stream, hidden ones); separately, cross-reference entries in all sections together; separately, `obj` keywords looked at while scanning for object headers, so that what the scan does and keeps for them is bounded |
+| `maxObjects` | 250 000 | object definitions read (every revision, every object stream, hidden ones); separately, cross-reference entries in all sections together; separately, `obj` keywords looked at while scanning for object headers; separately, ends of stream data the scan keeps (`endstream`, and `endsteam` or `endstrea` before whitespace, in one count); so that what the scan does and keeps for them is bounded |
 | `maxValues` | 2 000 000 | values parsed (numbers, names, strings, arrays, dictionaries), all objects together |
 | `maxObjectValues` | 100 000 | values in one object |
-| `maxSections` | 10 000 | cross-reference sections (tables and streams), one per revision in an ordinary file |
+| `maxSections` | 10 000 | cross-reference sections (tables and streams), one per revision in an ordinary file; separately, each of the keywords `xref`, `trailer` and `startxref` the scan keeps, in a count of its own |
 | `maxInflateBytes` | 100 000 000 | bytes produced by decompression, all streams together |
 | `maxStreamBytes` | 20 000 000 | bytes one decompressed stream may have |
 | `maxDepth` | 64 | nesting of arrays and dictionaries, and the length of a chain of references |
