@@ -18,6 +18,7 @@ export class Work {
   private values = 0;
   private inflated = 0;
   private entries = 0;
+  private objWords = 0;
   private sections = 0;
 
   constructor(limits: Limits, signal: AbortSignal | undefined) {
@@ -52,6 +53,15 @@ export class Work {
     this.entries += n;
     if (this.entries > this.limits.maxObjects) throw limitError('maxObjects', this.limits.maxObjects, 'too many cross-reference entries');
     this.checkpoint();
+  }
+
+  /**
+   * One more `obj` keyword looked at by the scan for object headers; they count against maxObjects on their
+   * own (not added to the definitions or to the entries), so that the scan's work and memory are bounded.
+   */
+  objKeyword(): void {
+    this.objWords += 1;
+    if (this.objWords > this.limits.maxObjects) throw limitError('maxObjects', this.limits.maxObjects, 'too many obj keywords');
   }
 
   /** One more cross-reference section (a table or a stream). */

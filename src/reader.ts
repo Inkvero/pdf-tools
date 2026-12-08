@@ -12,7 +12,7 @@
 //      by scanning would find it): these are "hidden" definitions when step 1 did not find them;
 //   3. the objects inside every object stream, also those of replaced and hidden object streams.
 
-import { endsToken, offsetsOf, firstAtLeast, intAt, isDelimiter, isDigit, isWhite, keywordAt, skipSpace } from './bytes.ts';
+import { endsToken, offsetsOf, firstAtLeast, intAt, isDelimiter, isDigit, isWhite, keywordAt, skipSpace, WINDOW } from './bytes.ts';
 import { decryptStream, openSecurity, revisionOf, type SecurityHandler } from './crypt.ts';
 import { damaged, PdfToolsError } from './errors.ts';
 import { MAX_COMMENTS, plainObjectStreamHeader } from './canonical.ts';
@@ -446,8 +446,6 @@ export class Reader {
    */
   private *headerReadings(starts: number[]): Generator<void, void, void> {
     const b = this.bytes;
-    const found: number[] = [];
-    yield* offsetsOf(b, 'obj', found);
     // Forward pointers over the file for the last line end and the last % before each obj (native searches,
     // each occurrence visited once).
     const last = [-1, -1, -1];
@@ -461,54 +459,66 @@ export class Reader {
       return last[k];
     };
     let seen = 0;
-    for (const at of found) {
-      if ((seen += 1) % 4096 === 0) {
-        this.work.checkpoint();
-        yield;
+    // Each occurrence of `obj` is handled as it is found, in order, one window at a time with a yield between
+    // windows (windows overlap by two bytes, so an occurrence across a border is found once, in the next).
+    const whole = Buffer.from(b.buffer, b.byteOffset, b.byteLength);
+    let prev = -1;
+    for (let w = 0; w < whole.length; w += WINDOW) {
+      const view = whole.subarray(w, Math.min(whole.length, w + WINDOW + 2));
+      for (let pos = view.indexOf('obj', 0, 'latin1'); pos >= 0; pos = view.indexOf('obj', pos + 1, 'latin1')) {
+        const at = w + pos;
+        if (at <= prev) continue;
+        prev = at;
+        if ((seen += 1) % 4096 === 0) {
+          this.work.checkpoint();
+          yield;
+        }
+        const next = b[at + 3];
+        if (!(next === undefined || endsToken(next) || isDigit(next))) continue;
+        const before = b[at - 1];
+        if (!(at === 0 || isWhite(before) || isNumberChar(before) || isDelimiter(before))) continue;
+        this.work.objKeyword();
+        this.objWords.push(at);
+        // The starts of the two runs of number characters right before it, over whitespace only: read forwards
+        // (this also finds headers whose numbers are not valid, which are DAMAGED).
+        let j = at - 1;
+        let triedAt = -1;
+        let tried: Header | undefined;
+        for (let runs = 0; runs < 2 && j >= 0; runs += 1) {
+          while (j >= 0 && isWhite(b[j])) j -= 1;
+          const end = j;
+          while (j >= 0 && isNumberChar(b[j])) j -= 1;
+          if (j === end) break;
+          const h = this.lexer.headerAt(j + 1);
+          triedAt = j + 1;
+          tried = h;
+          if (h && h.after === at + 3 && starts[starts.length - 1] !== h.start) starts.push(h.start);
+        }
+        const { list, pct, over } = this.readingsOf(at);
+        if (list.length === 0) continue;
+        // Readings the lexer confirms forwards are read by readScannedHeaders from `starts`; only the others are kept.
+        let others: Reading[] | undefined;
+        for (const r of list) {
+          const h = r.start === triedAt ? tried : this.lexer.headerAt(r.start);
+          const confirmed = h !== undefined && h.after === at + 3 && h.num === r.num && h.gen === r.gen;
+          if (h && h.after === at + 3 && starts[starts.length - 1] !== h.start) starts.push(h.start);
+          if (!confirmed) (others ??= []).push(r);
+        }
+        if (others) {
+          this.readings.push({ objAt: at, list: others });
+          this.readingObjs.add(at);
+        }
+        let percent = pct;
+        if (!percent) percent = lastBefore(2, at) > Math.max(lastBefore(0, at), lastBefore(1, at));
+        let distinct = false;
+        for (const r of list) if (r.num !== list[0].num || r.gen !== list[0].gen) distinct = true;
+        if (distinct || percent || over) {
+          this.ambiguousObj += 1;
+          // Each further reading becomes a definition: charged now, so that a file of them stops early.
+          for (let i = 1; i < list.length; i += 1) this.work.object();
+        }
       }
-      const next = b[at + 3];
-      if (!(next === undefined || endsToken(next) || isDigit(next))) continue;
-      const before = b[at - 1];
-      if (!(at === 0 || isWhite(before) || isNumberChar(before) || isDelimiter(before))) continue;
-      this.objWords.push(at);
-      // The starts of the two runs of number characters right before it, over whitespace only: read forwards
-      // (this also finds headers whose numbers are not valid, which are DAMAGED).
-      let j = at - 1;
-      let triedAt = -1;
-      let tried: Header | undefined;
-      for (let runs = 0; runs < 2 && j >= 0; runs += 1) {
-        while (j >= 0 && isWhite(b[j])) j -= 1;
-        const end = j;
-        while (j >= 0 && isNumberChar(b[j])) j -= 1;
-        if (j === end) break;
-        const h = this.lexer.headerAt(j + 1);
-        triedAt = j + 1;
-        tried = h;
-        if (h && h.after === at + 3 && starts[starts.length - 1] !== h.start) starts.push(h.start);
-      }
-      const { list, pct, over } = this.readingsOf(at);
-      if (list.length === 0) continue;
-      // Readings the lexer confirms forwards are read by readScannedHeaders from `starts`; only the others are kept.
-      let others: Reading[] | undefined;
-      for (const r of list) {
-        const h = r.start === triedAt ? tried : this.lexer.headerAt(r.start);
-        const confirmed = h !== undefined && h.after === at + 3 && h.num === r.num && h.gen === r.gen;
-        if (h && h.after === at + 3 && starts[starts.length - 1] !== h.start) starts.push(h.start);
-        if (!confirmed) (others ??= []).push(r);
-      }
-      if (others) {
-        this.readings.push({ objAt: at, list: others });
-        this.readingObjs.add(at);
-      }
-      let percent = pct;
-      if (!percent) percent = lastBefore(2, at) > Math.max(lastBefore(0, at), lastBefore(1, at));
-      let distinct = false;
-      for (const r of list) if (r.num !== list[0].num || r.gen !== list[0].gen) distinct = true;
-      if (distinct || percent || over) {
-        this.ambiguousObj += 1;
-        // Each further reading becomes a definition: charged now, so that a file of them stops early.
-        for (let i = 1; i < list.length; i += 1) this.work.object();
-      }
+      yield;
     }
   }
 
