@@ -17,5 +17,5 @@ keyword for each object written directly (objects inside object streams have non
 the limit earlier than it reached the limit on objects.
 
 Before, a file of `obj` keywords within every limit could make `open()` take more than 500 MB of memory; such a
-file is now refused at about 130 to 150 MB. `SECURITY.md` has the measured figures, also for the keywords that
+file is now refused at 130 to 170 MB as a rule (183 MB at most seen). `SECURITY.md` has the measured figures, also for the keywords that
 are not counted yet.

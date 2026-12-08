@@ -134,6 +134,7 @@ What a file can still cost under the default limits, measured as one inspection 
 | --- | --- | --- |
 | ` obj` repeated (5 million keywords) | 133 MB | `LIMIT_EXCEEDED` maxObjects |
 | `1 0 obj ` repeated (2.5 million headers) | 152 MB | `LIMIT_EXCEEDED` maxObjects |
+| object headers written out over several lines, more than 250 000 of them | 183 MB (142 to 170 MB in most runs) | `LIMIT_EXCEEDED` maxObjects |
 | 240 000 `obj` keywords, the rest padding | 139 MB | inspected |
 | 250 000 `obj` keywords, each under 20 comment lines, the rest padding | 200 MB (153 MB in two runs of three) | inspected |
 | 240 000 object headers, the rest padding | 352 MB | inspected |

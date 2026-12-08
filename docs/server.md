@@ -65,8 +65,8 @@ export function inspectInChild(bytes, options = {}) {
 `ArrayBuffer` memory outside that heap; the library's own limits bound it (`maxBytes`, `maxStreamBytes`,
 `maxInflateBytes`), and on Linux a cgroup or `prlimit --as` on the child bounds it absolutely. A file full of `obj`
 keywords, which could take far more memory than its size while under every other limit, is refused under
-`maxObjects`: at the default limits such a file peaks at about 130 to 150 MB of resident memory in a fresh process,
-and a file with just under 250 000 of them at 140 to 200 MB. That is not yet the most a file can cost: a file of
+`maxObjects`: at the default limits such a file usually peaks at 130 to 170 MB of resident memory in a fresh process (183 MB
+at most seen), and a file with just under 250 000 of them at 140 to 205 MB. That is not yet the most a file can cost: a file of
 20 MB full of `xref`, `startxref` or `endstream` keywords, which no limit counts, peaks at about 260 to 350 MB
 (386 MB seen once), and a file with close to `maxObjects` real objects at about 350 MB. Size the memory limit of the
 child from these figures (see [Measured worst cases](../SECURITY.md#measured-worst-cases)), and from your own value
