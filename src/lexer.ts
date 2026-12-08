@@ -26,7 +26,7 @@
 // parser reads such an object without marking it: it sees more.) Every value counts against `maxValues` and `maxObjectValues`, nesting against `maxDepth`, and
 // long scans check the time limit. Nothing is kept in global state.
 
-import { allOffsets, commentEnd, firstAtLeast, isDigit, keywordAt, latin1, skipSpace } from './bytes.ts';
+import { commentEnd, eachOffset, firstAtLeast, isDigit, keywordAt, latin1, skipSpace } from './bytes.ts';
 import { gapForm, MAX_COMMENT, MAX_COMMENTS, MAX_GENERATION_DIGITS, MAX_NUMBER, MAX_OBJECT_DIGITS, MAX_SPACE, plainDigits, plainNumber } from './canonical.ts';
 import { limitError } from './errors.ts';
 import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
@@ -259,27 +259,21 @@ function decodeHex(raw: Uint8Array): Uint8Array {
 }
 
 /**
- * The ends of stream data pdf.js accepts, in order: every `endstream`, and `endsteam` or `endstrea` before SP, HT,
- * CR or LF. The three lists are sorted and do not overlap (`endstrea` before whitespace is never `endstream`):
- * merged in one pass.
+ * The ends of stream data pdf.js accepts, added to `out` in order: every `endstream`, and `endsteam` or `endstrea`
+ * before SP, HT, CR or LF. All three begin with `endst`: one search for it, each occurrence classified as it is
+ * found (`endstrea` before whitespace is never `endstream`, and `endsteam` never starts where `endstrea` does, so
+ * no offset is added twice). Gives way after each search window.
  */
-export function mergeEnds(b: Uint8Array, exact: number[], steam: number[], strea: number[]): number[] {
+export function* streamEnds(b: Uint8Array, out: number[]): Generator<void, void, void> {
   const whitespace = (c: number | undefined): boolean => c === 0x20 || c === 0x09 || c === 0x0d || c === 0x0a;
-  const s1 = steam.filter((o) => whitespace(b[o + 8]));
-  const s2 = strea.filter((o) => whitespace(b[o + 8]));
-  const out: number[] = [];
-  let i = 0;
-  let j = 0;
-  let k = 0;
-  while (i < exact.length || j < s1.length || k < s2.length) {
-    const x = i < exact.length ? exact[i] : Infinity;
-    const y = j < s1.length ? s1[j] : Infinity;
-    const z = k < s2.length ? s2[k] : Infinity;
-    if (x <= y && x <= z) out.push(exact[i++]);
-    else if (y <= z) out.push(s1[j++]);
-    else out.push(s2[k++]);
-  }
-  return out;
+  yield* eachOffset(b, 'endst', (at) => {
+    const c5 = b[at + 5];
+    const c6 = b[at + 6];
+    const c7 = b[at + 7];
+    const c8 = b[at + 8];
+    // `ream` (endstream), `rea` and whitespace (endstrea), `eam` and whitespace (endsteam).
+    if (c5 === 0x72 && c6 === 0x65 && c7 === 0x61 ? c8 === 0x6d || whitespace(c8) : c5 === 0x65 && c6 === 0x61 && c7 === 0x6d && whitespace(c8)) out.push(at);
+  });
 }
 
 /** An object header: `valid` is false when its numbers are not a valid object number and generation. */
@@ -1038,10 +1032,10 @@ export class Lexer {
    */
   private endstreamAt(from: number): { offset: number } | undefined {
     if (!this.endstreams) {
-      const b = this.bytes;
-      const lists = ['endstream', 'endsteam', 'endstrea'].map((w) => allOffsets(b, w));
-      this.work.checkpoint();
-      this.endstreams = mergeEnds(b, lists[0], lists[1], lists[2]);
+      // (A lexer the reader has given no ends to searches here, as the one for object stream data does.)
+      const ends: number[] = [];
+      for (const steps = streamEnds(this.bytes, ends); !steps.next().done; ) this.work.checkpoint();
+      this.endstreams = ends;
     }
     const at = firstAtLeast(this.endstreams, from);
     return at === undefined ? undefined : { offset: at };

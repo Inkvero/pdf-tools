@@ -12,12 +12,12 @@
 //      by scanning would find it): these are "hidden" definitions when step 1 did not find them;
 //   3. the objects inside every object stream, also those of replaced and hidden object streams.
 
-import { endsToken, offsetsOf, firstAtLeast, intAt, isDelimiter, isDigit, isWhite, keywordAt, skipSpace, WINDOW } from './bytes.ts';
+import { eachOffset, endsToken, firstAtLeast, intAt, isDelimiter, isDigit, isWhite, keywordAt, skipSpace, WINDOW } from './bytes.ts';
 import { decryptStream, openSecurity, revisionOf, type SecurityHandler } from './crypt.ts';
 import { damaged, PdfToolsError } from './errors.ts';
 import { MAX_COMMENTS, plainObjectStreamHeader } from './canonical.ts';
 import { decode, filtersOf, flateIsWhole } from './filters.ts';
-import { digitsOnly, Lexer, mergeEnds, pdfNumber, plainGap, spaceOnly, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
+import { digitsOnly, Lexer, pdfNumber, plainGap, spaceOnly, streamEnds, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
 import { isName, PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
@@ -248,15 +248,16 @@ function firstId(trailer: PdfDict): PdfString | undefined {
   return Array.isArray(id) && id[0] instanceof PdfString ? id[0] : undefined;
 }
 
-/** Offsets of the keywords that start a cross-reference section or trailer (not inside a longer word). */
-function* keywordOffsets(bytes: Uint8Array, out: number[]): Generator<void, void, void> {
-  const starts = (at: number): boolean => at === 0 || isWhite(bytes[at - 1]) || isDelimiter(bytes[at - 1]);
-  for (const word of ['xref', 'trailer', 'startxref']) {
-    const found: number[] = [];
-    yield* offsetsOf(bytes, word, found);
-    for (const at of found) if (starts(at) && endsToken(bytes[at + word.length])) out.push(at);
-  }
-  out.sort((a, b) => a - b);
+/**
+ * The offsets where `word` (`xref`, `trailer` or `startxref`) stands as a keyword, added to `out` in order: after
+ * the start of data, whitespace or a delimiter, and before the end of data, whitespace or a delimiter (so not
+ * the `xref` inside `startxref`). Each occurrence is tested as it is found; gives way after each search window.
+ */
+export function* keywordOffsets(bytes: Uint8Array, word: string, out: number[]): Generator<void, void, void> {
+  yield* eachOffset(bytes, word, (at) => {
+    const before = bytes[at - 1];
+    if ((at === 0 || isWhite(before) || isDelimiter(before)) && endsToken(bytes[at + word.length])) out.push(at);
+  });
 }
 
 export class Reader {
@@ -305,7 +306,10 @@ export class Reader {
   /** (objAt, num, gen) of every definition read with its header, for the `obj` keywords in `readings`. */
   private readonly readKeys = new Set<string>();
   private readonly readingObjs = new Set<number>();
-  private readonly keywords: number[] = [];
+  /** Every `xref`, `trailer` and `startxref` that stands as a keyword: one list for each word, in file order. */
+  private readonly xrefWords: number[] = [];
+  private readonly trailerWords: number[] = [];
+  private readonly startxrefWords: number[] = [];
   private entries = new Map<number, Entry>();
   /** One lexer for the data of every object stream, pointed at each in turn. */
   private streamLexer: Lexer | undefined;
@@ -656,13 +660,23 @@ export class Reader {
     starts.sort((a, b) => a - b);
     for (let i = 0; i < starts.length; i += 1) if (i === 0 || starts[i] !== starts[i - 1]) this.headers.push(starts[i]);
     // The ends of stream data, found here where the work gives way, for the file's lexer.
-    const ends: number[][] = [[], [], []];
-    const words = ['endstream', 'endsteam', 'endstrea'];
-    for (let w = 0; w < 3; w += 1) yield* offsetsOf(this.bytes, words[w], ends[w]);
+    const ends: number[] = [];
+    yield* streamEnds(this.bytes, ends);
+    this.lexer.presetEnds(ends);
     yield;
-    this.lexer.presetEnds(mergeEnds(this.bytes, ends[0], ends[1], ends[2]));
-    yield;
-    yield* keywordOffsets(this.bytes, this.keywords);
+    yield* keywordOffsets(this.bytes, 'xref', this.xrefWords);
+    yield* keywordOffsets(this.bytes, 'trailer', this.trailerWords);
+    yield* keywordOffsets(this.bytes, 'startxref', this.startxrefWords);
+  }
+
+  /** The first object header or structure keyword at `at` or after it; Infinity when there is none. */
+  private nextStop(at: number): number {
+    return Math.min(
+      firstAtLeast(this.headers, at) ?? Infinity,
+      firstAtLeast(this.xrefWords, at) ?? Infinity,
+      firstAtLeast(this.trailerWords, at) ?? Infinity,
+      firstAtLeast(this.startxrefWords, at) ?? Infinity,
+    );
   }
 
   // ---- 1. the sequence of objects ----
@@ -688,7 +702,7 @@ export class Reader {
           // The object is there but cannot be parsed (a truncated file, a broken value): it is kept as an
           // undecodable definition, and a reference to it counts as unresolved. Reading goes on after it.
           this.addUndecodable(header, pos, false);
-          pos = Math.min(firstAtLeast(this.headers, pos + 1) ?? Infinity, firstAtLeast(this.keywords, pos + 1) ?? Infinity);
+          pos = this.nextStop(pos + 1);
           if (pos === Infinity) break;
           continue;
         }
@@ -712,7 +726,7 @@ export class Reader {
         continue;
       }
       // Junk: go on at the next object header or keyword. Junk at the very end is ignored.
-      const next = Math.min(firstAtLeast(this.headers, pos + 1) ?? Infinity, firstAtLeast(this.keywords, pos + 1) ?? Infinity);
+      const next = this.nextStop(pos + 1);
       if (next === Infinity) break;
       this.repaired = true;
       this.junk.push([pos, next]);
@@ -793,7 +807,9 @@ export class Reader {
 
   /** A trailer dictionary at `at` (the `trailer` keyword); returns the offset after it. */
   private readTrailer(at: number, standalone = false): number {
-    this.trailersRead.add(at);
+    // Noted for readAllTrailers, the only place this set is read. Its own readings (`standalone`) need no note:
+    // it runs once and passes each offset once, in order, and what reads trailers after it never asks the set.
+    if (!standalone) this.trailersRead.add(at);
     try {
       const start = skipSpace(this.bytes, at + 7);
       const { value, end, alternate, odd, irregular, valueEnd } = this.lexer.valueAt(start);
@@ -904,9 +920,10 @@ export class Reader {
 
   /** Reads the trailer dictionary at every `trailer` keyword in the file not read yet (also inside other data). */
   readAllTrailers(): void {
-    for (const at of this.keywords) {
-      if (this.trailersRead.has(at) || !keywordAt(this.bytes, at, 'trailer')) continue;
-      this.readTrailer(at, true);
+    const list = this.trailerWords;
+    for (let i = 0; i < list.length; i += 1) {
+      if ((i & 4095) === 4095) this.work.checkpoint();
+      if (!this.trailersRead.has(list[i])) this.readTrailer(list[i], true);
     }
   }
 

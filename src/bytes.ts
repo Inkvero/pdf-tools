@@ -65,26 +65,26 @@ export function intAt(bytes: Uint8Array, at: number, maxDigits: number): { value
   return i === at ? undefined : { value, end: i };
 }
 
-/** Every offset of `word` in `bytes`, in order. */
-export function allOffsets(bytes: Uint8Array, word: string): number[] {
-  const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const out: number[] = [];
-  for (let i = buffer.indexOf(word, 0, 'latin1'); i >= 0; i = buffer.indexOf(word, i + 1, 'latin1')) out.push(i);
-  return out;
-}
-
 /** How much of the file one search step covers before it gives way. */
 export const WINDOW = 1 << 20;
 
-/** Every offset of `word` in `bytes`, in order, searched one window at a time with a yield between windows. */
-export function* offsetsOf(bytes: Uint8Array, word: string, out: number[]): Generator<void, void, void> {
+/**
+ * Calls `visit` with every offset of `word` in `bytes` as it is found, in increasing order, searched one window
+ * at a time with a yield after each window. Nothing is collected: the caller keeps what it needs.
+ */
+export function* eachOffset(bytes: Uint8Array, word: string, visit: (at: number) => void): Generator<void, void, void> {
   const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let last = -1;
   for (let w = 0; w < buffer.length; w += WINDOW) {
-    const end = Math.min(buffer.length, w + WINDOW + word.length - 1);
-    const view = buffer.subarray(w, end);
-    // Windows overlap by the word's length less one, so a match across a border is found once, in the next.
+    // Windows overlap by the word's length less one, so a match across a border is found in the window it
+    // starts in, and only there; the search within a window runs forwards, so the offsets increase (`last`
+    // only makes that explicit).
+    const view = buffer.subarray(w, Math.min(buffer.length, w + WINDOW + word.length - 1));
     for (let i = view.indexOf(word, 0, 'latin1'); i >= 0; i = view.indexOf(word, i + 1, 'latin1')) {
-      if (out.length === 0 || out[out.length - 1] < w + i) out.push(w + i);
+      const at = w + i;
+      if (at <= last) continue;
+      last = at;
+      visit(at);
     }
     yield;
   }
