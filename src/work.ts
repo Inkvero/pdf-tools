@@ -19,6 +19,8 @@ export class Work {
   private inflated = 0;
   private entries = 0;
   private objWords = 0;
+  private readonly sectionWords = { xref: 0, trailer: 0, startxref: 0 };
+  private streamEnds = 0;
   private sections = 0;
 
   constructor(limits: Limits, signal: AbortSignal | undefined) {
@@ -62,6 +64,24 @@ export class Work {
   objKeyword(): void {
     this.objWords += 1;
     if (this.objWords > this.limits.maxObjects) throw limitError('maxObjects', this.limits.maxObjects, 'too many obj keywords');
+  }
+
+  /**
+   * One more `xref`, `trailer` or `startxref` kept by the scan as a keyword; each word counts against maxSections
+   * on its own (not added to the sections), so that the scan's work and memory for them are bounded.
+   */
+  sectionKeyword(word: 'xref' | 'trailer' | 'startxref'): void {
+    const n = (this.sectionWords[word] += 1);
+    if (n > this.limits.maxSections) throw limitError('maxSections', this.limits.maxSections, `too many ${word} keywords`);
+  }
+
+  /**
+   * One more end of stream data kept by the scan (`endstream`, `endsteam` or `endstrea`, all in one count); they
+   * count against maxObjects on their own (not added to the definitions, the entries or the `obj` keywords).
+   */
+  streamEnd(): void {
+    this.streamEnds += 1;
+    if (this.streamEnds > this.limits.maxObjects) throw limitError('maxObjects', this.limits.maxObjects, 'too many endstream keywords');
   }
 
   /** One more cross-reference section (a table or a stream). */

@@ -11,11 +11,15 @@
 // compare them with a plain reading of that rule, across the windows' borders; the others pin what the
 // reader makes of files where the kept keywords and ends matter.
 
+import { fork } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { WINDOW } from '../src/bytes.ts';
 import { inspect, open, type Metadata, type OpenOptions } from '../src/index.ts';
 import { streamEnds } from '../src/lexer.ts';
 import { keywordOffsets } from '../src/reader.ts';
 import { doc, latin1, lastStartxref, rawPdf, text, type PdfObject } from './support/build.ts';
+import { allowance, sample as sampleTime, slowdown } from './support/pace.ts';
 import { expectCode } from './support/tools.ts';
 
 /** mulberry32: a small seeded generator. */
@@ -325,3 +329,283 @@ const PIN = {
   orders: Array.from({ length: 4 }, () => ({ pages: 1, structure: { ...ONE_REVISION, hiddenObjects: 1, repaired: true }, info: {} })),
 };
 
+// ---- the kept keywords and ends count against maxSections and maxObjects ----
+//
+// Each section keyword counts on its own against maxSections (three counters, not added to the sections), and
+// the ends of stream data, the three spellings together, count against maxObjects (not added to the objects
+// or to the `obj` keywords). The scan counts them before anything else is read after the `obj` keywords.
+
+/** The lowered limits most tests use, so that the files stay small. */
+const SECTIONS = 50;
+const OBJECTS = 1_000;
+const lowered: OpenOptions = { limits: { maxSections: SECTIONS, maxObjects: OBJECTS } };
+/** Limits no test file reaches: what the file gives when nothing counts. */
+const unbounded: OpenOptions = { limits: { maxSections: 100_000_000, maxObjects: 100_000_000 } };
+
+/** What `inspect` gives, or the error's code, limit and message. */
+async function outcome(bytes: Uint8Array, options: OpenOptions): Promise<unknown> {
+  try {
+    return await inspect(bytes, options);
+  } catch (error) {
+    const e = error as { code?: string; details?: unknown; message?: string };
+    return { code: e.code, details: e.details, message: e.message };
+  }
+}
+
+/** Opens `bytes` under `options` and expects what the same file gives with limits it does not reach. */
+async function opensAsBefore(bytes: Uint8Array, options: OpenOptions = lowered): Promise<void> {
+  expect(await outcome(bytes, options)).toEqual(await outcome(bytes, unbounded));
+}
+
+/** Expects LIMIT_EXCEEDED under `limit`, its value as given in `options`, with a message about `word`. */
+async function refused(bytes: Uint8Array, options: OpenOptions, limit: 'maxSections' | 'maxObjects', word: string): Promise<void> {
+  const error = await expectCode(inspect(bytes, options), 'LIMIT_EXCEEDED');
+  expect(error.details.limit).toBe(limit);
+  expect(error.details.value).toBe(options.limits?.[limit] ?? (limit === 'maxSections' ? 10_000 : 250_000));
+  expect(error.message).toContain(`too many ${word} keywords`);
+}
+
+/**
+ * The one-page document (objects 1 to 3, one table: one `xref`, one `trailer`, one `startxref`) and a stream,
+ * object 4, holding `data` (one end of stream data), plus whatever `data` holds.
+ */
+const withData = (data: string, extra: Partial<PdfObject> = {}): Uint8Array => doc({ objects: [{ num: 4, dict: '', stream: data, ...extra }] });
+
+/** What `withData` holds of each, without its data. */
+const OWN = 1;
+
+const WORDS = ['xref', 'trailer', 'startxref'] as const;
+
+describe('section keywords count against maxSections, each on its own', () => {
+  for (const word of WORDS) {
+    it(`${word}: exactly maxSections open as before, one more is refused (maxSections 50)`, async () => {
+      await opensAsBefore(withData(` ${word}`.repeat(SECTIONS - OWN)));
+      await refused(withData(` ${word}`.repeat(SECTIONS - OWN + 1)), lowered, 'maxSections', word);
+    });
+
+    it(`${word}: at the default limit, 10 000 open as before, 10 001 are refused`, async () => {
+      await opensAsBefore(withData(` ${word}`.repeat(10_000 - OWN)), {});
+      await refused(withData(` ${word}`.repeat(10_000 - OWN + 1)), {}, 'maxSections', word);
+    });
+
+    // Each way the word may be written, with the number of loose words that makes exactly SECTIONS in all.
+    const loose = SECTIONS - OWN;
+    const ways: [string, (k: number) => Uint8Array][] = [
+      ...[['NUL', '\x00'], ['HT', '\t'], ['LF', '\n'], ['VT', '\x0b'], ['FF', '\x0c'], ['CR', '\r'], ['SP', ' ']].map(
+        ([name, c]): [string, (k: number) => Uint8Array] => [`after ${name}`, (k) => withData(`${c}${word}`.repeat(k))],
+      ),
+      ...[...'()<>[]{}/%'].map((c): [string, (k: number) => Uint8Array] => [`after ${c}`, (k) => withData(`${c}${word}`.repeat(k))]),
+      ['followed by a delimiter', (k) => withData(` ${word}/`.repeat(k))],
+      ['followed by NUL', (k) => withData(` ${word}\x00`.repeat(k))],
+      ['at the start of the data', (k) => doc({ prefix: `${word}\n`, objects: [{ num: 4, dict: '', stream: ` ${word}`.repeat(k - 1) }] })],
+      ['at the end of the data', (k) => latin1(`${text(withData(` ${word}`.repeat(k - 1)))} ${word}`)],
+      ['in a comment line', (k) => latin1(`${text(withData(''))}%${` ${word}`.repeat(k)}\n`)],
+      ['in a literal string', (k) => doc({ objects: [{ num: 4, body: `<< /S (${` ${word}`.repeat(k)}) >>` }] })],
+      ['as a name', (k) => doc({ objects: [{ num: 4, body: `<< ${`/${word} 1 `.repeat(k)}>>` }] })],
+    ];
+    for (const [name, make] of ways) {
+      it(`${word} ${name}: counted (exactly the limit opens as before, one more is refused)`, async () => {
+        await opensAsBefore(make(loose));
+        await refused(make(loose + 1), lowered, 'maxSections', word);
+      });
+    }
+
+    it(`${word} inside a longer word, or next to a letter or a digit, is not counted`, async () => {
+      for (const w of [`a${word}`, `${word}a`, `1${word}`, `${word}1`, `_${word}`, `${word}${word}`, `${word.toUpperCase()}`, `${word}.`]) {
+        await opensAsBefore(withData(` ${w}`.repeat(5 * SECTIONS)));
+      }
+    });
+  }
+
+  it('the xref inside startxref is not counted as xref', async () => {
+    // Exactly maxSections startxref: as xref keywords they would be one more than the limit.
+    await opensAsBefore(withData(' startxref'.repeat(SECTIONS - OWN)));
+  });
+
+  it('the three counts are separate: maxSections of each in one file opens as before', async () => {
+    await opensAsBefore(withData(' xref trailer startxref'.repeat(SECTIONS - OWN)));
+  });
+
+  it('the keywords are not added to the sections counted today', async () => {
+    // 10 updates: 11 sections, 11 of each keyword. With 39 loose keywords of each, every count is 50.
+    const make = (k: number): Uint8Array => updated(withData(' xref trailer startxref'.repeat(k)), 10);
+    await opensAsBefore(make(SECTIONS - 11));
+    await refused(make(SECTIONS - 10), lowered, 'maxSections', 'xref');
+  });
+
+  it('10 000 updates are refused under maxSections by the keyword count (only the message is new)', async () => {
+    const error = await expectCode(inspect(updated(plainDoc(), 10_000)), 'LIMIT_EXCEEDED');
+    expect(error.details).toMatchObject({ limit: 'maxSections', value: 10_000 });
+    expect(error.message).toContain('too many xref keywords');
+  });
+});
+
+describe('ends of stream data count against maxObjects, the three spellings together', () => {
+  it('exactly maxObjects open as before, one more is refused (maxObjects 1 000)', async () => {
+    await opensAsBefore(withData(' endstream'.repeat(OBJECTS - OWN)));
+    await refused(withData(' endstream'.repeat(OBJECTS - OWN + 1)), lowered, 'maxObjects', 'endstream');
+  });
+
+  it('at the default limit, 250 000 open as before, 250 001 are refused', async () => {
+    await opensAsBefore(withData(' endstream'.repeat(250_000 - OWN)), {});
+    await refused(withData(' endstream'.repeat(250_000 - OWN + 1)), {}, 'maxObjects', 'endstream');
+  });
+
+  const loose = OBJECTS - OWN;
+  const ways: [string, (k: number) => Uint8Array][] = [
+    ['endstream after a space', (k) => withData(' endstream'.repeat(k))],
+    ['endstream inside a longer word', (k) => withData('xendstreamy'.repeat(k))],
+    ['endstream before a delimiter', (k) => withData('/endstream/'.repeat(k))],
+    ['endstream at the start of the data', (k) => doc({ prefix: 'endstream\n', objects: [{ num: 4, dict: '', stream: ' endstream'.repeat(k - 1) }] })],
+    ['endstream at the end of the data', (k) => latin1(`${text(withData(' endstream'.repeat(k - 1)))}endstream`)],
+    ['endstream in a comment line', (k) => latin1(`${text(withData(''))}%${' endstream'.repeat(k)}\n`)],
+    ...[['SP', ' '], ['HT', '\t'], ['CR', '\r'], ['LF', '\n']].flatMap(([name, c]): [string, (k: number) => Uint8Array][] => [
+      [`endsteam before ${name}`, (k) => withData(`endsteam${c}`.repeat(k))],
+      [`endstrea before ${name}`, (k) => withData(`endstrea${c}`.repeat(k))],
+    ]),
+    ['the three spellings mixed', (k) => withData(Array.from({ length: k }, (_, i) => ['endstream ', 'endsteam\n', 'endstrea\t'][i % 3]).join(''))],
+  ];
+  for (const [name, make] of ways) {
+    it(`${name}: counted (exactly the limit opens as before, one more is refused)`, async () => {
+      await opensAsBefore(make(loose));
+      await refused(make(loose + 1), lowered, 'maxObjects', 'endstream');
+    });
+  }
+
+  it('endstrea before m is one end (endstream), not two', async () => {
+    await opensAsBefore(withData(' endstream'.repeat(loose)));
+  });
+
+  it('endsteam and endstrea before other bytes, or with nothing after them, are not counted', async () => {
+    for (const w of ['endsteam\x0c', 'endstrea\x0c', 'endsteam\x00', 'endstrea\x00', 'endsteamx', 'endstreax', 'endsteam/', 'endstrea(', 'endstre ', 'endstreaendstrea']) {
+      await opensAsBefore(withData(w.repeat(5 * OBJECTS)));
+    }
+    await opensAsBefore(latin1(`${text(withData(' endstream'.repeat(loose)))}endsteam`));
+  });
+
+  it('the ends are not added to the objects or to the obj keywords', async () => {
+    // 600 stream objects: 600 ends, 603 definitions and obj keywords, 604 cross-reference entries, each under
+    // 1 000; with 400 loose ends the count of ends is 1 000.
+    const streams = 600;
+    const make = (k: number): Uint8Array =>
+      doc({ objects: [{ num: 4, dict: '', stream: ' endstream'.repeat(k) }, ...Array.from({ length: streams - 1 }, (_, i) => ({ num: 5 + i, dict: '', stream: 'x' }))] });
+    await opensAsBefore(make(OBJECTS - streams));
+    await refused(make(OBJECTS - streams + 1), lowered, 'maxObjects', 'endstream');
+  });
+
+  it('the ends and the section keywords are separate counts: every count at its limit opens as before', async () => {
+    await opensAsBefore(withData(`${' obj'.repeat(OBJECTS - 4)}${' endstream'.repeat(OBJECTS - OWN)}${' xref trailer startxref'.repeat(SECTIONS - OWN)}`));
+  });
+});
+
+describe('several counts over: the limit named follows the order of the scan', () => {
+  const over = (word: string, limit: number): string => ` ${word}`.repeat(limit + 1);
+  it('obj keywords first', async () => {
+    await refused(withData(over('obj', OBJECTS) + over('endstream', OBJECTS) + over('xref', SECTIONS)), lowered, 'maxObjects', 'obj');
+  });
+  it('then the ends of stream data', async () => {
+    await refused(withData(over('endstream', OBJECTS) + over('startxref', SECTIONS) + over('trailer', SECTIONS) + over('xref', SECTIONS)), lowered, 'maxObjects', 'endstream');
+  });
+  it('then xref, trailer and startxref, in that order', async () => {
+    await refused(withData(over('startxref', SECTIONS) + over('trailer', SECTIONS) + over('xref', SECTIONS)), lowered, 'maxSections', 'xref');
+    await refused(withData(over('startxref', SECTIONS) + over('trailer', SECTIONS)), lowered, 'maxSections', 'trailer');
+  });
+});
+
+describe('a file over a count is refused for that, whatever else is wrong with it', () => {
+  /** Loose words as a comment line after the end of the file: the rest of the file is not touched. */
+  const withWords = (bytes: Uint8Array, word: string, count: number): Uint8Array => latin1(`${text(bytes)}%${` ${word}`.repeat(count)}\n`);
+  const secret = (): Uint8Array => doc({ encrypt: { user: 'user', owner: 'owner' } });
+  // A header and a trailer that names no catalog.
+  const broken = (): Uint8Array => latin1('%PDF-1.7\n1 0 obj\nnull\nendobj\ntrailer\n<< /Size 2 /Root 9 0 R >>\nstartxref\n0\n%%EOF\n');
+  const cases: [string, () => Uint8Array, OpenOptions, 'ENCRYPTED' | 'WRONG_PASSWORD' | 'DAMAGED'][] = [
+    ['an encrypted file without a password', secret, lowered, 'ENCRYPTED'],
+    ['an encrypted file with a wrong password', secret, { ...lowered, password: 'wrong' }, 'WRONG_PASSWORD'],
+    ['a damaged file', broken, lowered, 'DAMAGED'],
+  ];
+  const counts: [string, number, 'maxSections' | 'maxObjects'][] = [
+    ['xref', SECTIONS, 'maxSections'],
+    ['trailer', SECTIONS, 'maxSections'],
+    ['startxref', SECTIONS, 'maxSections'],
+    ['endstream', OBJECTS, 'maxObjects'],
+  ];
+  for (const [name, make, options, code] of cases) {
+    for (const [word, limit, which] of counts) {
+      it(`${name}: ${code} with a few ${word}, LIMIT_EXCEEDED with more than the limit`, async () => {
+        await expectCode(inspect(withWords(make(), word, 5), options), code);
+        await refused(withWords(make(), word, limit + 1), options, which, word);
+      });
+    }
+  }
+});
+
+/** A file of `word` and a space up to 19.9 MB, after the one-page document: within every limit but the count. */
+const fullOf = (word: string): Uint8Array => {
+  const head = text(doc());
+  return latin1(head + `${word} `.repeat(Math.floor((19_900_000 - head.length) / (word.length + 1))));
+};
+
+describe('files full of one keyword, default limits', () => {
+  it('a file full of trailer is refused quickly (each one was read as a trailer)', async () => {
+    const bytes = fullOf('trailer');
+    const before = sampleTime();
+    const start = performance.now();
+    const error = await expectCode(open(bytes), 'LIMIT_EXCEEDED');
+    const ms = performance.now() - start;
+    const factor = slowdown([...before, ...sampleTime()]);
+    expect(error.details.limit).toBe('maxSections');
+    expect(ms).toBeLessThan(allowance(400, factor, 1_200));
+  });
+
+  const strips = Boolean((process.features as { typescript?: unknown }).typescript);
+  for (const word of ['xref', 'trailer', 'startxref', 'endstream', 'endstrea\n']) {
+    it.skipIf(!strips)(`open() on a file full of ${word.trim()} adds less than 60 MB to the resident memory of a fresh process`, async () => {
+      const r = await growthOf(fullOf(word));
+      expect(r).toMatchObject({ code: 'LIMIT_EXCEEDED' });
+      expect((r as { grew: number }).grew).toBeLessThan(60e6);
+    });
+  }
+});
+
+/** How far the peak resident memory of a fresh process rose during open() of `bytes`, and its error code. */
+async function growthOf(bytes: Uint8Array): Promise<{ code: string; grew: number } | { crashed: string }> {
+  const root = join(import.meta.dirname, '..');
+  const cache = join(root, 'node_modules', '.cache', 'pdf-tools-test');
+  mkdirSync(cache, { recursive: true });
+  const dir = mkdtempSync(join(cache, 'child-'));
+  try {
+    const file = join(dir, 'open-child.mjs');
+    const input = join(dir, 'full.pdf');
+    writeFileSync(input, bytes);
+    // maxRSS is in kB; what the process holds before the call (the runtime and the input) differs between platforms.
+    writeFileSync(
+      file,
+      `import { readFileSync } from 'node:fs';
+import { open } from ${JSON.stringify(join(root, 'src', 'index.ts'))};
+const read = readFileSync(${JSON.stringify(input)});
+const bytes = new Uint8Array(read.buffer, read.byteOffset, read.length);
+const before = process.resourceUsage().maxRSS;
+let code = 'none';
+try { await open(bytes); } catch (error) { code = error.code; }
+process.send({ code, grew: (process.resourceUsage().maxRSS - before) * 1024 });
+process.disconnect();
+`,
+    );
+    return await new Promise((resolve) => {
+      const child = fork(file, [], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+      let answered = false;
+      const timer = setTimeout(() => child.kill('SIGKILL'), 30_000);
+      child.once('message', (m) => {
+        answered = true;
+        clearTimeout(timer);
+        resolve(m as { code: string; grew: number });
+      });
+      child.once('exit', (code, signal) => {
+        clearTimeout(timer);
+        if (!answered) resolve({ crashed: signal ?? `exit ${code}` });
+      });
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}

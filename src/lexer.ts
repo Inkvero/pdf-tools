@@ -262,9 +262,10 @@ function decodeHex(raw: Uint8Array): Uint8Array {
  * The ends of stream data pdf.js accepts, added to `out` in order: every `endstream`, and `endsteam` or `endstrea`
  * before SP, HT, CR or LF. All three begin with `endst`: one search for it, each occurrence classified as it is
  * found (`endstrea` before whitespace is never `endstream`, and `endsteam` never starts where `endstrea` does, so
- * no offset is added twice). Gives way after each search window.
+ * no offset is added twice). Gives way after each search window. `count`, when given, is called for each end
+ * before it is added (it may throw to stop the search).
  */
-export function* streamEnds(b: Uint8Array, out: number[]): Generator<void, void, void> {
+export function* streamEnds(b: Uint8Array, out: number[], count?: () => void): Generator<void, void, void> {
   const whitespace = (c: number | undefined): boolean => c === 0x20 || c === 0x09 || c === 0x0d || c === 0x0a;
   yield* eachOffset(b, 'endst', (at) => {
     const c5 = b[at + 5];
@@ -272,7 +273,9 @@ export function* streamEnds(b: Uint8Array, out: number[]): Generator<void, void,
     const c7 = b[at + 7];
     const c8 = b[at + 8];
     // `ream` (endstream), `rea` and whitespace (endstrea), `eam` and whitespace (endsteam).
-    if (c5 === 0x72 && c6 === 0x65 && c7 === 0x61 ? c8 === 0x6d || whitespace(c8) : c5 === 0x65 && c6 === 0x61 && c7 === 0x6d && whitespace(c8)) out.push(at);
+    if (!(c5 === 0x72 && c6 === 0x65 && c7 === 0x61 ? c8 === 0x6d || whitespace(c8) : c5 === 0x65 && c6 === 0x61 && c7 === 0x6d && whitespace(c8))) return;
+    count?.();
+    out.push(at);
   });
 }
 

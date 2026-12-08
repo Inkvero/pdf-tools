@@ -252,11 +252,14 @@ function firstId(trailer: PdfDict): PdfString | undefined {
  * The offsets where `word` (`xref`, `trailer` or `startxref`) stands as a keyword, added to `out` in order: after
  * the start of data, whitespace or a delimiter, and before the end of data, whitespace or a delimiter (so not
  * the `xref` inside `startxref`). Each occurrence is tested as it is found; gives way after each search window.
+ * `count`, when given, is called for each keyword before it is added (it may throw to stop the search).
  */
-export function* keywordOffsets(bytes: Uint8Array, word: string, out: number[]): Generator<void, void, void> {
+export function* keywordOffsets(bytes: Uint8Array, word: string, out: number[], count?: () => void): Generator<void, void, void> {
   yield* eachOffset(bytes, word, (at) => {
     const before = bytes[at - 1];
-    if ((at === 0 || isWhite(before) || isDelimiter(before)) && endsToken(bytes[at + word.length])) out.push(at);
+    if (!((at === 0 || isWhite(before) || isDelimiter(before)) && endsToken(bytes[at + word.length]))) return;
+    count?.();
+    out.push(at);
   });
 }
 
@@ -659,14 +662,16 @@ export class Reader {
     yield;
     starts.sort((a, b) => a - b);
     for (let i = 0; i < starts.length; i += 1) if (i === 0 || starts[i] !== starts[i - 1]) this.headers.push(starts[i]);
-    // The ends of stream data, found here where the work gives way, for the file's lexer.
+    // The ends of stream data, found here where the work gives way, for the file's lexer; then the structure
+    // keywords. Each is counted as it is kept (against maxObjects and maxSections), so a list never holds more
+    // than the limit allows.
     const ends: number[] = [];
-    yield* streamEnds(this.bytes, ends);
+    yield* streamEnds(this.bytes, ends, () => this.work.streamEnd());
     this.lexer.presetEnds(ends);
     yield;
-    yield* keywordOffsets(this.bytes, 'xref', this.xrefWords);
-    yield* keywordOffsets(this.bytes, 'trailer', this.trailerWords);
-    yield* keywordOffsets(this.bytes, 'startxref', this.startxrefWords);
+    yield* keywordOffsets(this.bytes, 'xref', this.xrefWords, () => this.work.sectionKeyword('xref'));
+    yield* keywordOffsets(this.bytes, 'trailer', this.trailerWords, () => this.work.sectionKeyword('trailer'));
+    yield* keywordOffsets(this.bytes, 'startxref', this.startxrefWords, () => this.work.sectionKeyword('startxref'));
   }
 
   /** The first object header or structure keyword at `at` or after it; Infinity when there is none. */
