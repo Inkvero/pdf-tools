@@ -16,7 +16,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { WINDOW } from '../src/bytes.ts';
 import { inspect, open, type Metadata, type OpenOptions } from '../src/index.ts';
-import { streamEnds } from '../src/lexer.ts';
+import { ENDS_PER_STEP, streamEnds } from '../src/lexer.ts';
 import { keywordOffsets } from '../src/reader.ts';
 import { doc, latin1, lastStartxref, rawPdf, text, type PdfObject } from './support/build.ts';
 import { allowance, sample as sampleTime, slowdown } from './support/pace.ts';
@@ -59,6 +59,16 @@ function endsByRule(b: Uint8Array): number[] {
     if (isAt(b, at, 'endstream') || ((isAt(b, at, 'endsteam') || isAt(b, at, 'endstrea')) && space(b[at + 8]))) out.push(at);
   }
   return out;
+}
+
+/**
+ * How often the search for ends gives way on `b`: after each window, and after every ENDS_PER_STEP occurrences
+ * of `endstream`, `endsteam` or `endstrea` it looks at (overlapping ones counted each).
+ */
+function endSteps(b: Uint8Array): number {
+  let n = 0;
+  for (let at = 0; at < b.length; at += 1) for (const word of ['endstream', 'endsteam', 'endstrea']) if (isAt(b, at, word)) n += 1;
+  return Math.ceil(b.length / WINDOW) + Math.floor(n / ENDS_PER_STEP);
 }
 
 /** Runs a search to its end; returns how often it gave way. */
@@ -129,7 +139,7 @@ describe('the searches find what the rule keeps, across window borders', () => {
       const yields = drain(streamEnds(b, out));
       expect(out).toEqual(endsByRule(b));
       for (let i = 1; i < out.length; i += 1) expect(out[i]).toBeGreaterThan(out[i - 1]);
-      expect(yields).toBe(Math.ceil(b.length / WINDOW));
+      expect(yields).toBe(endSteps(b));
     });
   }
   it('an end of stream data written across every position of a window border, and the byte after it in the next window', () => {
@@ -148,6 +158,71 @@ describe('the searches find what the rule keeps, across window borders', () => {
       drain(streamEnds(latin1(`a ${piece}`), out));
       expect(out).toEqual([]);
     }
+  });
+  it('the three spellings of an end, mixed in one window, come out in file order', () => {
+    const parts = ['endsteam\n', 'endstream', 'endstrea ', 'endstream', 'endsteam ', 'endstrea\r', 'xendstreamendstrea\t', 'endsteam\tendstream'];
+    const b = latin1(`% ${parts.join('ab')} %`);
+    const out: number[] = [];
+    drain(streamEnds(b, out));
+    expect(out).toEqual(endsByRule(b));
+    expect(out.length).toBe(10);
+  });
+  it('an end of each spelling written across a window border is found once', () => {
+    for (const piece of ['endstream', 'endsteam\n', 'endstrea\t']) {
+      for (let d = 1; d < piece.length; d += 1) {
+        const b = new Uint8Array(2 * WINDOW + 64).fill(0x61);
+        b.set(latin1(piece), WINDOW - d);
+        b.set(latin1(piece), 2 * WINDOW - d);
+        b.set(latin1('endstream'), WINDOW - d - 40);
+        const out: number[] = [];
+        drain(streamEnds(b, out));
+        expect(out).toEqual([WINDOW - d - 40, WINDOW - d, 2 * WINDOW - d]);
+      }
+    }
+  });
+  it('`endstream` is one end, not also an `endstrea`', () => {
+    for (const tail of ['', ' ', '\n', 'm', 'mm']) {
+      const b = latin1(`a endstream${tail}`);
+      const out: number[] = [];
+      drain(streamEnds(b, out));
+      expect(out).toEqual([2]);
+    }
+  });
+  it('a count that stops the search stops it at the same end as the rule', () => {
+    const b = sample(5, END_PIECES);
+    const all = endsByRule(b);
+    expect(all.length).toBeGreaterThan(1000);
+    for (const limit of [0, 1, 2, 7, 500, all.length - 1]) {
+      const out: number[] = [];
+      let n = 0;
+      const count = (): void => {
+        if (n === limit) throw new Error('stop');
+        n += 1;
+      };
+      expect(() => drain(streamEnds(b, out, count))).toThrow('stop');
+      expect(out).toEqual(all.slice(0, limit));
+    }
+    const out: number[] = [];
+    let n = 0;
+    drain(streamEnds(b, out, () => (n += 1)));
+    expect(n).toBe(all.length);
+    expect(out).toEqual(all);
+  });
+  it('a window full of ends gives way more than once, never after more than ENDS_PER_STEP of them', () => {
+    const b = latin1(`%${'endstream\n'.repeat(15_000)}${'endsteam '.repeat(10_000)}${'endstrea\r'.repeat(10_000)}%`);
+    expect(b.length).toBeLessThan(WINDOW);
+    const out: number[] = [];
+    const growth: number[] = [];
+    let before = 0;
+    for (const steps = streamEnds(b, out); !steps.next().done; ) {
+      growth.push(out.length - before);
+      before = out.length;
+    }
+    expect(out).toEqual(endsByRule(b));
+    expect(out.length).toBe(35_000);
+    expect(growth.length).toBe(endSteps(b));
+    expect(growth.length).toBeGreaterThan(5);
+    for (const g of growth) expect(g).toBeLessThanOrEqual(ENDS_PER_STEP);
   });
   it('empty data: no keyword, no end, no window', () => {
     const out: number[] = [];

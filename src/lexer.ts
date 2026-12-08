@@ -26,7 +26,7 @@
 // parser reads such an object without marking it: it sees more.) Every value counts against `maxValues` and `maxObjectValues`, nesting against `maxDepth`, and
 // long scans check the time limit. Nothing is kept in global state.
 
-import { commentEnd, eachOffset, firstAtLeast, isDigit, keywordAt, latin1, skipSpace } from './bytes.ts';
+import { commentEnd, firstAtLeast, isDigit, keywordAt, latin1, skipSpace, WINDOW } from './bytes.ts';
 import { gapForm, MAX_COMMENT, MAX_COMMENTS, MAX_GENERATION_DIGITS, MAX_NUMBER, MAX_OBJECT_DIGITS, MAX_SPACE, plainDigits, plainNumber } from './canonical.ts';
 import { limitError } from './errors.ts';
 import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
@@ -258,25 +258,49 @@ function decodeHex(raw: Uint8Array): Uint8Array {
   return new Uint8Array(out);
 }
 
+/** How many occurrences of the spellings of an end of stream data are looked at in one step of the search. */
+export const ENDS_PER_STEP = 8192;
+
 /**
  * The ends of stream data pdf.js accepts, added to `out` in order: every `endstream`, and `endsteam` or `endstrea`
- * before SP, HT, CR or LF. All three begin with `endst`: one search for it, each occurrence classified as it is
- * found (`endstrea` before whitespace is never `endstream`, and `endsteam` never starts where `endstrea` does, so
- * no offset is added twice). Gives way after each search window. `count`, when given, is called for each end
- * before it is added (it may throw to stop the search).
+ * before SP, HT, CR or LF. Each window of the file is searched for the three full spellings (a search for a
+ * shorter common prefix is much slower on data full of it), and their occurrences are merged in file order.
+ * `endstrea` before whitespace is never `endstream`, and the spellings differ in their seventh byte otherwise, so
+ * no offset is added twice. Gives way after each search window, and within a window after every
+ * `ENDS_PER_STEP` occurrences looked at, so that a window full of them is not one long step. `count`, when given,
+ * is called for each end before it is added (it may throw to stop the search).
  */
 export function* streamEnds(b: Uint8Array, out: number[], count?: () => void): Generator<void, void, void> {
+  const buffer = Buffer.from(b.buffer, b.byteOffset, b.byteLength);
   const whitespace = (c: number | undefined): boolean => c === 0x20 || c === 0x09 || c === 0x0d || c === 0x0a;
-  yield* eachOffset(b, 'endst', (at) => {
-    const c5 = b[at + 5];
-    const c6 = b[at + 6];
-    const c7 = b[at + 7];
-    const c8 = b[at + 8];
-    // `ream` (endstream), `rea` and whitespace (endstrea), `eam` and whitespace (endsteam).
-    if (!(c5 === 0x72 && c6 === 0x65 && c7 === 0x61 ? c8 === 0x6d || whitespace(c8) : c5 === 0x65 && c6 === 0x61 && c7 === 0x6d && whitespace(c8))) return;
-    count?.();
-    out.push(at);
-  });
+  let seen = 0;
+  for (let w = 0; w < buffer.length; w += WINDOW) {
+    // Each view reaches past the window by its word's length less one, so a word across the border is found in
+    // the window it starts in, and only there.
+    const exact = buffer.subarray(w, Math.min(buffer.length, w + WINDOW + 8));
+    const short = buffer.subarray(w, Math.min(buffer.length, w + WINDOW + 7));
+    let x = exact.indexOf('endstream', 0, 'latin1');
+    let y = short.indexOf('endsteam', 0, 'latin1');
+    let z = short.indexOf('endstrea', 0, 'latin1');
+    while (x >= 0 || y >= 0 || z >= 0) {
+      const at = Math.min(x < 0 ? Infinity : x, y < 0 ? Infinity : y, z < 0 ? Infinity : z);
+      // `endsteam` and `endstrea` are ends only before whitespace (so an `endstrea` that begins `endstream` is not).
+      let end = true;
+      if (at === x) x = exact.indexOf('endstream', x + 1, 'latin1');
+      else {
+        end = whitespace(b[w + at + 8]);
+        if (at === y) y = short.indexOf('endsteam', y + 1, 'latin1');
+        else z = short.indexOf('endstrea', z + 1, 'latin1');
+      }
+      if (end) {
+        count?.();
+        out.push(w + at);
+      }
+      seen += 1;
+      if (seen % ENDS_PER_STEP === 0) yield;
+    }
+    yield;
+  }
 }
 
 /** An object header: `valid` is false when its numbers are not a valid object number and generation. */
