@@ -186,7 +186,7 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
   // object, and every section offset to a section. Each round looks only at what the round before added, so
   // the work stays linear; sections are bounded by maxSections and definitions by maxObjects.
   yield* reader.readScannedHeaders();
-  reader.readAllTrailers();
+  yield* reader.readAllTrailers();
   for (;;) {
     const found = yield* reader.checkXrefOffsets();
     const sections = yield* reader.readXrefStreams();
