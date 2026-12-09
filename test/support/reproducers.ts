@@ -229,8 +229,14 @@ function sharedCases(): { name: string; make: () => Uint8Array }[] {
   return SHARED_SHAPES.map((s) => ({ name: `${s.name} (${s.uses} uses)`, make: () => s.make(s.uses, s.big) }));
 }
 
+/**
+ * A test file. `xmlCheck` marks a file whose call is almost all the XML check: its time bound follows the XML
+ * workload of support/pace.ts, not the general one.
+ */
+export type TestFile = { name: string; make: () => Uint8Array; xmlCheck?: true };
+
 /** The files: each small, each expensive for a careless reader. */
-export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
+export const REPRODUCERS: TestFile[] = [
   {
     // 40 cross-reference streams of 499 000 one-byte entries each, from about 500 bytes of compressed zeros.
     name: 'many cross-reference streams with large /Index',
@@ -480,6 +486,7 @@ export const REPRODUCERS: { name: string; make: () => Uint8Array }[] = [
     // Five compressed XML files of 19 MB each from a file of a few hundred kB: about 95 MB of XML to check, the
     // most maxInflateBytes lets the check read.
     name: 'five embedded XML files decompressing to 19 MB each',
+    xmlCheck: true,
     make: () => {
       const xml = new Uint8Array(Buffer.from(`<r>${'<a b="c"/>'.repeat(1_899_999)}</r>`));
       return attachmentDoc({ attachments: Array.from({ length: 5 }, (_, i) => ({ name: `f${i}.xml`, content: xml })) });

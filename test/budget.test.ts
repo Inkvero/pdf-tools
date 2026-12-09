@@ -5,8 +5,9 @@
 // limits, and an abort must take effect within a bounded time. The time bounds are those of the reference
 // machine; a slower machine (see support/pace.ts) gets proportionally more, up to a ceiling.
 
+import { writeSync } from 'node:fs';
 import { inspect, open, PdfToolsError, type OpenOptions } from '../src/index.ts';
-import { allowance, sample, slowdown } from './support/pace.ts';
+import { allowance, sample, sampleXml, slowdown, xmlSlowdown } from './support/pace.ts';
 import { LOOP_SHAPES, REPRODUCERS, SHARED_SHAPES } from './support/reproducers.ts';
 import { expectCode } from './support/tools.ts';
 
@@ -38,15 +39,32 @@ async function paced(bytes: Uint8Array, options?: OpenOptions, onStart?: () => v
   return { ...outcome, factor: slowdown([...before, ...sample()]) };
 }
 
+/**
+ * As `paced`, with the slowdown taken from the XML workload (see support/pace.ts), for a call that is almost all the
+ * XML check: one sample before the call, one after, and the smaller of the two (returned as `calibration`, in ms).
+ */
+async function pacedByXml(bytes: Uint8Array) {
+  const before = await sampleXml();
+  const outcome = await settle(bytes);
+  const after = await sampleXml();
+  return { ...outcome, factor: xmlSlowdown([before, after]), calibration: Math.min(before, after) };
+}
+
 describe('expensive small files, default limits', () => {
   for (const r of REPRODUCERS) {
     it(`${r.name}: ends by its own limits, within 3 s on the reference machine`, async () => {
       const bytes = r.make();
       expect(bytes.length).toBeLessThanOrEqual(20_000_000);
-      const { ms, error, factor } = await paced(bytes);
+      const byXml = r.xmlCheck ? await pacedByXml(bytes) : undefined;
+      const { ms, error, factor } = byXml ?? (await paced(bytes));
+      const bound = allowance(3_000, factor, 6_000);
+      if (byXml !== undefined) {
+        // Written past the test runner's capture, pass or fail, so that a run close to its bound shows in CI logs.
+        writeSync(1, `xml-reproducer time=${Math.round(ms)} bound=${Math.round(bound)} ratio=${(ms / bound).toFixed(3)} calibration=${byXml.calibration.toFixed(2)}\n`);
+      }
       // A result or a limit of its own, never the default time limit running out.
       expect(error?.code).not.toBe('TIMEOUT');
-      expect(ms).toBeLessThan(allowance(3_000, factor, 6_000));
+      expect(ms).toBeLessThan(bound);
     });
 
     it(`${r.name}: an abort at 200 ms settles the call by 500 ms on the reference machine`, async () => {
