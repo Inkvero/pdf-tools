@@ -711,7 +711,10 @@ function* describeSpecs(w: Walk, specs: Spec[], listed: Map<PdfDict, string[]>, 
       // The data is decoded to be measured (and an XML file checked), and not kept.
       decoded ??= reader.streamData(def, s, read);
       result.size = decoded.length;
-      if (isXmlType(mediaType)) result.xml = yield* checkXml(decoded, () => work.checkpoint());
+      if (isXmlType(mediaType)) {
+        yield* checkXml(decoded, () => work.checkpoint());
+        result.xml = yield* checkXml(decoded, () => work.checkpoint());
+      }
     } catch (error) {
       const budget = error instanceof PdfToolsError && error.code === 'LIMIT_EXCEEDED' && (error.details.limit === 'maxStreamBytes' || error.details.limit === 'maxInflateBytes');
       if (!(error instanceof PdfToolsError) || (error.code !== 'DAMAGED' && !budget)) throw error;

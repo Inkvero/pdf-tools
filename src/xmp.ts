@@ -106,6 +106,7 @@ export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void
     const n = xmp.length;
     if (![...SCHEMAS.keys()].some((uri) => scan.find(uri, 0, n) >= 0)) return null;
     // (The packet's text is decoded once, for the check and for the reading.)
+    yield* checkText(xmp, checkpoint);
     const xml = yield* checkText(xmp, checkpoint);
     if (!xml.wellFormed) return null;
     return yield* claim(scan);
