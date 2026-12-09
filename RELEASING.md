@@ -58,7 +58,7 @@ Otherwise it stops with "no release" in the job summary. That covers docs and fe
 
 For a release, the job then:
 
-1. runs `npm ci`, installs the tools the tests compare against (as in `ci.yml`), then `npm run typecheck`, `npm run lint`, `npm test` and `npm run build`,
+1. runs `npm ci`, installs the tools the tests compare against (as in `ci.yml`), then `npm run typecheck`, `npm run lint`, `npm run test:untimed` and `npm run build`. `test:untimed` is every test except the `timed` project (the tests that measure time): those ran in CI on the pull request, on the same tree, before the merge, and a repeat on one more runner could only stop a publish by chance,
 2. runs `npm publish --tag next|latest`,
 3. runs `gh release create v<version>`, which creates the tag on the merge commit. The notes are that version's section of `CHANGELOG.md`.
 
