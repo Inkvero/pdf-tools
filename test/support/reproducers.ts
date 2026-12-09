@@ -17,12 +17,12 @@ const tail = 'trailer\n<< /Root 1 0 R >>\n%%EOF\n';
 const xmlFile = (xml: string): Uint8Array => attachmentDoc({ attachments: [{ name: 'f.xml', content: new Uint8Array(Buffer.from(xml, 'utf8')) }] });
 
 /** XML documents of up to 19 MB that are expensive to check carelessly: a search per item, or one long step. */
-const XML_SHAPES: [string, () => string][] = [
+const XML_SHAPES: [string, () => string, longCall?: true][] = [
   ['1.7 million attributes in one tag', () => `<r ${Array.from({ length: 1_700_000 }, (_, i) => `a${i}=""`).join(' ')}/>`],
   ['a name of 19 MB', () => `<${'a'.repeat(19_000_000)}/>`],
   ['2.7 million nested elements', () => `${'<a>'.repeat(2_700_000)}${'</a>'.repeat(2_700_000)}`],
   ['a comment of 19 MB', () => `<r><!--${'x'.repeat(19_000_000)}--></r>`],
-  ['an attribute value of 3.8 million &amp;', () => `<r a="${'&amp;'.repeat(3_800_000)}"/>`],
+  ['an attribute value of 3.8 million &amp;', () => `<r a="${'&amp;'.repeat(3_800_000)}"/>`, true],
   ['9.5 million &a, then ;', () => `<r>${'&a'.repeat(9_500_000)};</r>`],
   ['3 million processing instructions', () => `<r>${'<?p ?>'.repeat(3_000_000)}</r>`],
   ['1.4 million CDATA sections', () => `<r>${'<![CDATA[x]]>'.repeat(1_400_000)}</r>`],
@@ -230,10 +230,13 @@ function sharedCases(): { name: string; make: () => Uint8Array }[] {
 }
 
 /**
- * A test file. `xmlCheck` marks a file whose call is almost all the XML check: its time bound follows the XML
- * workload of support/pace.ts, not the general one.
+ * A test file. `longCall` marks the files whose call lasts long enough for the waits of the event loop to say how
+ * often the reader gives way: even with a reader that gave way only every 150 ms, the call would span several
+ * such waits. On a shorter call there are only a few waits, and a percentile of them is just the largest one.
+ * `xmlCheck` marks a file whose call is almost all the XML check: its time bound follows the XML workload of
+ * support/pace.ts, not the general one.
  */
-export type TestFile = { name: string; make: () => Uint8Array; xmlCheck?: true };
+export type TestFile = { name: string; make: () => Uint8Array; longCall?: true; xmlCheck?: true };
 
 /** The files: each small, each expensive for a careless reader. */
 export const REPRODUCERS: TestFile[] = [
@@ -354,6 +357,7 @@ export const REPRODUCERS: TestFile[] = [
   {
     // 124 000 object streams of one object each.
     name: '124 000 one-object object streams',
+    longCall: true,
     make: () => {
       const parts: string[] = [head];
       for (let i = 0; i < 124_000; i += 1) {
@@ -471,6 +475,7 @@ export const REPRODUCERS: TestFile[] = [
     name: '800 000 tiny objects',
     make: () => latin1(head + Array.from({ length: 800_000 }, (_, i) => `${10 + i} 0 obj null endobj\n`).join('') + tail),
   },
+  // (Their longCall is taken in LOOP_SHAPES, where the same files are measured with the event loop's waits.)
   ...XML_SHAPES.map(([name, xml]) => ({ name: `an embedded XML file: ${name}`, make: () => xmlFile(xml()) })),
   ...XMP_SHAPES.map(([name, xmp]) => ({ name: `an XMP packet: ${name}`, make: () => xmpFile(xmp()) })),
   {
@@ -486,6 +491,7 @@ export const REPRODUCERS: TestFile[] = [
     // Five compressed XML files of 19 MB each from a file of a few hundred kB: about 95 MB of XML to check, the
     // most maxInflateBytes lets the check read.
     name: 'five embedded XML files decompressing to 19 MB each',
+    longCall: true,
     xmlCheck: true,
     make: () => {
       const xml = new Uint8Array(Buffer.from(`<r>${'<a b="c"/>'.repeat(1_899_999)}</r>`));
@@ -496,6 +502,7 @@ export const REPRODUCERS: TestFile[] = [
     // A name tree 62 levels deep over 18 000 keys of 1 000 bytes, every node with /Limits: checking each key
     // against the limits of every node above it would compare about a billion bytes.
     name: 'a name tree 62 levels deep over 18 000 keys of 1 000 bytes',
+    longCall: true,
     make: () => {
       const keys = Array.from({ length: 18_000 }, (_, i) => `${'k'.repeat(1_000)}${String(i).padStart(8, '0')}`);
       const objects: { num: number; body?: string; dict?: string; stream?: string }[] = [
@@ -532,13 +539,13 @@ export const REPRODUCERS: TestFile[] = [
  * limits: each loop must give the event loop a turn and check the time and the signal as it goes, and keep no
  * object per item it skips.
  */
-export const LOOP_SHAPES: { name: string; make: () => Uint8Array }[] = [
+export const LOOP_SHAPES: TestFile[] = [
   { name: 'an XMP packet: an invoice property value of 19.9 million characters with one reference', make: () => xmpFile(packet('', `<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>${'x'.repeat(19_900_000)}&amp;</fx:DocumentType></rdf:Description>`)) },
   { name: 'an embedded XML file: 320 000 sibling elements each declaring a namespace', make: () => xmlFile(`<r>${'<a xmlns="u"/>'.repeat(320_000)}</r>`) },
-  { name: 'an XMP packet: 320 000 sibling elements each declaring a namespace', make: () => xmpFile(packet('', `<rdf:Description rdf:about="" xmlns:a="urn:a#">${'<a:o xmlns:b="u"/>'.repeat(320_000)}</rdf:Description>`)) },
-  { name: 'an XMP packet: an rdf:resource of 3.2 million references', make: () => xmpFile(packet('', `<rdf:Description rdf:about="" xmlns:a="urn:a#"><a:r rdf:resource="urn:${'&#x41;'.repeat(3_200_000)}"/></rdf:Description>`)) },
-  { name: 'an XMP packet: an rdf:about of 3.2 million references on another node', make: () => xmpFile(packet('', `<rdf:Description rdf:about="urn:${'&#x41;'.repeat(3_200_000)}"/>`)) },
-  { name: 'an XMP packet: an invoice property value of 3.2 million references', make: () => xmpFile(packet('', `<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>${'&#x41;'.repeat(3_200_000)}</fx:DocumentType></rdf:Description>`)) },
+  { name: 'an XMP packet: 320 000 sibling elements each declaring a namespace', longCall: true, make: () => xmpFile(packet('', `<rdf:Description rdf:about="" xmlns:a="urn:a#">${'<a:o xmlns:b="u"/>'.repeat(320_000)}</rdf:Description>`)) },
+  { name: 'an XMP packet: an rdf:resource of 3.2 million references', longCall: true, make: () => xmpFile(packet('', `<rdf:Description rdf:about="" xmlns:a="urn:a#"><a:r rdf:resource="urn:${'&#x41;'.repeat(3_200_000)}"/></rdf:Description>`)) },
+  { name: 'an XMP packet: an rdf:about of 3.2 million references on another node', longCall: true, make: () => xmpFile(packet('', `<rdf:Description rdf:about="urn:${'&#x41;'.repeat(3_200_000)}"/>`)) },
+  { name: 'an XMP packet: an invoice property value of 3.2 million references', longCall: true, make: () => xmpFile(packet('', `<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>${'&#x41;'.repeat(3_200_000)}</fx:DocumentType></rdf:Description>`)) },
   { name: 'an embedded XML file: a namespace name of 3.2 million references', make: () => xmlFile(`<r><c xmlns="${'&#x41;'.repeat(3_200_000)}"/></r>`) },
   { name: 'an embedded XML file: 400 000 prefixed attributes on one element', make: () => xmlFile(`<r xmlns:p="urn:p"><c ${Array.from({ length: 400_000 }, (_, i) => `p:a${i}="1"`).join(' ')}/></r>`) },
   { name: 'an embedded XML file: an attribute value of 600 000 references', make: () => xmlFile(`<r a="${'&#x41;'.repeat(600_000)}"/>`) },
@@ -549,11 +556,11 @@ export const LOOP_SHAPES: { name: string; make: () => Uint8Array }[] = [
     name: 'a dictionary of 49 000 keys above ASCII, one with a line feed',
     make: () => doc({ catalog: '/X 40 0 R', objects: [{ num: 40, body: `<< /A#0A#E9 0 ${Array.from({ length: 49_000 }, (_, i) => `/K#FF${i} ${i}`).join(' ')} >>` }] }),
   },
-  { name: 'an XMP packet of 3.9 million processing instructions', make: () => xmpFile(packet('', '<?a?>'.repeat(3_900_000))) },
-  { name: 'an XMP packet of 2.8 million comments', make: () => xmpFile(packet('', '<!---->'.repeat(2_800_000))) },
-  { name: 'an XMP packet of 4.5 million empty elements', make: () => xmpFile(packet('', '<a/>'.repeat(4_500_000))) },
+  { name: 'an XMP packet of 3.9 million processing instructions', longCall: true, make: () => xmpFile(packet('', '<?a?>'.repeat(3_900_000))) },
+  { name: 'an XMP packet of 2.8 million comments', longCall: true, make: () => xmpFile(packet('', '<!---->'.repeat(2_800_000))) },
+  { name: 'an XMP packet of 4.5 million empty elements', longCall: true, make: () => xmpFile(packet('', '<a/>'.repeat(4_500_000))) },
   { name: 'an XMP packet of 2 million end tags', make: () => xmpFile(packet('', '<a>'.repeat(60) + 'x' + '</a>'.repeat(60) + '<b></b>'.repeat(2_000_000))) },
-  ...XML_SHAPES.map(([name, xml]) => ({ name: `an embedded XML file: ${name}`, make: () => xmlFile(xml()) })),
+  ...XML_SHAPES.map(([name, xml, longCall]) => ({ name: `an embedded XML file: ${name}`, make: () => xmlFile(xml()), longCall })),
   {
     name: 'a name tree of 49 000 entries',
     make: () =>
@@ -566,7 +573,7 @@ export const LOOP_SHAPES: { name: string; make: () => Uint8Array }[] = [
         ],
       }),
   },
-  { name: 'a cross-reference table of 240 000 entries', make: () => doc({ objects: Array.from({ length: 240_000 }, (_, i) => ({ num: 10 + i, body: 'null' })) }) },
+  { name: 'a cross-reference table of 240 000 entries', longCall: true, make: () => doc({ objects: Array.from({ length: 240_000 }, (_, i) => ({ num: 10 + i, body: 'null' })) }) },
   { name: '60 000 file attachment annotations', make: () => doc({ page: `/Annots [${'<< /Subtype /FileAttachment /FS 4 0 R >> '.repeat(30_000)}]`, objects: [{ num: 4, body: '<< /Type /Filespec /F (a) /UF (a) /EF << /F 5 0 R >> >>' }, { num: 5, dict: '/Type /EmbeddedFile', stream: 'x' }, { num: 6, body: `[${'<< /Subtype /FileAttachment /FS 4 0 R >> '.repeat(30_000)}]` }] }) },
-  { name: '50 000 file specifications of one stream', make: () => doc({ objects: [{ num: 5, dict: '/Type /EmbeddedFile', stream: 'x' }, ...Array.from({ length: 50_000 }, (_, i) => ({ num: 100 + i, body: '<< /Type /Filespec /F (a) /UF (a) /EF << /F 5 0 R >> >>' }))] }) },
+  { name: '50 000 file specifications of one stream', longCall: true, make: () => doc({ objects: [{ num: 5, dict: '/Type /EmbeddedFile', stream: 'x' }, ...Array.from({ length: 50_000 }, (_, i) => ({ num: 100 + i, body: '<< /Type /Filespec /F (a) /UF (a) /EF << /F 5 0 R >> >>' }))] }) },
 ];

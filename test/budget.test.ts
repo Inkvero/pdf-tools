@@ -14,6 +14,17 @@ import { expectCode } from './support/tools.ts';
 /** The median of `values`. */
 const median = (values: number[]): number => [...values].sort((a, b) => a - b)[values.length >> 1];
 
+/**
+ * The longest the event loop may wait for a turn, nine times in ten, during a call marked `longCall`, in ms. A
+ * fixed bound, not scaled by the machine's speed: a reader that gives way every few ms keeps it far below this
+ * even on a loaded machine (at most about 20 ms measured on eight cores also running eight busy loops), and one
+ * that gives way only every 150 ms is three times above it. The largest wait is bounded as well, separately.
+ */
+const LONG_CALL_P90_MS = 50;
+
+/** The 90th percentile of `values` (nearest rank). */
+const p90 = (values: number[]): number => [...values].sort((a, b) => a - b)[Math.ceil(0.9 * values.length) - 1];
+
 /** Settles the call and returns the time it took and when it ended. */
 async function settle(bytes: Uint8Array, options?: OpenOptions): Promise<{ ms: number; end: number; error?: PdfToolsError }> {
   const start = performance.now();
@@ -96,6 +107,13 @@ describe('expensive small files, default limits', () => {
       // Whether it stops as TIMEOUT or ends by itself first, it ends close to the limit, never past 1 300 ms.
       expect(ms).toBeLessThan(1_000 + allowance(150, factor, 300));
     });
+
+    if (r.longCall) {
+      it(`${r.name}: the event loop gets a turn often, nine waits in ten under ${LONG_CALL_P90_MS} ms`, async () => {
+        const { p90: wait } = await measure(r.make());
+        expect(wait).toBeLessThan(LONG_CALL_P90_MS);
+      });
+    }
   }
 
   it('counts the cross-reference entries of all sections against maxObjects', async () => {
@@ -110,19 +128,20 @@ describe('expensive small files, default limits', () => {
 });
 
 /**
- * Opens `bytes` and returns how long it took, the longest the event loop waited for a turn meanwhile, and how
+ * Opens `bytes` and returns how long it took, the longest the event loop waited for a turn meanwhile and the
+ * 90th percentile of those waits (the wait from the last turn to the end of the call counted in both), and how
  * much the resident memory grew at most.
  */
-async function measure(bytes: Uint8Array): Promise<{ ms: number; gap: number; grew: number; complete: boolean | undefined }> {
+async function measure(bytes: Uint8Array): Promise<{ ms: number; gap: number; p90: number; grew: number; complete: boolean | undefined }> {
   // From a collected heap, when the runner exposes gc: what earlier tests left is not counted as growth.
   (globalThis as { gc?: () => void }).gc?.();
   const base = process.memoryUsage().rss;
   let peak = base;
-  let gap = 0;
+  const gaps: number[] = [];
   let last = performance.now();
   const timer = setInterval(() => {
     const now = performance.now();
-    gap = Math.max(gap, now - last);
+    gaps.push(now - last);
     last = now;
     peak = Math.max(peak, process.memoryUsage().rss);
   }, 1);
@@ -134,7 +153,8 @@ async function measure(bytes: Uint8Array): Promise<{ ms: number; gap: number; gr
     clearInterval(timer);
   }
   const end = performance.now();
-  return { ms: end - start, gap: Math.max(gap, end - last), grew: Math.max(0, peak - base), complete };
+  gaps.push(end - last);
+  return { ms: end - start, gap: Math.max(...gaps), p90: p90(gaps), grew: Math.max(0, peak - base), complete };
 }
 
 describe('a value shared by reference costs once, whatever the number of uses', () => {
@@ -170,6 +190,7 @@ describe('every loop over the file gives the event loop a turn and keeps no obje
       const r = await measure(bytes);
       const factor = slowdown([...before, ...sample()]);
       expect(r.gap).toBeLessThan(allowance(100, factor, 300));
+      if (shape.longCall) expect(r.p90).toBeLessThan(LONG_CALL_P90_MS);
       expect(r.grew).toBeLessThan(150e6 + 20 * bytes.length);
     });
 
