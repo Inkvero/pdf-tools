@@ -923,12 +923,16 @@ export class Reader {
     return found;
   }
 
-  /** Reads the trailer dictionary at every `trailer` keyword in the file not read yet (also inside other data). */
-  readAllTrailers(): void {
-    const list = this.trailerWords;
-    for (let i = 0; i < list.length; i += 1) {
-      if ((i & 4095) === 4095) this.work.checkpoint();
-      if (!this.trailersRead.has(list[i])) this.readTrailer(list[i], true);
+  /**
+   * Reads the trailer dictionary at every `trailer` keyword in the file not read yet (also inside other data).
+   * It gives way before each one it reads: one read may skip a long run of comments or whitespace, and many
+   * keywords may stand before the same run.
+   */
+  *readAllTrailers(): Generator<void, void, void> {
+    for (const at of this.trailerWords) {
+      if (this.trailersRead.has(at)) continue;
+      yield;
+      this.readTrailer(at, true);
     }
   }
 
