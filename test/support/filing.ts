@@ -5,6 +5,10 @@
 // filed under its own number, and again under the number of every compressed-object entry that names its
 // object stream and index; these files make many such copies from few bytes.
 
+import { DEFAULT_LIMITS } from '../../src/options.ts';
+import { Reader } from '../../src/reader.ts';
+import { Work } from '../../src/work.ts';
+
 /** An object stream: its number, and the header number of each member (every member's value is `null`). */
 export interface Stream {
   num: number;
@@ -109,4 +113,32 @@ export function repeatedEntry(streams: number, sections: number): Uint8Array {
     Array.from({ length: streams }, () => ({ num: 4, members: [5] })),
     Array.from({ length: sections }, () => ({ 5: [4, 0] as [number, number] })),
   );
+}
+
+/** Runs `steps` to its end and returns its value. */
+export function run<T>(steps: Generator<void, T, void>): T {
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+/** A reader of `bytes` that has done every step of the analysis before it reads the object streams. */
+export function readerBeforeObjectStreams(bytes: Uint8Array, work = new Work({ ...DEFAULT_LIMITS }, undefined)): Reader {
+  const reader = new Reader(bytes, work, 0);
+  run(reader.scan());
+  run(reader.walk());
+  run(reader.readXrefStreams());
+  run(reader.readScannedHeaders());
+  run(reader.readAllTrailers());
+  for (;;) {
+    const found = run(reader.checkXrefOffsets());
+    if (found === 0 && run(reader.readXrefStreams()) === 0) break;
+  }
+  run(reader.rereadStreams());
+  run(reader.classifyObjWords());
+  reader.buildChain();
+  run(reader.checkTrailers());
+  reader.openEncryption(undefined);
+  return reader;
 }

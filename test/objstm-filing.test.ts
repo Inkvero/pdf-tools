@@ -8,10 +8,8 @@
 
 import { writeSync } from 'node:fs';
 import { inspect } from '../src/index.ts';
-import { DEFAULT_LIMITS } from '../src/options.ts';
-import { Reader } from '../src/reader.ts';
-import { Work } from '../src/work.ts';
-import { copies, definitionsOf, filingPdf, MEMBER, repeatedEntry, type Entries, type Stream } from './support/filing.ts';
+import type { Reader } from '../src/reader.ts';
+import { copies, definitionsOf, filingPdf, MEMBER, readerBeforeObjectStreams, repeatedEntry, run, type Entries, type Stream } from './support/filing.ts';
 import { expectCode } from './support/tools.ts';
 
 /** Inspects `bytes` and writes how long it took past the test runner's capture, so that slow runners show in CI logs. */
@@ -102,27 +100,7 @@ describe('the sets of the filing are bounded by the existing limits', () => {
 describe('a copy is filed once per number', () => {
   /** A reader of `bytes` that has read the object streams, through the steps of the analysis before them. */
   function readerAfterObjectStreams(bytes: Uint8Array): Reader {
-    const reader = new Reader(bytes, new Work({ ...DEFAULT_LIMITS }, undefined), 0);
-    const run = <T,>(steps: Generator<void, T, void>): T => {
-      for (;;) {
-        const step = steps.next();
-        if (step.done) return step.value;
-      }
-    };
-    run(reader.scan());
-    run(reader.walk());
-    run(reader.readXrefStreams());
-    run(reader.readScannedHeaders());
-    run(reader.readAllTrailers());
-    for (;;) {
-      const found = run(reader.checkXrefOffsets());
-      if (found === 0 && run(reader.readXrefStreams()) === 0) break;
-    }
-    run(reader.rereadStreams());
-    run(reader.classifyObjWords());
-    reader.buildChain();
-    run(reader.checkTrailers());
-    reader.openEncryption(undefined);
+    const reader = readerBeforeObjectStreams(bytes);
     run(reader.readObjectStreams());
     return reader;
   }

@@ -11,7 +11,11 @@
 
 import { writeSync } from 'node:fs';
 import { inspect, PdfToolsError, type OpenOptions } from '../src/index.ts';
-import { copies } from './support/filing.ts';
+import { DEFAULT_LIMITS } from '../src/options.ts';
+import type { Reader } from '../src/reader.ts';
+import { Work } from '../src/work.ts';
+import { doc } from './support/build.ts';
+import { copies, readerBeforeObjectStreams } from './support/filing.ts';
 import { allowance, sample, slowdown } from './support/pace.ts';
 
 /** 20 000 object streams of one member, 10 entries naming it: 200 000 copies, 240 003 definitions. */
@@ -115,4 +119,65 @@ describe('the filing of copies under compressed-object entries can be stopped', 
     report('gap', [gap / bound], factor);
     expect(gap).toBeLessThan(bound);
   });
+});
+
+describe('the loops at the start of the reading of object streams can be stopped', () => {
+  // The reading of object streams starts with three loops: over the cross-reference entries, over the definitions,
+  // and over the definitions again to find the members of each object stream. 20 000 objects give each loop about
+  // 20 000 items, nearly five times the steps between two checks. Without a cross-reference section the loops that
+  // follow these three have nothing to look at, so a turn after the loop over the definitions is one the loop over
+  // the members gives.
+  const objects = Array.from({ length: 20_000 }, (_, i) => ({ num: 10 + i, body: 'null' }));
+  const files = { entries: doc({ objects }), definitions: doc({ objects, xref: 'none' }), members: doc({ objects, xref: 'none' }) };
+
+  type Loop = 'entries' | 'definitions' | 'members';
+  /** Which of the three loops the reader is in at a turn: from how many definitions it has looked at for object streams. */
+  const loopOf = (reader: Reader): Loop => {
+    const seen = (reader as unknown as { readObjectStreamDefs: Set<unknown> }).readObjectStreamDefs.size;
+    return seen === 0 ? 'entries' : seen < reader.defs.length ? 'definitions' : 'members';
+  };
+
+  /**
+   * Reads the object streams of the file for `loop` up to the first turn it gives inside `loop`, then calls `stop` (an abort or
+   * a time limit run out) and goes on: returns how the reading ended, how long after `stop` it took, and whether it
+   * ended before giving another turn (so still inside the same loop: each loop has far more than one check's
+   * worth of items left after its first turn).
+   */
+  function stopInside(loop: Loop, kind: 'abort' | 'timeout') {
+    const limits = { ...DEFAULT_LIMITS };
+    const controller = new AbortController();
+    const reader = readerBeforeObjectStreams(files[loop], new Work(limits, controller.signal));
+    const steps = reader.readObjectStreams();
+    for (;;) {
+      if (steps.next().done) return { reached: false };
+      if (loopOf(reader) === loop) break;
+    }
+    const start = performance.now();
+    if (kind === 'abort') controller.abort();
+    else limits.timeoutMs = 0;
+    let turns = 0;
+    try {
+      while (!steps.next().done) turns += 1;
+    } catch (error) {
+      return { reached: true, code: error instanceof PdfToolsError ? error.code : String(error), ms: performance.now() - start, turns };
+    }
+    return { reached: true, code: undefined, ms: performance.now() - start, turns };
+  }
+
+  for (const loop of ['entries', 'definitions', 'members'] as const) {
+    for (const kind of ['abort', 'timeout'] as const) {
+      it(`${kind === 'abort' ? 'an abort' : 'the time limit'} inside the loop over the ${loop} ends the reading at its next check, within 100 ms on the reference machine`, () => {
+        const before = sample();
+        const r = stopInside(loop, kind);
+        const factor = slowdown([...before, ...sample()]);
+        const bound = allowance(100, factor, 300);
+        if (r.reached) report(`${kind} in the loop over the ${loop}`, [r.ms! / bound], factor);
+        // The loop gives the event loop a turn: without one there is no point inside it at which to stop.
+        expect(r.reached).toBe(true);
+        expect(r.code).toBe(kind === 'abort' ? 'ABORTED' : 'TIMEOUT');
+        expect(r.turns).toBe(0);
+        expect(r.ms).toBeLessThan(bound);
+      });
+    }
+  }
 });
