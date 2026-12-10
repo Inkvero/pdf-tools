@@ -1610,9 +1610,24 @@ export class Reader {
    * lead to an object read from its object stream at its index; one that does not is `DAMAGED`.
    */
   *readObjectStreams(): Generator<void, void, void> {
+    // Every 4,096 entries or definitions looked at, the time limit and an abort are checked and the event loop
+    // gets a turn.
     const containers = new Set<number>();
-    for (const section of this.sections) for (const e of section.entries.values()) if (e.type === 2) containers.add(e.stream);
+    let looked = 0;
+    for (const section of this.sections) {
+      for (const e of section.entries.values()) {
+        if ((++looked & 4095) === 0) {
+          this.work.checkpoint();
+          yield;
+        }
+        if (e.type === 2) containers.add(e.stream);
+      }
+    }
     for (let i = 0; i < this.defs.length; i += 1) {
+      if ((i & 4095) === 4095) {
+        this.work.checkpoint();
+        yield;
+      }
       const d = this.defs[i];
       if (this.readObjectStreamDefs.has(d)) continue;
       this.readObjectStreamDefs.add(d);
@@ -1649,6 +1664,10 @@ export class Reader {
     // filed under the entry's number too: some readers take the member at the index whatever its number.
     const held = new Map<string, Definition[]>();
     for (const d of this.defs) {
+      if ((++looked & 4095) === 0) {
+        this.work.checkpoint();
+        yield;
+      }
       if (!d.container) continue;
       const key = `${d.container.num} ${d.index}`;
       const list = held.get(key);
