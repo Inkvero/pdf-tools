@@ -144,8 +144,8 @@ What counts as found:
 - **every candidate**: where readers can disagree about which definition an object number means (by cross-reference
   offset, by the number in an object header, by position in an object stream, by file order, by revision), all
   candidates are considered, and a kind counts if any of them makes it active. A member of an object stream whose
-  header gives another number than its cross-reference entry is filed under both; an entry that leads to another
-  object files that object under the entry's number too;
+  header gives another number than its cross-reference entry is filed under both, and each such copy counts against
+  `maxObjects`; an entry that leads to another object files that object under the entry's number too;
 - **references are followed** through every candidate definition of the object referred to, so `/S 12 0 R` with
   object 12 being `/JavaScript` counts;
 - **escaped names** (`/J#61vaScript`, `/#4aS`, in upper or lower case hex) are decoded before they are compared;
@@ -272,7 +272,7 @@ Every call is bounded. Past a limit it rejects with `PdfToolsError('LIMIT_EXCEED
 | --- | --- | --- |
 | `maxBytes` | 20 000 000 | the size of the input, checked before anything is parsed |
 | `maxPages` | 2 000 | pages in the page tree |
-| `maxObjects` | 250 000 | object definitions read (every revision, every object stream, hidden ones); separately, cross-reference entries in all sections together; separately, `obj` keywords looked at while scanning for object headers; separately, ends of stream data the scan keeps (`endstream`, and `endsteam` or `endstrea` before whitespace, in one count); so that what the scan does and keeps for them is bounded |
+| `maxObjects` | 250 000 | object definitions read (every revision, every object stream, hidden ones, and each copy of an object-stream member filed under another number); separately, cross-reference entries in all sections together; separately, `obj` keywords looked at while scanning for object headers; separately, ends of stream data the scan keeps (`endstream`, and `endsteam` or `endstrea` before whitespace, in one count); so that what the scan does and keeps for them is bounded |
 | `maxValues` | 2 000 000 | values parsed (numbers, names, strings, arrays, dictionaries), all objects together |
 | `maxObjectValues` | 100 000 | values in one object |
 | `maxSections` | 10 000 | cross-reference sections (tables and streams), one per revision in an ordinary file; separately, each of the keywords `xref`, `trailer` and `startxref` the scan keeps, in a count of its own |
