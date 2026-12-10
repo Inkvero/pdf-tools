@@ -1018,8 +1018,12 @@ export class Reader {
     }
   }
 
-  /** Every number `v` can be, following references through every definition of each object (at most 8). */
-  numbers(v: PdfValue | undefined): number[] {
+  /**
+   * Every number `v` can be, following references through every definition of each object (at most 8). When
+   * `cost` is given, the definitions of each object the walk enters are added to `cost.n`: each object is entered
+   * at most once, so a walk adds at most every definition once.
+   */
+  numbers(v: PdfValue | undefined, cost?: { n: number }): number[] {
     const out: number[] = [];
     const seen = new Set<number>();
     const visit = (x: PdfValue | undefined, depth: number): void => {
@@ -1028,7 +1032,9 @@ export class Reader {
         if (!out.includes(x)) out.push(x);
       } else if (x instanceof PdfRef && depth < this.work.limits.maxDepth && !seen.has(x.num)) {
         seen.add(x.num);
-        for (const d of this.definitionsOf(x.num)) visit(d.value, depth + 1);
+        const list = this.definitionsOf(x.num);
+        if (cost) cost.n += list.length;
+        for (const d of list) visit(d.value, depth + 1);
       }
     };
     visit(v, 0);
@@ -1623,6 +1629,7 @@ export class Reader {
         if (e.type === 2) containers.add(e.stream);
       }
     }
+    let charged = 0;
     for (let i = 0; i < this.defs.length; i += 1) {
       if ((i & 4095) === 4095) {
         this.work.checkpoint();
@@ -1638,8 +1645,27 @@ export class Reader {
       const first = this.resolve(dict.get('First'));
       const combos: [number, number][] = [];
       if (typeof n === 'number' && typeof first === 'number') combos.push([n, first]);
-      for (const cn of this.numbers(dict.get('N'))) {
-        for (const cf of this.numbers(dict.get('First'))) {
+      // The definitions the candidates of /N and /First are found in count as steps too: an object may have many
+      // definitions, and many streams may refer to it. Right after each walk the count is charged, so a long walk
+      // is followed by a check and a turn. /First is looked at once, whatever the candidates of /N.
+      const cost = { n: 0 };
+      const ns = this.numbers(dict.get('N'), cost);
+      charged += cost.n;
+      if (charged >= 4096) {
+        charged = 0;
+        this.work.checkpoint();
+        yield;
+      }
+      cost.n = 0;
+      const firsts = ns.length > 0 ? this.numbers(dict.get('First'), cost) : [];
+      charged += cost.n;
+      if (charged >= 4096) {
+        charged = 0;
+        this.work.checkpoint();
+        yield;
+      }
+      for (const cn of ns) {
+        for (const cf of firsts) {
           if (combos.length < 4 && !combos.some(([a, b]) => a === cn && b === cf)) combos.push([cn, cf]);
         }
       }
@@ -1819,6 +1845,9 @@ export class Reader {
         // it, or holds a nested stream, is one pdf.js gives up on.
         const slotEnd = i + 1 < pairs.length ? first + pairs[i + 1][1] : data.length;
         odd = r.odd || r.nestedStream || r.valueEnd > slotEnd;
+        // Reading the value may have skipped a long run of white space, and the rest of the slot is scanned next:
+        // the event loop gets a turn between the two.
+        yield;
         // Anything but white space after the value in its slot: pdf.js ignores it, MuPDF fails on the stream (a
         // top-level object would lack its `endobj`).
         if (r.valueEnd <= slotEnd && !spaceOnly(data, r.valueEnd, slotEnd)) irregular = true;

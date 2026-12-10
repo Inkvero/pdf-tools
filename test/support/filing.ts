@@ -142,3 +142,54 @@ export function readerBeforeObjectStreams(bytes: Uint8Array, work = new Work({ .
   reader.openEncryption(undefined);
   return reader;
 }
+
+/** A file of the given objects, each `[number, value]` in order, ending with `streams` (each `[number, dictionary]`, empty data), without a cross-reference section. */
+function objectsPdf(objects: [number, string][], streams: [number, string][]): Uint8Array {
+  const parts = ['%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n'];
+  for (const [num, value] of objects) parts.push(`${num} 0 obj\n${value}\nendobj\n`);
+  for (const [num, dict] of streams) parts.push(`${num} 0 obj\n<< ${dict} /Length 0 >>\nstream\n\nendstream\nendobj\n`);
+  parts.push('trailer\n<< /Root 1 0 R >>\n%%EOF\n');
+  return new Uint8Array(Buffer.from(parts.join(''), 'latin1'));
+}
+
+/**
+ * `streams` streams without /Type whose /N and /First are references to object 5, and `definitions` definitions of
+ * object 5, each `null`. Each stream may be an object stream, so the reader looks at every candidate of its /N and
+ * /First: every definition of object 5.
+ */
+export function referredHeaders(streams: number, definitions: number): Uint8Array {
+  const objects: [number, string][] = Array.from({ length: definitions }, () => [5, 'null']);
+  return objectsPdf(objects, Array.from({ length: streams }, (_, i) => [10 + i, '/N 5 0 R /First 5 0 R']));
+}
+
+/**
+ * `streams` streams without /Type whose /N and /First refer each to an object of its own, defined once as a
+ * reference to object 5; object 5 has `definitions` definitions, each a reference to an object that is not defined.
+ */
+export function hubHeaders(streams: number, definitions: number): Uint8Array {
+  const objects: [number, string][] = Array.from({ length: definitions }, (_, j) => [5, `${2_000_000 + j} 0 R`]);
+  for (let i = 0; i < streams; i += 1) objects.push([1_000_000 + i, '5 0 R']);
+  return objectsPdf(objects, Array.from({ length: streams }, (_, i) => [10 + i, `/N ${1_000_000 + i} 0 R /First ${1_000_000 + i} 0 R`]));
+}
+
+/**
+ * One stream without /Type whose /N refers to object 7 (8 definitions: the numbers 1 to 8, so 8 candidates) and
+ * whose /First refers to object 5, `total` definitions in all. `kind`: `null` gives object 5 every other definition,
+ * each `null`; `references` makes each of them a reference to a different object that is not defined; `paths` gives
+ * object 5 about √n definitions referring to objects x, each of which has about √n definitions referring to the
+ * same √n objects y (each `null`), so that every definition of a y is reached by every path.
+ */
+export function longestWalk(kind: 'null' | 'references' | 'paths', total: number): Uint8Array {
+  const objects: [number, string][] = Array.from({ length: 8 }, (_, i) => [7, `${i + 1}`]);
+  const room = total - 3 - 8 - 1;
+  if (kind === 'null') for (let i = 0; i < room; i += 1) objects.push([5, 'null']);
+  else if (kind === 'references') for (let i = 0; i < room; i += 1) objects.push([5, `${1_000_000 + i} 0 R`]);
+  else {
+    const g = Math.floor(Math.sqrt(room));
+    const f = Math.floor((room - g) / (g + 1));
+    for (let i = 0; i < f; i += 1) objects.push([5, `${1_000_000 + i} 0 R`]);
+    for (let i = 0; i < f; i += 1) for (let j = 0; j < g; j += 1) objects.push([1_000_000 + i, `${2_000_000 + j} 0 R`]);
+    for (let j = 0; j < g; j += 1) objects.push([2_000_000 + j, 'null']);
+  }
+  return objectsPdf(objects, [[10, '/N 7 0 R /First 5 0 R']]);
+}
