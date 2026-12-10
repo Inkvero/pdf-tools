@@ -1838,6 +1838,45 @@ describe('each rule of completeness, on its own (trailers, names, XMP)', () => {
     const r = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], xmp: invoiceXmp({ extra }) }));
     expect(r.eInvoice).toBeNull();
   });
+
+  describe('a declaration written in a second rdf:RDF', () => {
+    const RDF = 'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"';
+    const head = `<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>\n<x:xmpmeta xmlns:x="adobe:ns:meta/">\n`;
+    const tail = `</x:xmpmeta>\n<?xpacket end="w"?>`;
+    const general =
+      `<rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" xmlns:pdf="http://ns.adobe.com/pdf/1.3/" xmlns:dc="http://purl.org/dc/elements/1.1/">` +
+      `<pdfaid:part>3</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance><pdf:Producer>Example Writer</pdf:Producer>` +
+      `<dc:title><rdf:Alt><rdf:li xml:lang="x-default">Invoice</rdf:li></rdf:Alt></dc:title></rdf:Description>`;
+    const fx = (names: string[]): string => {
+      const all: Record<string, string> = { DocumentType: 'INVOICE', DocumentFileName: 'factur-x.xml', Version: '1.0', ConformanceLevel: 'EN 16931' };
+      return names.map((n) => `<fx:${n}>${all[n]}</fx:${n}>`).join('');
+    };
+    const description = (names: string[]): string => `<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}">${fx(names)}</rdf:Description>`;
+    const extension =
+      `<rdf:Description rdf:about="" xmlns:pdfaExtension="http://www.aiim.org/pdfa/ns/extension/" xmlns:pdfaSchema="http://www.aiim.org/pdfa/ns/schema#" xmlns:pdfaProperty="http://www.aiim.org/pdfa/ns/property#">` +
+      `<pdfaExtension:schemas><rdf:Bag><rdf:li rdf:parseType="Resource"><pdfaSchema:schema>Invoice extension schema</pdfaSchema:schema>` +
+      `<pdfaSchema:namespaceURI>${FACTUR_X}</pdfaSchema:namespaceURI><pdfaSchema:prefix>fx</pdfaSchema:prefix><pdfaSchema:property><rdf:Seq>` +
+      `<rdf:li rdf:parseType="Resource"><pdfaProperty:name>DocumentFileName</pdfaProperty:name><pdfaProperty:valueType>Text</pdfaProperty:valueType><pdfaProperty:category>external</pdfaProperty:category><pdfaProperty:description>name</pdfaProperty:description></rdf:li>` +
+      `</rdf:Seq></pdfaSchema:property></rdf:li></rdf:Bag></pdfaExtension:schemas></rdf:Description>`;
+    const two = (first: string, second: string): string => `${head}<rdf:RDF ${RDF}>${first}</rdf:RDF>\n<rdf:RDF ${RDF}>${second}</rdf:RDF>\n${tail}`;
+    const one = (...parts: string[]): string => `${head}<rdf:RDF ${RDF}>${parts.join('')}</rdf:RDF>\n${tail}`;
+    const all = ['DocumentType', 'DocumentFileName', 'Version', 'ConformanceLevel'];
+    const read = (xmp: string) => report(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], xmp }));
+
+    it('is not read, though the same descriptions in one rdf:RDF are', async () => {
+      const merged = await read(one(general, description(all), extension));
+      expect(merged.eInvoice).toEqual(claim(FACTUR));
+      const split = await read(two(general, description(all) + extension));
+      expect(split.eInvoice).toBeNull();
+    });
+
+    it('is not put together from a declaration split across the two', async () => {
+      const merged = await read(one(general, description(['DocumentType', 'ConformanceLevel']), description(['DocumentFileName', 'Version'])));
+      expect(merged.eInvoice).toEqual(claim(FACTUR));
+      const split = await read(two(general + description(['DocumentType', 'ConformanceLevel']), description(['DocumentFileName', 'Version'])));
+      expect(split.eInvoice).toBeNull();
+    });
+  });
 });
 
 describe('readings other readers make: syntax qpdf reads otherwise', () => {
