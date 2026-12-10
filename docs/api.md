@@ -32,7 +32,7 @@ problem.
 | --- | --- |
 | `pageCount: number` | the number of pages |
 | `inspect(): Inspection` | a fresh copy of the inspection |
-| `readMetadata(): Metadata` | a fresh copy of the metadata text |
+| `readMetadata(): Metadata` | the metadata text, in new objects at every call (the result, `info` and `eInvoice`), so a caller may change them freely; the strings themselves, which cannot be changed, are shared rather than copied |
 | `readEmbeddedFiles(): EmbeddedFiles` | a fresh copy of the description of the embedded files |
 
 The methods do no further parsing; everything was read by `open`. So `open` decodes every embedded file and

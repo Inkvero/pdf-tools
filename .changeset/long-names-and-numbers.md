@@ -15,4 +15,8 @@ up to 4,096 bytes are now decoded from a slice of the file, with the same values
 numbers are scanned with the time limit checked as they go: the same file now takes about 120 MB with the event loop
 held for under 150 ms, and an abort or `timeoutMs` takes effect during the scan. A literal string full of escapes
 that readers read differently no longer keeps the offset of each one (280 MB for a string of 19 MB; now about
-120 MB). Every other file is read exactly as before.
+120 MB). Metadata text, in the information dictionary and in the XMP stream, is decoded without building a string
+one character at a time, and `readMetadata()` returns new objects that share the text instead of copying it: a title
+of 19 MB in PDFDocEncoding took about 890 MB and held the event loop for about a second when the file was opened and
+its metadata read; it now takes about 190 MB, with the event loop held for about 70 ms. Every other file is read
+exactly as before.
