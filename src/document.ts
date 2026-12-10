@@ -197,7 +197,7 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
   yield* reader.rereadStreams();
   // Every `obj` keyword that is not the header of a definition read: possibly an object no reading here sees.
   yield* reader.classifyObjWords();
-  reader.buildChain();
+  yield* reader.buildChain();
   yield* reader.checkTrailers();
   // Encryption, before any object stream is read.
   const encrypted = reader.openEncryption(snapshot.password);
@@ -226,6 +226,7 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
   if (catalogVersion instanceof PdfName && /^\d\.\d$/.test(catalogVersion.name) && versionValue(catalogVersion.name) > versionValue(version)) {
     version = catalogVersion.name;
   }
+  const shadowedObjects = yield* reader.shadowedCount();
   const first = reader.defs.filter((d) => !d.container && !d.hidden).reduce<Definition | undefined>((a, d) => (!a || d.offset < a.offset ? d : a), undefined);
   const linearized = first !== undefined && first.value instanceof PdfDict && first.value.has('Linearized');
 
@@ -240,7 +241,7 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
       xrefStreams: reader.xrefStreams,
       objectStreams: reader.objectStreams,
       linearized,
-      shadowedObjects: reader.shadowedCount(),
+      shadowedObjects,
       hiddenObjects: reader.defs.filter((d) => d.hidden && !d.container && !d.alternateOf).length,
       repaired: reader.repaired || reader.pagesRepaired,
     },

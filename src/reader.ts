@@ -730,7 +730,7 @@ export class Reader {
         continue;
       }
       if (keywordAt(bytes, pos, 'xref')) {
-        pos = this.readTable(pos);
+        pos = yield* this.readTable(pos);
         continue;
       }
       if (keywordAt(bytes, pos, 'trailer')) {
@@ -753,7 +753,7 @@ export class Reader {
   }
 
   /** A cross-reference table at `at` (the `xref` keyword); returns the offset after it. */
-  private readTable(at: number): number {
+  private *readTable(at: number): Generator<void, number, void> {
     const { bytes } = this;
     const entries = new Map<number, Entry>();
     // The one form every reader reads alike: `xref`, an end of line; each subsection `first count` with one
@@ -769,6 +769,11 @@ export class Reader {
       const n = intAt(bytes, skipSpace(bytes, first.end), 10);
       if (!n) break;
       subsections += 1;
+      // A subsection header is a step too: a table may hold any number of empty subsections.
+      if ((subsections & 4095) === 0) {
+        this.work.checkpoint();
+        yield;
+      }
       if (n.value === 0) empty = true;
       if (n.value === 0 && first.value !== 0) this.xrefTableForm = true;
       // `first count` and the end of line right after (MuPDF reports a subsection with spaces before it broken).
@@ -786,7 +791,11 @@ export class Reader {
         const type = bytes[t];
         if ((type !== 0x6e && type !== 0x66) || !endsToken(bytes[t + 1])) break;
         count += 1;
-        if ((count & 4095) === 0) this.work.xrefEntries(4096);
+        if ((count & 4095) === 0) {
+          // (The count checks the time limit and the abort.)
+          this.work.xrefEntries(4096);
+          yield;
+        }
         const num = first.value + k;
         const odd = offset.end - j !== 10 || gen.end - g !== 5;
         // One space between the fields, and an end of line after the type (qpdf rebuilds a table otherwise): the
@@ -1154,7 +1163,7 @@ export class Reader {
     if (this.targetCursor === 0 && this.startxrefs.length > 0) this.addTarget(this.startxrefs.at(-1)!);
     for (; this.targetCursor < this.targets.length; this.targetCursor += 1) {
       yield;
-      this.readTarget(this.targets[this.targetCursor]);
+      yield* this.readTarget(this.targets[this.targetCursor]);
     }
     return this.sections.length - before;
   }
@@ -1196,7 +1205,7 @@ export class Reader {
   }
 
   /** What is at an offset that leads to a cross-reference section: a table, or a stream read as one. */
-  private readTarget(target: number): void {
+  private *readTarget(target: number): Generator<void, void, void> {
     for (const offset of this.headerOffset > 0 ? [target, target + this.headerOffset] : [target]) {
       if (offset < 0 || offset >= this.bytes.length) continue;
       if (this.sectionAt.has(offset)) return;
@@ -1204,7 +1213,7 @@ export class Reader {
       if (this.sectionAt.has(at)) return;
       if (keywordAt(this.bytes, at, 'xref')) {
         // A table the sequence of objects did not reach (inside other data): read it and its trailer.
-        const end = skipSpace(this.bytes, this.readTable(at));
+        const end = skipSpace(this.bytes, yield* this.readTable(at));
         if (keywordAt(this.bytes, end, 'trailer')) this.readTrailer(end);
         return;
       }
@@ -1350,12 +1359,17 @@ export class Reader {
    * Whether every number a cross-reference section lists is below its own trailer's /Size and below `size` (the
    * newest /Size), and `size` is one more than the highest of them: MuPDF rebuilds a file otherwise.
    */
-  entriesWithin(size: number): boolean {
+  *entriesWithin(size: number): Generator<void, boolean, void> {
     let highest = -1;
+    let steps = 0;
     for (const section of this.sections) {
       const own = section.trailer?.get('Size');
       const limit = typeof own === 'number' ? Math.min(own, size) : size;
       for (const num of section.entries.keys()) {
+        if ((++steps & 4095) === 0) {
+          this.work.checkpoint();
+          yield;
+        }
         if (num >= limit) return false;
         if (num > highest) highest = num;
       }
@@ -1370,9 +1384,14 @@ export class Reader {
    * under its generation (pypdf drops an object whose entry points at white space or a comment before it; qpdf
    * rebuilds a file whose entry gives another generation, in any section).
    */
-  entriesExact(): boolean {
+  *entriesExact(): Generator<void, boolean, void> {
+    let steps = 0;
     for (const section of this.sections) {
       for (const [num, e] of section.entries) {
+        if ((++steps & 4095) === 0) {
+          this.work.checkpoint();
+          yield;
+        }
         if (e.type !== 1) continue;
         const d = this.defsAt.get(e.offset);
         // (Under the generation its header gives, too: qpdf reads every section of a hybrid file.)
@@ -1387,8 +1406,13 @@ export class Reader {
    * of that stream in force, and that definition is a stream (an update that redefines or frees the stream leaves
    * readers without the objects it held, though an earlier definition of the stream holds them).
    */
-  objectStreamsInForce(): boolean {
+  *objectStreamsInForce(): Generator<void, boolean, void> {
+    let steps = 0;
     for (const [num, e] of this.entries) {
+      if ((++steps & 4095) === 0) {
+        this.work.checkpoint();
+        yield;
+      }
       if (e.type !== 2) continue;
       const container = this.inForce(e.stream);
       if (!container || !(container.value instanceof PdfDict) || !container.value.stream) return false;
@@ -1429,7 +1453,7 @@ export class Reader {
   }
 
   /** Follows the last `startxref` and every /Prev, and settles the trailer and the entries in force. */
-  buildChain(): void {
+  *buildChain(): Generator<void, void, void> {
     const chain: Section[] = [];
     const visited = new Set<Section>();
     let at: number | undefined = this.startxrefs.at(-1);
@@ -1461,9 +1485,17 @@ export class Reader {
     this.inForceCache.clear();
     this.repairing.clear();
 
+    // Every 4,096 entries copied, the time limit and the abort are checked and the event loop gets a turn.
+    let copied = 0;
     for (const s of chain) {
       for (const part of s.hybrid ? [s, s.hybrid] : [s]) {
-        for (const [num, e] of part.entries) if (!this.entries.has(num)) this.entries.set(num, e);
+        for (const [num, e] of part.entries) {
+          if ((++copied & 4095) === 0) {
+            this.work.checkpoint();
+            yield;
+          }
+          if (!this.entries.has(num)) this.entries.set(num, e);
+        }
       }
     }
     this.chainLength = chain.length;
@@ -1978,9 +2010,14 @@ export class Reader {
   }
 
   /** Definitions that a later definition of the same object replaces (hidden ones are not counted). */
-  shadowedCount(): number {
+  *shadowedCount(): Generator<void, number, void> {
     let n = 0;
+    let steps = 0;
     for (const list of this.byNum.values()) {
+      if ((++steps & 4095) === 0) {
+        this.work.checkpoint();
+        yield;
+      }
       const visible = list.filter((d) => !d.hidden).length;
       if (visible > 1) n += visible - 1;
     }
