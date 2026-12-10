@@ -1,6 +1,6 @@
 {
   "name": "@inkvero/pdf-tools",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "description": "A Node library that opens a PDF under strict limits and reports what it contains, including active content such as JavaScript, embedded files and forms that submit data.",
   "license": "Apache-2.0",
   "author": "Afzal Ahmad",
