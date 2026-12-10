@@ -94,7 +94,7 @@ The hostile files of `test/support/reproducers.ts`, each inspected under the def
 | an array of 400 000 comments ended by CR only | 0.8 MB | 12 ms | 10 ms | done before | 96 MB (94) | inspected |
 | 400 000 comments ended by CR only between objects | 0.8 MB | 15 ms | 10 ms | done before | 96 MB (94) | inspected |
 | 300 000 headers with CR-only comments between their tokens | 3.0 MB | 117 ms | 14 ms | done before | 207 MB (98) | `LIMIT_EXCEEDED` maxObjects |
-| a cross-reference table of 200 000 entries with CR-only comments between them | 4.2 MB | 75 ms | 46 ms | done before | 174 MB (105) | inspected |
+| a cross-reference table of 200 000 entries with CR-only comments between them | 4.2 MB | 90 ms | 12 ms | done before | 193 MB (112) | inspected |
 | 500 000 nested dictionaries followed by stream without an end of line | 5.5 MB | 64 ms | 30 ms | done before | 164 MB (109) | `LIMIT_EXCEEDED` maxObjectValues |
 | 20 000 objects with nested streams and a four-way /Length | 3.6 MB | 245 ms | 20 ms | 0 ms | 300 MB (105) | `LIMIT_EXCEEDED` maxValues |
 | a stream with /Length by reference and 2 million 'endstrea ' in the file | 18.9 MB | 93 ms | 79 ms | done before | 160 MB (148) | `LIMIT_EXCEEDED` maxObjects |
