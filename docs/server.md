@@ -76,7 +76,9 @@ one-byte string, so that at the default limits 250 000 objects of seven one-byte
 and at `maxObjects` 100 000 with `maxValues` 1 000 000 a file takes up to about 630 MB. (Measured in a fresh Node 26
 process on an Apple-silicon laptop; most runs within 20 MB of each other, a rare run up to 90 MB higher.) Size the
 memory limit of the child from these figures (see [Measured worst cases](../SECURITY.md#measured-worst-cases)), and from your own value
-of `maxObjects` if you raise it. Starting a process costs some tens of milliseconds; a pool of children that each handle one file at a
+of `maxObjects` if you raise it. A file within the limits can still cost the whole time limit: many streams whose `/N`
+and `/First` refer to objects with many definitions end with `TIMEOUT` at `timeoutMs`, giving the event loop its turns
+until then. Starting a process costs some tens of milliseconds; a pool of children that each handle one file at a
 time avoids that cost.
 
 `test/isolation.test.ts` runs this setup, including a file that runs a child out of memory while the parent goes on.
