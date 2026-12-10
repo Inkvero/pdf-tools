@@ -38,11 +38,12 @@ const MAX_KEYWORD = 128;
 /** How many bytes a scan reads between two checks of the time limit. */
 const SCAN_CHECK = 1 << 20;
 /**
- * The longest name, as written (escapes included), in the accepted form: a longer one is read as a token that is
- * odd and irregular, without its value (no real file comes near it; the longest names seen are a few dozen bytes).
+ * The longest name in the accepted form: its bytes after the `/` as written, before any `#xx` is decoded (the `/`
+ * not counted). A longer one is read as a token that is odd and irregular, without its value (no real file comes
+ * near it; the longest names seen are a few dozen bytes).
  */
 const MAX_NAME = 4096;
-/** The longest number, as written (signs and points included), in the accepted form; a longer one is read the same way, without its value. */
+/** The longest number in the accepted form: the whole token as written (signs, digits, point); a longer one is read the same way, without its value. */
 const MAX_NUMBER_WRITTEN = 4096;
 
 /** Whether `name` is the value of a name written in more than MAX_NAME bytes (it holds MAX_NAME + 1 bytes; a name of the accepted form decodes to at most MAX_NAME). */
