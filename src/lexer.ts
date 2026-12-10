@@ -167,14 +167,20 @@ export const isNumberStart = (c: number | undefined): boolean => c !== undefined
 
 /**
  * The bytes of a literal string, decoded as pdf.js decodes them (Lexer.getString). Without a backslash this is
- * `raw` itself, a view of the file's bytes: callers only read string bytes.
+ * `raw` itself, a view of the file's bytes: callers only read string bytes. `step` is called every SCAN_CHECK bytes
+ * (the time limit).
  */
-function decodeString(raw: Uint8Array): Uint8Array {
+function decodeString(raw: Uint8Array, step: () => void): Uint8Array {
   if (raw.indexOf(0x5c) < 0) return raw;
   // No escape decodes to more bytes than it is written in, so the result fits in as many bytes as `raw`.
   const out = new Uint8Array(raw.length);
   let n = 0;
+  let next = SCAN_CHECK;
   for (let i = 0; i < raw.length; i += 1) {
+    if (i >= next) {
+      step();
+      next = i + SCAN_CHECK;
+    }
     const c = raw[i];
     if (c !== 0x5c) {
       out[n++] = c;
@@ -310,13 +316,17 @@ export function digitsOnly(b: Uint8Array, start: number, end: number): boolean {
   return end > start;
 }
 
-/** The bytes of a hex string, decoded as pdf.js decodes them: other characters ignored, an odd digit padded. */
-function decodeHex(raw: Uint8Array): Uint8Array {
+/**
+ * The bytes of a hex string, decoded as pdf.js decodes them: other characters ignored, an odd digit padded. `step`
+ * is called every SCAN_CHECK bytes (the time limit).
+ */
+function decodeHex(raw: Uint8Array, step: () => void): Uint8Array {
   // Two digits make a byte and a last odd one a byte of its own: at most half the written length, rounded up.
   const out = new Uint8Array((raw.length + 1) >> 1);
   let n = 0;
   let first = -1;
   for (let i = 0; i < raw.length; i += 1) {
+    if ((i & (SCAN_CHECK - 1)) === SCAN_CHECK - 1) step();
     const d = hexDigit(raw[i]);
     if (d < 0) continue;
     if (first < 0) first = d;
@@ -1041,11 +1051,11 @@ export class Lexer {
         return new PdfName(t.v);
       case STR: {
         const raw = this.bytes.subarray(t.a, t.b);
-        return new PdfString(() => decodeString(raw), () => literalIrregular(raw), raw.length);
+        return new PdfString(() => decodeString(raw, () => this.work.checkpoint()), () => literalIrregular(raw), raw.length);
       }
       case HEX: {
         const raw = this.bytes.subarray(t.a, t.b);
-        return new PdfString(() => decodeHex(raw), () => hexIrregular(raw), raw.length);
+        return new PdfString(() => decodeHex(raw, () => this.work.checkpoint()), () => hexIrregular(raw), raw.length);
       }
       case LIT:
         return t.v;

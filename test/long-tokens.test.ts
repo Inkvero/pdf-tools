@@ -11,7 +11,7 @@
 import { inspect, open, PdfToolsError, type OpenOptions } from '../src/index.ts';
 import { Lexer } from '../src/lexer.ts';
 import { DEFAULT_LIMITS } from '../src/options.ts';
-import { PdfDict, PdfKeyword, PdfName, type PdfValue } from '../src/values.ts';
+import { PdfDict, PdfKeyword, PdfName, PdfString, type PdfValue } from '../src/values.ts';
 import { Work } from '../src/work.ts';
 import { appendUpdate, doc, latin1 } from './support/build.ts';
 import { allowance, sample, slowdown } from './support/pace.ts';
@@ -247,6 +247,15 @@ describe('a literal string with escapes readers read differently, many of them',
     expect(irregularAt(source, opens)).toEqual([true, false, true]);
     expect(irregularAt(source, [...opens].reverse())).toEqual([true, false, true]);
     expect(irregularAt(source, [4, 0, 10])).toEqual([false, true, true]);
+  });
+
+  it('decoding a long literal or hex string honours an abort', () => {
+    for (const source of [`(${'\\n'.repeat(1 << 20)})`, `<${'41'.repeat(1 << 20)}>`]) {
+      const controller = new AbortController();
+      const value = read(source, {}, controller.signal).value as PdfString;
+      controller.abort();
+      expect(() => value.bytes(), source.slice(0, 3)).toThrow(expect.objectContaining({ code: 'ABORTED' }));
+    }
   });
 
   it('a read that starts at an escaped parenthesis sees the escapes after it only', () => {
