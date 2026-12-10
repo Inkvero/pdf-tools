@@ -165,8 +165,12 @@ describe('a value shared by reference costs once, whatever the number of uses', 
       const before = sample();
       const r = await measure(bytes);
       const factor = slowdown([...before, ...sample()]);
-      // A linear bound: 150 ms and 150 ms per MB of file on the reference machine (0.1.0 opens these in a tenth of that).
-      expect(r.ms).toBeLessThan(allowance(150 + 150 * mb, factor, 2_000));
+      // A linear bound against gross slowness: 225 ms and 225 ms per MB of file on the reference machine. It is
+      // wide on purpose: the calibration loop and this call do not speed up alike from one Node version and
+      // processor to the next. It does not show a string decoded at every use: for the /Params dictionary that
+      // adds a third to a half to the call on CI runners and about doubles it on a desktop processor. The
+      // comparison of long with short dates below, taken on one machine, is the test for that.
+      expect(r.ms).toBeLessThan(allowance(225 + 225 * mb, factor, 2_000));
       expect(r.gap).toBeLessThan(allowance(100, factor, 300));
       expect(r.grew).toBeLessThan(150e6 + 40 * bytes.length);
       // Twice the uses: about twice the time, not four times (medians of three interleaved measurements each).
@@ -227,7 +231,10 @@ describe('a value written once is read once, however many objects use the object
     }
     const short = median(shorts);
     const long = median(longs);
-    // 20 000 uses of 8 kB of dates would be 160 MB of text decoded again and again.
-    expect(long).toBeLessThan(1.5 * short + 50);
+    // 20 000 uses of 8 kB of dates would be 160 MB of text decoded again and again. Measured on CI runners and
+    // Node 22, 24 and 26: reading each date once, the long call takes 0.91 to 1.04 times the short one; decoding at
+    // every use, 1.29 to 1.50 times (about twice on a desktop processor). The bound lies between the two, with
+    // no allowance added on purpose: both sides are medians taken on the same machine in the same minute.
+    expect(long).toBeLessThan(1.16 * short);
   });
 });
