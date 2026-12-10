@@ -129,6 +129,10 @@ property attributes only on an empty property element): one outside it gives `nu
 it. A parser may still refuse a packet in the subset for reasons outside it (its own limits, or a stricter grammar
 of addresses or language tags).
 
+Some generators write the invoice declaration in a second `rdf:RDF` beside a first one that holds other metadata.
+Readers that take only the first `rdf:RDF` of a packet (pdf.js, pypdf and pikepdf do) see no declaration there;
+exiftool reads it. Because readers disagree, the library reports `null` for such a packet.
+
 ## `EmbeddedFiles`
 
 Text from the file; treat it as untrusted input.
