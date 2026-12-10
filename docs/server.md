@@ -68,10 +68,14 @@ keywords, which could take far more memory than its size while under every other
 `maxObjects`: at the default limits such a file usually peaks at 130 to 170 MB of resident memory in a fresh process (183 MB
 at most seen), and a file with just under 250 000 of them at 140 to 205 MB. A file full of `xref`, `trailer`,
 `startxref` or `endstream` keywords is refused the same way, under `maxSections` or `maxObjects`, at 118 to 128 MB.
-The most a file within the limits costs is then a file of real objects, and its memory follows `maxObjects`: about
-360 MB for the headers of 250 000 objects alone, about 265 MB at 100 000 (most runs within 20 MB of each other, a
-rare run up to 90 MB higher). Size the memory limit of the
-child from these figures (see [Measured worst cases](../SECURITY.md#measured-worst-cases)), and from your own value
+The most a file within the limits costs is then a file of real objects and their values, and its memory follows
+`maxObjects` and `maxValues`: about 365 MB for the headers of 250 000 objects alone, about 270 MB at 100 000 (each
+copy of an object-stream member filed under another number counts as one of these objects). Values add by kind: over
+an integer, about 50 bytes for each name or empty array, about 90 for each empty dictionary and about 410 for each
+one-byte string, so that at the default limits 250 000 objects of seven one-byte strings each take about 1 250 MB,
+and at `maxObjects` 100 000 with `maxValues` 1 000 000 a file takes up to about 630 MB. (Measured in a fresh Node 26
+process on an Apple-silicon laptop; most runs within 20 MB of each other, a rare run up to 90 MB higher.) Size the
+memory limit of the child from these figures (see [Measured worst cases](../SECURITY.md#measured-worst-cases)), and from your own value
 of `maxObjects` if you raise it. Starting a process costs some tens of milliseconds; a pool of children that each handle one file at a
 time avoids that cost.
 

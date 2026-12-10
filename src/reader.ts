@@ -145,6 +145,19 @@ const isNumberChar = (c: number | undefined): boolean => isDigit(c) || c === 0x2
 /** The most readings of one `obj` that become definitions; an `obj` with more counts as unresolved. */
 const MAX_READINGS = 16;
 
+/**
+ * Records that object `num` has a definition read from object stream `container` at `index`. Returns whether
+ * it was not recorded before.
+ */
+function fileUnder(filed: Map<Definition, Set<string>>, container: Definition, num: number, index: number): boolean {
+  let keys = filed.get(container);
+  if (!keys) filed.set(container, (keys = new Set()));
+  const key = `${num} ${index}`;
+  if (keys.has(key)) return false;
+  keys.add(key);
+  return true;
+}
+
 const isEol = (c: number): boolean => c === 0x0a || c === 0x0d;
 
 /** A run of number characters: [start, end). */
@@ -1597,9 +1610,24 @@ export class Reader {
    * lead to an object read from its object stream at its index; one that does not is `DAMAGED`.
    */
   *readObjectStreams(): Generator<void, void, void> {
+    // Every 4,096 entries or definitions looked at, the time limit and an abort are checked and the event loop
+    // gets a turn.
     const containers = new Set<number>();
-    for (const section of this.sections) for (const e of section.entries.values()) if (e.type === 2) containers.add(e.stream);
+    let looked = 0;
+    for (const section of this.sections) {
+      for (const e of section.entries.values()) {
+        if ((++looked & 4095) === 0) {
+          this.work.checkpoint();
+          yield;
+        }
+        if (e.type === 2) containers.add(e.stream);
+      }
+    }
     for (let i = 0; i < this.defs.length; i += 1) {
+      if ((i & 4095) === 4095) {
+        this.work.checkpoint();
+        yield;
+      }
       const d = this.defs[i];
       if (this.readObjectStreamDefs.has(d)) continue;
       this.readObjectStreamDefs.add(d);
@@ -1636,27 +1664,72 @@ export class Reader {
     // filed under the entry's number too: some readers take the member at the index whatever its number.
     const held = new Map<string, Definition[]>();
     for (const d of this.defs) {
+      if ((++looked & 4095) === 0) {
+        this.work.checkpoint();
+        yield;
+      }
       if (!d.container) continue;
       const key = `${d.container.num} ${d.index}`;
       const list = held.get(key);
       if (list) list.push(d);
       else held.set(key, [d]);
     }
+    // Every entry and every definition looked at from here on is a step: every 4,096 steps the time limit and an
+    // abort are checked and the event loop gets a turn.
+    let steps = 0;
+    for (const section of this.sections) {
+      for (const [, e] of section.entries) {
+        if ((++steps & 4095) === 0) {
+          this.work.checkpoint();
+          yield;
+        }
+        if (e.type === 2 && !held.has(`${e.stream} ${e.index}`)) throw damaged('a compressed-object entry leads to no object', section.offset);
+      }
+    }
+    // Each copy filed is a definition and counts against maxObjects. Whether `num` already has a definition read
+    // from the member's object stream at its index is looked up in `filed`, made on the first member that needs
+    // it: one key (number, index) per object stream for every definition read from an object stream and every
+    // copy filed. Each of those was counted (a further reading of a member has the member's key), so it holds at
+    // most maxObjects keys.
+    let filed: Map<Definition, Set<string>> | undefined;
+    // An entry of a later section that repeats an earlier one (number, stream, index) can file nothing new: it is
+    // skipped. One key per compressed-object entry; the entries of all sections count against maxObjects.
+    const walked = this.sections.length > 1 ? new Set<string>() : undefined;
     for (const section of this.sections) {
       for (const [num, e] of section.entries) {
+        if ((++steps & 4095) === 0) {
+          this.work.checkpoint();
+          yield;
+        }
         if (e.type !== 2) continue;
+        if (walked) {
+          const key = `${num} ${e.stream} ${e.index}`;
+          if (walked.has(key)) continue;
+          walked.add(key);
+        }
         for (const member of held.get(`${e.stream} ${e.index}`) ?? []) {
+          if ((++steps & 4095) === 0) {
+            this.work.checkpoint();
+            yield;
+          }
           // The header gives another number than the entry: qpdf, MuPDF and pypdf then do not find the object.
-          if (member.num !== num) this.objectStreamForm = true;
-          if (member.num !== num && !this.definitionsOf(num).some((x) => x.container === member.container && x.index === member.index)) {
+          if (member.num === num) continue;
+          this.objectStreamForm = true;
+          if (!filed) {
+            filed = new Map();
+            for (const d of this.defs) {
+              if ((++steps & 4095) === 0) {
+                this.work.checkpoint();
+                yield;
+              }
+              if (d.container) fileUnder(filed, d.container, d.num, d.index!);
+            }
+          }
+          if (fileUnder(filed, member.container!, num, member.index!)) {
+            this.work.object();
             this.addDefinition({ ...member, num });
           }
         }
-      }
-    }
-    for (const section of this.sections) {
-      for (const [, e] of section.entries) {
-        if (e.type === 2 && !held.has(`${e.stream} ${e.index}`)) throw damaged('a compressed-object entry leads to no object', section.offset);
       }
     }
     yield;
