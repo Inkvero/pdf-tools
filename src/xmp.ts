@@ -373,6 +373,8 @@ function* claim(scan: Scan): Generator<void, EInvoiceClaim | null, void> {
       if (!content(text)) return null;
     }
   }
+  // More than one rdf:RDF gives no declaration: readers that take only the first one would not see a declaration
+  // written in a later one, and a declaration could be put together from two.
   if (rdfRoots > 1 || values.size !== 1) return null;
   const [[schema, props]] = values;
   const one = (prop: Property): string | null | undefined => {
