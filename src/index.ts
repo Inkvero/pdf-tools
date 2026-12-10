@@ -39,7 +39,10 @@ class OpenedDoc implements PdfDoc {
     return structuredClone(this.#analysis.inspection);
   }
   readMetadata(): Metadata {
-    return structuredClone(this.#analysis.metadata);
+    // A copy of every object (`info` and `eInvoice` hold only strings and nulls); the strings are shared, so that
+    // a long text is held once, not once more for each call.
+    const { info, xmp, eInvoice } = this.#analysis.metadata;
+    return { info: { ...info }, xmp, eInvoice: eInvoice && { ...eInvoice } };
   }
   readEmbeddedFiles(): EmbeddedFiles {
     // A copy of every object; the strings are shared, so that a name used by many files costs once.

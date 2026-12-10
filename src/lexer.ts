@@ -37,6 +37,19 @@ import type { Work } from './work.ts';
 const MAX_KEYWORD = 128;
 /** How many bytes a scan reads between two checks of the time limit. */
 const SCAN_CHECK = 1 << 20;
+/**
+ * The longest name in the accepted form: its bytes after the `/` as written, before any `#xx` is decoded (the `/`
+ * not counted). A longer one is read as a token that is odd and irregular, without its value (no real file comes
+ * near it; the longest names seen are a few dozen bytes).
+ */
+const MAX_NAME = 4096;
+/** A name written in at most this many bytes is built a character at a time (see Lexer.name). */
+const SHORT_NAME = 128;
+/** The longest number in the accepted form: the whole token as written (signs, digits, point); a longer one is read the same way, without its value. */
+const MAX_NUMBER_WRITTEN = 4096;
+
+/** Whether `name` is the value of a name written in more than MAX_NAME bytes (it holds MAX_NAME + 1 bytes; a name of the accepted form decodes to at most MAX_NAME). */
+const isLongName = (name: string): boolean => name.length > MAX_NAME;
 
 /** A syntax error found while parsing. Its message never holds text from the file. */
 export class ParseError extends Error {}
@@ -97,28 +110,128 @@ export function pdfNumber(bytes: Uint8Array, at: number): { value: number; end: 
   return { value: sign * value, end: i };
 }
 
+/**
+ * pdfNumber for a token of the value parser: the same reading, except that it reads at most MAX_NUMBER_WRITTEN + 1
+ * bytes. A token that ends further than MAX_NUMBER_WRITTEN bytes from `at` is longer than the cap (its value and end
+ * are then not those of the whole token; see numberEnd). A copy rather than a parameter of pdfNumber, and the cap
+ * as the loops' own bound rather than a test inside them: the token read is the hottest path of the parser, and
+ * this keeps it as fast as before.
+ */
+function cappedNumber(bytes: Uint8Array, at: number): { value: number; end: number } {
+  let i = at;
+  const stop = Math.min(bytes.length, at + MAX_NUMBER_WRITTEN + 1);
+  let ch = bytes[i];
+  let sign = 1;
+  let divideBy = 0;
+  if (ch === 0x2d) {
+    sign = -1;
+    ch = bytes[++i];
+    if (ch === 0x2d) ch = bytes[++i];
+  } else if (ch === 0x2b) {
+    ch = bytes[++i];
+  }
+  while ((ch === 0x0a || ch === 0x0d) && i < stop) ch = bytes[++i];
+  if (ch === 0x2e) {
+    divideBy = 10;
+    ch = bytes[++i];
+  }
+  if (ch === undefined || ch < 0x30 || ch > 0x39) {
+    // pdf.js's isWhiteSpace here is SP, HT, CR and LF only (not NUL or FF).
+    if (ch === undefined || ch === 0x20 || ch === 0x09 || ch === 0x0d || ch === 0x0a || ch === 0x28 || ch === 0x3c) return { value: 0, end: i };
+    return { value: Number.NaN, end: i };
+  }
+  let value = ch - 0x30;
+  for (i += 1; i < stop; i += 1) {
+    const c = bytes[i];
+    if (c >= 0x30 && c <= 0x39) {
+      if (divideBy !== 0) divideBy *= 10;
+      value = value * 10 + (c - 0x30);
+    } else if (c === 0x2e) {
+      if (divideBy === 0) divideBy = 1;
+      else break;
+    } else if (c !== 0x2d) {
+      break;
+    }
+  }
+  if (divideBy !== 0) value /= divideBy;
+  return { value: sign * value, end: i };
+}
+
+/**
+ * Where the number token at `at` ends, as pdfNumber finds it, without its value; `step` is called every
+ * SCAN_CHECK bytes (the time limit).
+ */
+function numberEnd(bytes: Uint8Array, at: number, step: () => void): number {
+  let i = at;
+  let ch = bytes[i];
+  let point = false;
+  let checked = at;
+  if (ch === 0x2d) {
+    ch = bytes[++i];
+    if (ch === 0x2d) ch = bytes[++i];
+  } else if (ch === 0x2b) {
+    ch = bytes[++i];
+  }
+  while (ch === 0x0a || ch === 0x0d) {
+    ch = bytes[++i];
+    if (i - checked >= SCAN_CHECK) {
+      step();
+      checked = i;
+    }
+  }
+  if (ch === 0x2e) {
+    point = true;
+    ch = bytes[++i];
+  }
+  if (ch === undefined || ch < 0x30 || ch > 0x39) return i;
+  for (i += 1; i < bytes.length; i += 1) {
+    const c = bytes[i];
+    if (c === 0x2e) {
+      if (point) break;
+      point = true;
+    } else if ((c < 0x30 || c > 0x39) && c !== 0x2d) {
+      break;
+    }
+    if (i - checked >= SCAN_CHECK) {
+      step();
+      checked = i;
+    }
+  }
+  return i;
+}
+
 /** Whether a byte can start a number token, as pdf.js's lexer reads it. */
 export const isNumberStart = (c: number | undefined): boolean => c !== undefined && ((c >= 0x30 && c <= 0x39) || c === 0x2b || c === 0x2d || c === 0x2e);
 
-/** The bytes of a literal string, decoded as pdf.js decodes them (Lexer.getString). */
-function decodeString(raw: Uint8Array): Uint8Array {
-  // Without a backslash the bytes are the string.
-  if (raw.indexOf(0x5c) < 0) return raw.slice();
-  const out: number[] = [];
+/**
+ * The bytes of a literal string, decoded as pdf.js decodes them (Lexer.getString). Without a backslash this is
+ * `raw` itself, a view of the file's bytes: callers only read string bytes. `step` is called every SCAN_CHECK bytes
+ * (the time limit).
+ */
+function decodeString(raw: Uint8Array, step: () => void): Uint8Array {
+  if (raw.indexOf(0x5c) < 0) return raw;
+  // No escape decodes to more bytes than it is written in, so the result fits in as many bytes as `raw`.
+  const out = new Uint8Array(raw.length);
+  let n = 0;
+  let next = SCAN_CHECK;
   for (let i = 0; i < raw.length; i += 1) {
+    if (i >= next) {
+      step();
+      next = i + SCAN_CHECK;
+    }
     const c = raw[i];
     if (c !== 0x5c) {
-      out.push(c);
+      out[n++] = c;
       continue;
     }
     const e = raw[++i];
     if (e === undefined) break;
     switch (e) {
-      case 0x6e: out.push(0x0a); break;
-      case 0x72: out.push(0x0d); break;
-      case 0x74: out.push(0x09); break;
-      case 0x62: out.push(0x08); break;
-      case 0x66: out.push(0x0c); break;
+      case 0x6e: out[n++] = 0x0a; break;
+      case 0x72: out[n++] = 0x0d; break;
+      case 0x74: out[n++] = 0x09; break;
+      case 0x62: out[n++] = 0x08; break;
+      case 0x66: out[n++] = 0x0c; break;
       case 0x0d:
         if (raw[i + 1] === 0x0a) i += 1;
         break;
@@ -131,13 +244,13 @@ function decodeString(raw: Uint8Array): Uint8Array {
             x = (x << 3) + (raw[++i] & 0x0f);
             if (raw[i + 1] >= 0x30 && raw[i + 1] <= 0x37) x = (x << 3) + (raw[++i] & 0x0f);
           }
-          out.push(x & 0xff);
+          out[n++] = x & 0xff;
         } else {
-          out.push(e);
+          out[n++] = e;
         }
     }
   }
-  return new Uint8Array(out);
+  return out.subarray(0, n);
 }
 
 /** Whether a hex string holds a character that is neither a hex digit nor white space (pdf.js skips it, qpdf does not). */
@@ -241,21 +354,27 @@ export function digitsOnly(b: Uint8Array, start: number, end: number): boolean {
   return end > start;
 }
 
-/** The bytes of a hex string, decoded as pdf.js decodes them: other characters ignored, an odd digit padded. */
-function decodeHex(raw: Uint8Array): Uint8Array {
-  const out: number[] = [];
+/**
+ * The bytes of a hex string, decoded as pdf.js decodes them: other characters ignored, an odd digit padded. `step`
+ * is called every SCAN_CHECK bytes (the time limit).
+ */
+function decodeHex(raw: Uint8Array, step: () => void): Uint8Array {
+  // Two digits make a byte and a last odd one a byte of its own: at most half the written length, rounded up.
+  const out = new Uint8Array((raw.length + 1) >> 1);
+  let n = 0;
   let first = -1;
-  for (const c of raw) {
-    const d = hexDigit(c);
+  for (let i = 0; i < raw.length; i += 1) {
+    if ((i & (SCAN_CHECK - 1)) === SCAN_CHECK - 1) step();
+    const d = hexDigit(raw[i]);
     if (d < 0) continue;
     if (first < 0) first = d;
     else {
-      out.push((first << 4) | d);
+      out[n++] = (first << 4) | d;
       first = -1;
     }
   }
-  if (first >= 0) out.push(first << 4);
-  return new Uint8Array(out);
+  if (first >= 0) out[n++] = first << 4;
+  return out.subarray(0, n);
 }
 
 /** How many occurrences of the spellings of an end of stream data are looked at in one step of the search. */
@@ -529,7 +648,12 @@ export class Lexer {
   private closes: Int32Array | undefined;
   /** The last hex string scanned: no `>` lies between its start and its end; `bad`, its last character that is neither a hex digit nor white space (-1: none). */
   private lastHex = { start: -1, end: -1, bad: -1 };
-  /** Where the string scans found an escape readers read differently, in order once sorted. */
+  /**
+   * Where the string scans found an escape readers read differently, in order: of the escapes between two
+   * parentheses (escaped ones included), only the first. A string starts at a `(` (a read inside another string
+   * may start at an escaped one) and ends at a `)`, so it holds all of them or none. At most one entry per
+   * parenthesis, however many escapes the data holds.
+   */
   private escapes: number[] = [];
   /** How far string scans have noted escapes: each escape is noted once, in order, so the list stays sorted. */
   private escapesTo = 0;
@@ -563,7 +687,8 @@ export class Lexer {
       // A number in its plain form is never irregular in itself.
       const plain = t.end - t.start <= MAX_NUMBER && plainNumber(this.bytes, t.start, t.end);
       if (!plain) form |= FORM_TOKEN;
-      if ((!plain && numberIrregular(this.bytes, t.start, t.end)) || isNumberStart(this.bytes[t.end]) || (t.end < this.bytes.length && this.cls[this.bytes[t.end]] === 0)) t.irregular = true;
+      // (A number written in more than MAX_NUMBER_WRITTEN bytes is irregular already: not walked again.)
+      if (t.irregular || (!plain && numberIrregular(this.bytes, t.start, t.end)) || isNumberStart(this.bytes[t.end]) || (t.end < this.bytes.length && this.cls[this.bytes[t.end]] === 0)) t.irregular = true;
     } else if (t.k === CMD) {
       if (this.hasControl(t.start, t.end)) t.irregular = true;
       // Delimiters that begin no value: outside the form.
@@ -612,7 +737,9 @@ export class Lexer {
     }
     const ch = b[i];
     if ((ch >= 0x30 && ch <= 0x39) || ch === 0x2b || ch === 0x2d || ch === 0x2e) {
-      const n = pdfNumber(b, i);
+      const n = cappedNumber(b, i);
+      // (Read to one byte past the cap: further than the cap from its start, the token is too long.)
+      if (n.end - i > MAX_NUMBER_WRITTEN) return this.longNumber(start, odd);
       this.pos = n.end;
       if (Number.isNaN(n.value)) {
         // pdf.js gives up here; read 0 and go on.
@@ -675,7 +802,25 @@ export class Lexer {
     return { k: CMD, v: word, start, end: j };
   }
 
-  /** A name, `#xx` escapes decoded as pdf.js decodes them (Lexer.getName). */
+  /**
+   * A number written in more than MAX_NUMBER_WRITTEN bytes, from `at`: outside the accepted form. Its extent is found
+   * (the time limit checked every SCAN_CHECK bytes), its value is not computed (NaN: never part of a reference),
+   * and it is odd and irregular, as a keyword longer than MAX_KEYWORD is. (A method of its own, so that the token
+   * read stays small.)
+   */
+  private longNumber(at: number, odd: { flag: boolean }): Token {
+    const end = numberEnd(this.bytes, at, () => this.work.checkpoint());
+    this.pos = end;
+    odd.flag = true;
+    return { k: NUM, v: Number.NaN, start: at, end, irregular: true };
+  }
+
+  /**
+   * A name, `#xx` escapes decoded as pdf.js decodes them (Lexer.getName). A short name, the usual kind, is built
+   * a character at a time as it is read: at most SHORT_NAME bytes as written (and so at most SHORT_NAME + 2
+   * characters), which is cheaper for a few bytes than a slice. A name that runs past SHORT_NAME bytes is read
+   * again by longerName, with the same rules.
+   */
   private name(at: number): Token {
     const b = this.bytes;
     const CLASS = this.cls;
@@ -688,6 +833,7 @@ export class Lexer {
     // that two keys other readers tell apart can be one for it (see dict).
     let wide = false;
     while (i < b.length && !special(b[i])) {
+      if (i - at > SHORT_NAME) return this.longerName(at);
       const c = b[i];
       i += 1;
       if (c > 0x7e) wide = true;
@@ -735,6 +881,118 @@ export class Lexer {
   }
 
   /**
+   * A name written in more than SHORT_NAME bytes, read again from `at` (its `/`). Its extent is found first: it ends
+   * at white space, a delimiter or the end of data, whatever its escapes. A name written in at most MAX_NAME bytes
+   * is decoded from that slice, with the same rules as `name`; a longer one is outside the accepted form (see
+   * MAX_NAME).
+   */
+  private longerName(at: number): Token {
+    const b = this.bytes;
+    const CLASS = this.cls;
+    const special = (c: number | undefined): boolean => c === undefined || CLASS[c] !== 0;
+    // The written form, up to one byte past MAX_NAME: whether it holds an escape, a byte above ASCII (pypdf
+    // decodes name bytes as UTF-8, else GBK, else Latin-1, so that two keys other readers tell apart can be one
+    // for it: see dict), or a control byte other than white space (which ends it): readers read that differently.
+    const from = at + 1;
+    const cap = Math.min(b.length, from + MAX_NAME + 1);
+    let end = from;
+    let hash = false;
+    let wide = false;
+    let irregular = false;
+    for (; end < cap && CLASS[b[end]] === 0; end += 1) {
+      const c = b[end];
+      if (c === 0x23) hash = true;
+      if (c > 0x7e) wide = true;
+      if (isControl(c)) irregular = true;
+    }
+    if (end - from > MAX_NAME) return this.longName(at, end);
+    let out: string;
+    if (!hash) {
+      out = latin1(b.subarray(from, end));
+    } else {
+      // Decoded into bytes (never more than written), then made one string. A `#` not followed by two hex digits,
+      // or one that decodes to NUL: readers read the name differently. A byte above ASCII counts as written
+      // directly or by #xx (not the bytes after a `#` that begins no escape, as pdf.js reads them).
+      const buf = new Uint8Array(end - from);
+      let n = 0;
+      let i = from;
+      wide = false;
+      while (i < end) {
+        const c = b[i];
+        i += 1;
+        if (c > 0x7e) wide = true;
+        if (c !== 0x23) {
+          buf[n++] = c;
+          continue;
+        }
+        const c1 = b[i];
+        if (special(c1)) {
+          buf[n++] = 0x23;
+          irregular = true;
+          break;
+        }
+        const x = hexDigit(c1);
+        if (x < 0) {
+          buf[n++] = 0x23;
+          buf[n++] = c1;
+          irregular = true;
+          i += 1;
+          continue;
+        }
+        const c2 = b[i + 1];
+        const x2 = hexDigit(c2);
+        if (x2 < 0) {
+          buf[n++] = 0x23;
+          buf[n++] = c1;
+          irregular = true;
+          i += 1;
+          if (special(c2)) break;
+          buf[n++] = c2;
+          i += 1;
+          continue;
+        }
+        if (x === 0 && x2 === 0) irregular = true;
+        const v = (x << 4) | x2;
+        if (v > 0x7e) wide = true;
+        buf[n++] = v;
+        i += 2;
+      }
+      out = latin1(buf.subarray(0, n));
+    }
+    // A name of more than 127 bytes once decoded: pdf.js warns as it reads it.
+    if (out.length > 127) irregular = true;
+    if (!this.qpdf && out.includes('\x0b')) this.ambiguous = true;
+    this.pos = end;
+    return { k: NAME, v: out, start: at, end, ...(irregular ? { irregular } : {}), ...(wide ? { wide } : {}) };
+  }
+
+  /**
+   * A name written in more than MAX_NAME bytes, from `at` (its `/`); `from` is where the scan of its first
+   * MAX_NAME + 1 bytes stopped. Its extent is found (the time limit checked every SCAN_CHECK bytes) and its value
+   * is not built: the token holds its first MAX_NAME + 1 bytes as written, so it equals no name of the accepted
+   * form, and it is odd and irregular, as a keyword longer than MAX_KEYWORD is: the object holding it counts as
+   * unresolved. A dictionary leaves such a key out (see isLongName), so that two long names that begin alike are
+   * never taken as one key.
+   */
+  private longName(at: number, from: number): Token {
+    const b = this.bytes;
+    const CLASS = this.cls;
+    let end = from;
+    let checked = end;
+    while (end < b.length && CLASS[b[end]] === 0) {
+      end += 1;
+      if (end - checked >= SCAN_CHECK) {
+        this.work.checkpoint();
+        checked = end;
+      }
+    }
+    // A vertical tab in it: qpdf ends the name there (as it reads it, the name may be one or more shorter ones).
+    if (!this.qpdf && b.subarray(at + 1, end).includes(0x0b)) this.ambiguous = true;
+    this.pos = end;
+    return { k: NAME, v: latin1(b.subarray(at + 1, at + 2 + MAX_NAME)), start: at, end, odd: true, irregular: true };
+  }
+
+  /**
    * A literal string: balanced parentheses, backslash escapes; it may end at the end of data. While it
    * scans, it notes where every inner parenthesis closes, so that a string that starts at one of them later
    * (an object header inside this string, read by the header scan) ends without a second scan.
@@ -744,16 +1002,23 @@ export class Lexer {
     // closes[at]: the closing parenthesis plus one, or the length of the data plus one when it never closes.
     let end = this.closes && this.closes[at] > 0 ? this.closes[at] - 1 : -1;
     if (end < 0) {
+      // The parentheses still open: at most one entry per `(` of the data (the nested-parentheses case in
+      // SECURITY.md).
       const open: number[] = [];
+      // The last parenthesis seen, escaped or not: an escape is noted only when none was noted since (see escapes).
+      let paren = at;
       let checked = at;
       for (let i = at; i < b.length; i += 1) {
         const c = b[i];
         if (c === 0x5c) {
-          if (i >= this.escapesTo && escapeIrregular(b, i)) this.escapes.push(i);
+          if (i >= this.escapesTo && !(this.escapes.length > 0 && this.escapes[this.escapes.length - 1] > paren) && escapeIrregular(b, i)) this.escapes.push(i);
+          if (b[i + 1] === 0x28 || b[i + 1] === 0x29) paren = i + 1;
           i += 1;
         } else if (c === 0x28) {
           open.push(i);
+          paren = i;
         } else if (c === 0x29) {
+          paren = i;
           const o = open.pop()!;
           if (open.length === 0) {
             end = i;
@@ -896,11 +1161,11 @@ export class Lexer {
         return new PdfName(t.v);
       case STR: {
         const raw = this.bytes.subarray(t.a, t.b);
-        return new PdfString(() => decodeString(raw), () => literalIrregular(raw), raw.length);
+        return new PdfString(() => decodeString(raw, () => this.work.checkpoint()), () => literalIrregular(raw), raw.length);
       }
       case HEX: {
         const raw = this.bytes.subarray(t.a, t.b);
-        return new PdfString(() => decodeHex(raw), () => hexIrregular(raw), raw.length);
+        return new PdfString(() => decodeHex(raw, () => this.work.checkpoint()), () => hexIrregular(raw), raw.length);
       }
       case LIT:
         return t.v;
@@ -944,7 +1209,8 @@ export class Lexer {
         while (!isCmd(this.buf1, '>>') && this.buf1.k !== EOF) items.push(this.getObj());
         for (let i = 0; i < items.length; i += 2) {
           const k = items[i];
-          if (k instanceof PdfName) entries.push([k.name, i + 1 < items.length ? items[i + 1] : null]);
+          // (A name written in more than MAX_NAME bytes is never a key: the pair is left out.)
+          if (k instanceof PdfName && !isLongName(k.name)) entries.push([k.name, i + 1 < items.length ? items[i + 1] : null]);
         }
       }
       while (!this.qpdf && !isCmd(this.buf1, '>>') && this.buf1.k !== EOF) {
@@ -962,7 +1228,9 @@ export class Lexer {
         if ((this.buf1 as Token).k === EOF) break;
         // A key without a value: pdf.js takes `>>` as its value and reads on; qpdf ends the dictionary.
         if (isCmd(this.buf1, '>>')) this.ambiguous = true;
-        entries.push([key, this.getObj()]);
+        const value = this.getObj();
+        // A name written in more than MAX_NAME bytes is never a key (its object is odd): the entry is left out.
+        if (!isLongName(key)) entries.push([key, value]);
       }
       // A key written twice: readers keep the first or the last. (Or two keys pypdf decodes to one text.)
       if (entries.length > 1 && (wideKeys ? pypdfRepeats(entries) : repeatsKey(entries))) this.irregular = true;

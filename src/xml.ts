@@ -121,7 +121,8 @@ function* contentOk(scan: Scan, from: number, to: number, attribute: boolean): G
 export function* xmlValue(raw: string, attribute: boolean, scan: Scan): Generator<void, string | null, void> {
   // Most values hold nothing to decode or normalise.
   if (!scan.fits(attribute ? TO_NORMALISE : TO_DECODE, raw, raw.length)) return raw;
-  // The result is built from runs: each unchanged run taken whole, each replacement added, all joined once.
+  // The result is built from runs: each unchanged run taken whole, each replacement added, all joined once. (Its
+  // callers in xmp.ts pass values of at most MAX_VALUE characters, so at most that many parts.)
   const parts: string[] = [];
   let run = 0;
   for (let k = 0; k < raw.length; k += 1) {

@@ -16,12 +16,17 @@ const PDFDOC: Record<number, string> = {
   0x9e: 'ž', 0xa0: '€',
 };
 
-/** A text string: UTF-16BE or UTF-8 with a byte order mark, else PDFDocEncoding. */
+/**
+ * A text string: UTF-16BE or UTF-8 with a byte order mark, else PDFDocEncoding. UTF-16BE is read pair by pair
+ * as code units (an unpaired surrogate kept as it is, an odd last byte dropped). Each form is decoded in one
+ * step from a buffer of UTF-16LE code units, whose byte order is written out here rather than taken from the
+ * platform, so that a long text is never built a character at a time.
+ */
 export function textOf(b: Uint8Array): string {
   if (b[0] === 0xfe && b[1] === 0xff) {
-    let s = '';
-    for (let i = 2; i + 1 < b.length; i += 2) s += String.fromCharCode((b[i] << 8) | b[i + 1]);
-    return s;
+    const le = Buffer.allocUnsafe((b.length - 2) & ~1);
+    le.set(b.subarray(2, 2 + le.length));
+    return le.swap16().toString('utf16le');
   }
   if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) return new TextDecoder('utf-8').decode(b.subarray(3));
   // Bytes PDFDocEncoding maps as Latin-1 (all but 0x18 to 0x1f and 0x80 to 0xad) decode in one step.
@@ -31,10 +36,17 @@ export function textOf(b: Uint8Array): string {
     if ((c >= 0x18 && c <= 0x1f) || (c >= 0x80 && c <= 0xad)) plain = false;
   }
   if (plain) return Buffer.from(b.buffer, b.byteOffset, b.length).toString('latin1');
-  let s = '';
-  for (const c of b) s += PDFDOC[c] ?? String.fromCharCode(c);
-  return s;
+  const le = Buffer.allocUnsafe(b.length * 2);
+  for (let i = 0; i < b.length; i += 1) {
+    const u = PDFDOC_UNITS[b[i]];
+    le[2 * i] = u & 0xff;
+    le[2 * i + 1] = u >> 8;
+  }
+  return le.toString('utf16le');
 }
+
+/** Each byte in PDFDocEncoding as its UTF-16 code unit (every one in the Basic Multilingual Plane, none a surrogate). */
+const PDFDOC_UNITS = Uint16Array.from({ length: 256 }, (_, c) => (PDFDOC[c] ?? String.fromCharCode(c)).charCodeAt(0));
 
 /** The bytes of string `s` held by definition `holder`, decrypted when the file is encrypted. */
 export function stringBytes(reader: Reader, s: PdfString, holder: Definition | undefined): Uint8Array {
