@@ -2,12 +2,14 @@
 '@inkvero/pdf-tools': patch
 ---
 
-A file with a name or a number written in more than 4,096 bytes is now reported as `repaired`, with the object
-holding it counted as `unresolved`, where it was read without either before. Such a name or number is read as a
-token without its value, as a keyword over 128 bytes already was: the name equals no other name and is never a
-dictionary key, so two long names that begin alike are never taken as one, and the number is never part of a
-reference. No known real file comes near this length; the longest names seen are a few dozen bytes, the longest
-numbers 16.
+An object holding a name written in more than 4,096 bytes after its `/`, or a number written in more than 4,096
+bytes, now counts as `unresolved` and marks the file `repaired`, where it was read without either before (in a
+trailer dictionary, as for a keyword over 128 bytes, the file is not marked `repaired`, and `complete` is `false`).
+Such a token is read without its decoded value, as a keyword over 128 bytes already was: a number has the value NaN
+and is never part of a reference; a name keeps its first 4,097 bytes as written, is never a dictionary key, so two
+long names that begin alike are never taken as one, and can appear as those bytes where a result gives a name as
+text (a media type, an `/AFRelationship`, a metadata field). No known real file comes near this length; the longest
+names seen are 36 bytes, the longest numbers 16.
 
 Long names, numbers and metadata strings no longer cost hundreds of MB. A name of 19 MB was built one character at a
 time: it held the event loop for about a second and took 790 MB to over 2 GB of memory, whatever the limits. Names

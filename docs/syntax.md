@@ -30,8 +30,8 @@ most widely deployed tolerant reader. qpdf is the second reference. For each cas
 | the end of data inside an array or dictionary | gives up on the object | keeps what there is | unresolved (what there is is inspected) |
 | a stray `)` | gives up on the object | a bad token | unresolved (the `)` is skipped) |
 | a word of more than 128 characters | gives up on the object | a long token | unresolved |
-| a name written in more than 4,096 bytes after its `/` (escapes counted as written) | reads it whole, with a warning over 127 bytes | reads it whole | unresolved: read as a token without its value, which equals no other name; never a dictionary key |
-| a number written in more than 4,096 bytes (signs and points included) | reads its value | | unresolved: read as a token without its value, never part of a reference |
+| a name written in more than 4,096 bytes after its `/` (escapes counted as written) | reads it whole, with a warning over 127 bytes | reads it whole | unresolved: read without its decoded value (its first 4,097 bytes as written, which equal no name of the accepted form); never a dictionary key |
+| a number written in more than 4,096 bytes (signs and points included) | reads its value | an integer: the object is null (overflow); a real number: kept as written | unresolved: read without a value (NaN), never part of a reference |
 | `stream` data | starts after the end of the line holding `stream` (the first CR, LF or CR LF after it) | the same, with checks | as pdf.js |
 | a direct `/Length` | used when the next token at that length is `endstream`, else the data runs to the next end found as below | similar | as pdf.js |
 | a `/Length` by reference | resolved through the cross-reference table, then as a direct one | similar | read once for each candidate definition of the length object (the one in force first, at most four), after every object of the file is known; each reading is inspected |
