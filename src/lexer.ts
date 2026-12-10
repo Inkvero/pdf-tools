@@ -43,6 +43,8 @@ const SCAN_CHECK = 1 << 20;
  * near it; the longest names seen are a few dozen bytes).
  */
 const MAX_NAME = 4096;
+/** A name written in at most this many bytes is built a character at a time (see Lexer.name). */
+const SHORT_NAME = 128;
 /** The longest number in the accepted form: the whole token as written (signs, digits, point); a longer one is read the same way, without its value. */
 const MAX_NUMBER_WRITTEN = 4096;
 
@@ -68,13 +70,8 @@ function hexDigit(c: number | undefined): number {
   return -1;
 }
 
-/**
- * The value of a number token as pdf.js reads it (Lexer.getNumber), or NaN when pdf.js would refuse it. With
- * `cap`, a token longer than `cap` bytes is not read further: its end is then -1 (see numberEnd). The loops stop
- * as soon as they pass the cap; the length of the whole token is checked once more where it ends, since its last
- * byte may be the last one a loop reads (the end of the data, or line ends after a sign).
- */
-export function pdfNumber(bytes: Uint8Array, at: number, cap = Infinity): { value: number; end: number } {
+/** The value of a number token as pdf.js reads it (Lexer.getNumber), or NaN when pdf.js would refuse it. */
+export function pdfNumber(bytes: Uint8Array, at: number): { value: number; end: number } {
   let i = at;
   let ch = bytes[i];
   let sign = 1;
@@ -86,23 +83,18 @@ export function pdfNumber(bytes: Uint8Array, at: number, cap = Infinity): { valu
   } else if (ch === 0x2b) {
     ch = bytes[++i];
   }
-  while (ch === 0x0a || ch === 0x0d) {
-    if (i - at > cap) return { value: Number.NaN, end: -1 };
-    ch = bytes[++i];
-  }
+  while (ch === 0x0a || ch === 0x0d) ch = bytes[++i];
   if (ch === 0x2e) {
     divideBy = 10;
     ch = bytes[++i];
   }
   if (ch === undefined || ch < 0x30 || ch > 0x39) {
-    if (i - at > cap) return { value: Number.NaN, end: -1 };
     // pdf.js's isWhiteSpace here is SP, HT, CR and LF only (not NUL or FF).
     if (ch === undefined || ch === 0x20 || ch === 0x09 || ch === 0x0d || ch === 0x0a || ch === 0x28 || ch === 0x3c) return { value: 0, end: i };
     return { value: Number.NaN, end: i };
   }
   let value = ch - 0x30;
   for (i += 1; i < bytes.length; i += 1) {
-    if (i - at > cap) return { value: Number.NaN, end: -1 };
     const c = bytes[i];
     if (c >= 0x30 && c <= 0x39) {
       if (divideBy !== 0) divideBy *= 10;
@@ -114,7 +106,53 @@ export function pdfNumber(bytes: Uint8Array, at: number, cap = Infinity): { valu
       break;
     }
   }
-  if (i - at > cap) return { value: Number.NaN, end: -1 };
+  if (divideBy !== 0) value /= divideBy;
+  return { value: sign * value, end: i };
+}
+
+/**
+ * pdfNumber for a token of the value parser: the same reading, except that it reads at most MAX_NUMBER_WRITTEN + 1
+ * bytes. A token that ends further than MAX_NUMBER_WRITTEN bytes from `at` is longer than the cap (its value and end
+ * are then not those of the whole token; see numberEnd). A copy rather than a parameter of pdfNumber, and the cap
+ * as the loops' own bound rather than a test inside them: the token read is the hottest path of the parser, and
+ * this keeps it as fast as before.
+ */
+function cappedNumber(bytes: Uint8Array, at: number): { value: number; end: number } {
+  let i = at;
+  const stop = Math.min(bytes.length, at + MAX_NUMBER_WRITTEN + 1);
+  let ch = bytes[i];
+  let sign = 1;
+  let divideBy = 0;
+  if (ch === 0x2d) {
+    sign = -1;
+    ch = bytes[++i];
+    if (ch === 0x2d) ch = bytes[++i];
+  } else if (ch === 0x2b) {
+    ch = bytes[++i];
+  }
+  while ((ch === 0x0a || ch === 0x0d) && i < stop) ch = bytes[++i];
+  if (ch === 0x2e) {
+    divideBy = 10;
+    ch = bytes[++i];
+  }
+  if (ch === undefined || ch < 0x30 || ch > 0x39) {
+    // pdf.js's isWhiteSpace here is SP, HT, CR and LF only (not NUL or FF).
+    if (ch === undefined || ch === 0x20 || ch === 0x09 || ch === 0x0d || ch === 0x0a || ch === 0x28 || ch === 0x3c) return { value: 0, end: i };
+    return { value: Number.NaN, end: i };
+  }
+  let value = ch - 0x30;
+  for (i += 1; i < stop; i += 1) {
+    const c = bytes[i];
+    if (c >= 0x30 && c <= 0x39) {
+      if (divideBy !== 0) divideBy *= 10;
+      value = value * 10 + (c - 0x30);
+    } else if (c === 0x2e) {
+      if (divideBy === 0) divideBy = 1;
+      else break;
+    } else if (c !== 0x2d) {
+      break;
+    }
+  }
   if (divideBy !== 0) value /= divideBy;
   return { value: sign * value, end: i };
 }
@@ -699,16 +737,9 @@ export class Lexer {
     }
     const ch = b[i];
     if ((ch >= 0x30 && ch <= 0x39) || ch === 0x2b || ch === 0x2d || ch === 0x2e) {
-      const n = pdfNumber(b, i, MAX_NUMBER_WRITTEN);
-      if (n.end < 0) {
-        // A number written in more than MAX_NUMBER_WRITTEN bytes: outside the accepted form. Its extent is found
-        // (the time limit checked every SCAN_CHECK bytes), its value is not computed (NaN: never part of a
-        // reference), and it is odd and irregular, as a keyword longer than MAX_KEYWORD is.
-        const end = numberEnd(b, i, () => this.work.checkpoint());
-        this.pos = end;
-        odd.flag = true;
-        return { k: NUM, v: Number.NaN, start, end, irregular: true };
-      }
+      const n = cappedNumber(b, i);
+      // (Read to one byte past the cap: further than the cap from its start, the token is too long.)
+      if (n.end - i > MAX_NUMBER_WRITTEN) return this.longNumber(start, odd);
       this.pos = n.end;
       if (Number.isNaN(n.value)) {
         // pdf.js gives up here; read 0 and go on.
@@ -772,11 +803,90 @@ export class Lexer {
   }
 
   /**
-   * A name, `#xx` escapes decoded as pdf.js decodes them (Lexer.getName). Its extent is found first: it ends at
-   * white space, a delimiter or the end of data, whatever its escapes. A name written in at most MAX_NAME bytes
-   * is decoded from that slice; a longer one is outside the accepted form (see MAX_NAME).
+   * A number written in more than MAX_NUMBER_WRITTEN bytes, from `at`: outside the accepted form. Its extent is found
+   * (the time limit checked every SCAN_CHECK bytes), its value is not computed (NaN: never part of a reference),
+   * and it is odd and irregular, as a keyword longer than MAX_KEYWORD is. (A method of its own, so that the token
+   * read stays small.)
+   */
+  private longNumber(at: number, odd: { flag: boolean }): Token {
+    const end = numberEnd(this.bytes, at, () => this.work.checkpoint());
+    this.pos = end;
+    odd.flag = true;
+    return { k: NUM, v: Number.NaN, start: at, end, irregular: true };
+  }
+
+  /**
+   * A name, `#xx` escapes decoded as pdf.js decodes them (Lexer.getName). A short name, the usual kind, is built
+   * a character at a time as it is read: at most SHORT_NAME bytes as written (and so at most SHORT_NAME + 2
+   * characters), which is cheaper for a few bytes than a slice. A name that runs past SHORT_NAME bytes is read
+   * again by longerName, with the same rules.
    */
   private name(at: number): Token {
+    const b = this.bytes;
+    const CLASS = this.cls;
+    const special = (c: number | undefined): boolean => c === undefined || CLASS[c] !== 0;
+    let i = at + 1;
+    let out = '';
+    // A `#` not followed by two hex digits, or one that decodes to NUL: readers read the name differently.
+    let irregular = false;
+    // A byte above ASCII, written directly or by #xx: pypdf decodes name bytes as UTF-8, else GBK, else Latin-1, so
+    // that two keys other readers tell apart can be one for it (see dict).
+    let wide = false;
+    while (i < b.length && !special(b[i])) {
+      if (i - at > SHORT_NAME) return this.longerName(at);
+      const c = b[i];
+      i += 1;
+      if (c > 0x7e) wide = true;
+      // A control byte in a name (other than white space, which ends it): readers read it differently.
+      if (isControl(c)) irregular = true;
+      if (c !== 0x23) {
+        out += String.fromCharCode(c);
+        continue;
+      }
+      const c1 = b[i];
+      if (special(c1)) {
+        out += '#';
+        irregular = true;
+        break;
+      }
+      const x = hexDigit(c1);
+      if (x < 0) {
+        out += '#' + String.fromCharCode(c1);
+        irregular = true;
+        i += 1;
+        continue;
+      }
+      const c2 = b[i + 1];
+      const x2 = hexDigit(c2);
+      if (x2 < 0) {
+        out += '#' + String.fromCharCode(c1);
+        irregular = true;
+        i += 1;
+        if (special(c2)) break;
+        out += String.fromCharCode(c2);
+        i += 1;
+        continue;
+      }
+      if (x === 0 && x2 === 0) irregular = true;
+      const v = (x << 4) | x2;
+      if (v > 0x7e) wide = true;
+      out += String.fromCharCode(v);
+      i += 2;
+    }
+    // A name of more than 127 bytes once decoded: pdf.js warns as it reads it.
+    if (out.length > 127) irregular = true;
+    if (!this.qpdf && out.includes('\x0b')) this.ambiguous = true;
+    this.pos = i;
+    return { k: NAME, v: out, start: at, end: i, ...(irregular ? { irregular } : {}), ...(wide ? { wide } : {}) };
+  }
+
+  /**
+   * A name written in more than SHORT_NAME bytes, read again from `at` (its `/`). Its extent is found first: it ends
+   * at white space, a delimiter or the end of data, whatever its escapes. A name written in at most MAX_NAME bytes
+   * is decoded from that slice, with the same rules as `name`; a longer one is outside the accepted form (see
+   * MAX_NAME).
+   */
+  private longerName(at: number): Token {
     const b = this.bytes;
     const CLASS = this.cls;
     const special = (c: number | undefined): boolean => c === undefined || CLASS[c] !== 0;
