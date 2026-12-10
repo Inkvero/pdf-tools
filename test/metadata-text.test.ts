@@ -1,10 +1,15 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Text strings of the document information dictionary: how each form is decoded (literal and hex strings;
-// PDFDocEncoding, UTF-16BE, UTF-8).
+// Text strings of the document information dictionary and the XMP packet: how each form is decoded (literal
+// and hex strings; PDFDocEncoding, UTF-16BE, UTF-8), that readMetadata() gives a copy the caller may change,
+// and that a metadata text of 18.9 MB costs memory in proportion to it and never holds the event loop long.
 
-import { open } from '../src/index.ts';
+import { deflateSync } from 'node:zlib';
+import { open, type Metadata } from '../src/index.ts';
+import { invoiceXmp } from './support/attachments.ts';
+import { doc } from './support/build.ts';
+import { allowance, sample, slowdown } from './support/pace.ts';
 
 const bytes = (...parts: (string | Uint8Array | number[])[]): Uint8Array =>
   new Uint8Array(Buffer.concat(parts.map((p) => (typeof p === 'string' ? Buffer.from(p, 'latin1') : Buffer.from(p)))));
@@ -37,6 +42,10 @@ function file(objects: Uint8Array[], catalog = '', trailer = ''): Uint8Array {
 
 /** A file whose /Info /Title is the string token `token` (delimiters included). */
 const infoFile = (token: Uint8Array): Uint8Array => file([bytes('<< /Title ', token, ' >>')], '', '/Info 4 0 R');
+
+/** A file whose catalog /Metadata is a stream of `data` (with the further dictionary entries `dict`). */
+const xmpFile = (data: Uint8Array, dict = ''): Uint8Array =>
+  file([bytes(`<< /Type /Metadata /Subtype /XML ${dict} /Length ${data.length} >>\nstream\n`, data, '\nendstream')], '/Metadata 4 0 R');
 
 /** The /Title the library reads from string token `token`. */
 async function title(token: string | Uint8Array | number[]): Promise<string | undefined> {
@@ -207,3 +216,223 @@ describe('literal strings', () => {
     expect(text).toBe('\nA+\u0007xq()\\'.repeat(20_000));
   });
 });
+
+describe('readMetadata() returns a copy the caller may change', () => {
+  const info = '/Title (T) /Author (A) /Subject (S) /Keywords (K) /Creator (C) /Producer (P) /CreationDate (D:2026) /ModDate (D:2026) /Trapped /False';
+  const source = (): Uint8Array =>
+    doc({
+      catalog: '/Metadata 4 0 R',
+      objects: [
+        { num: 4, dict: '/Type /Metadata /Subtype /XML', stream: new Uint8Array(Buffer.from(invoiceXmp(), 'utf8')) },
+        { num: 5, body: `<< ${info} >>` },
+      ],
+      trailer: '/Info 5 0 R',
+    });
+
+  it('has the shape of Metadata, with an e-invoice and every information field', async () => {
+    const m = (await open(source())).readMetadata();
+    expect(Object.keys(m)).toEqual(['info', 'xmp', 'eInvoice']);
+    expect(Object.getPrototypeOf(m.info)).toBe(Object.prototype);
+    expect(Object.getPrototypeOf(m.eInvoice)).toBe(Object.prototype);
+    expect(m.info).toEqual({ Title: 'T', Author: 'A', Subject: 'S', Keywords: 'K', Creator: 'C', Producer: 'P', CreationDate: 'D:2026', ModDate: 'D:2026', Trapped: 'False' });
+    expect(m.eInvoice).toEqual({ schema: 'factur-x', documentType: 'INVOICE', documentFileName: 'factur-x.xml', version: '1.0', conformanceLevel: 'EN 16931' });
+    expect(typeof m.xmp).toBe('string');
+  });
+
+  it('a change at any level of one result leaves the next result and inspect() as they were', async () => {
+    const d = await open(source());
+    const before: Metadata = d.readMetadata();
+    const expected = JSON.parse(JSON.stringify(before)) as Metadata;
+    const inspection = d.inspect();
+    const first = d.readMetadata();
+    // Every level is an object of its own.
+    expect(first).not.toBe(before);
+    expect(first.info).not.toBe(before.info);
+    expect(first.eInvoice).not.toBe(before.eInvoice);
+    first.info.Title = 'changed';
+    delete first.info.Author;
+    (first.info as Record<string, string>).Extra = 'added';
+    first.eInvoice!.documentType = 'changed';
+    (first.eInvoice as unknown as Record<string, string>).extra = 'added';
+    first.xmp = 'changed';
+    (first as unknown as Record<string, unknown>).extra = 'added';
+    const second = d.readMetadata();
+    expect(second).toEqual(expected);
+    // The top level replaced whole, and the nested objects dropped.
+    const third = d.readMetadata();
+    third.info = {};
+    third.eInvoice = null;
+    expect(d.readMetadata()).toEqual(expected);
+    expect(d.inspect()).toEqual(inspection);
+  });
+
+  it('frozen results do not freeze what later calls return', async () => {
+    const d = await open(source());
+    const m = d.readMetadata();
+    Object.freeze(m.info);
+    Object.freeze(m.eInvoice);
+    const next = d.readMetadata();
+    next.info.Title = 'changed';
+    next.eInvoice!.version = '2.0';
+    expect(next.info.Title).toBe('changed');
+    expect(d.readMetadata().info.Title).toBe('T');
+  });
+
+  it('without metadata, gives fresh empty objects', async () => {
+    const d = await open(doc());
+    const m = d.readMetadata();
+    expect(m).toEqual({ info: {}, xmp: null, eInvoice: null });
+    m.info.Title = 'changed';
+    expect(d.readMetadata()).toEqual({ info: {}, xmp: null, eInvoice: null });
+  });
+});
+
+// ---- 18.9 MB of metadata text --------------------------------------------------------------------------------
+
+const R = 18_900_000;
+
+/**
+ * The bounds on the reference machine (see support/pace.ts). Measured with each shape on Apple silicon: the
+ * longest wait of the event loop 63 to 92 ms, the resident memory grown by at most 76 MB. 0.2.6, which built
+ * these texts a character at a time, fails every shape: waits of 246 to 934 ms, or 194 MB grown. The memory is
+ * the growth of this process, so it leaves out what the process held before and reuses.
+ */
+const GAP_MS = 120;
+const GREW_BYTES = 150e6;
+
+/** `unit` repeated to fill `n` bytes (whole units). */
+function repeated(unit: number[], n: number): Uint8Array {
+  const count = Math.floor(n / unit.length);
+  const out = new Uint8Array(count * unit.length);
+  out.set(unit);
+  for (let filled = unit.length; filled < out.length; filled *= 2) out.copyWithin(filled, 0, Math.min(filled, out.length - filled));
+  return out;
+}
+const ascii = (s: string): number[] => Array.from(s, (c) => c.charCodeAt(0));
+
+/** UTF-16BE with a byte order mark: `units` code units taken from 4,096 CJK ideographs, seeded. */
+function cjk(units: number): Uint8Array {
+  const out = new Uint8Array(2 + 2 * units);
+  out[0] = 0xfe;
+  out[1] = 0xff;
+  for (let i = 0, s = 0x2545f491; i < units; i += 1) {
+    s ^= s << 13;
+    s ^= s >>> 17;
+    s ^= s << 5;
+    const u = 0x4e00 + ((s >>> 0) % 4096);
+    out[2 + 2 * i] = u >> 8;
+    out[3 + 2 * i] = u & 0xff;
+  }
+  return out;
+}
+
+interface Shape {
+  name: string;
+  /** The file with about `n` bytes of text as written. */
+  make: (n: number) => Uint8Array;
+  /** What the decoded text is: its length, and its first and last characters. */
+  text: (m: Metadata) => string | null | undefined;
+  length: number;
+  first: string;
+  last: string;
+}
+
+const LONG: Shape[] = [
+  {
+    name: '/Info, PDFDocEncoding (0x80)',
+    make: (n) => infoFile(bytes('(', repeated([0x80], n), ')')),
+    text: (m) => m.info.Title, length: R, first: '•', last: '•',
+  },
+  {
+    name: '/Info, UTF-16BE literal',
+    make: (n) => infoFile(bytes('(\xfe\xff', repeated([0x00, 0x61], n), ')')),
+    text: (m) => m.info.Title, length: R / 2, first: 'a', last: 'a',
+  },
+  {
+    name: '/Info, hex',
+    make: (n) => infoFile(bytes('<', repeated(ascii('41'), n), '>')),
+    text: (m) => m.info.Title, length: R / 2, first: 'A', last: 'A',
+  },
+  {
+    name: '/Info, hex UTF-16BE',
+    make: (n) => infoFile(bytes('<FEFF', repeated(ascii('0041'), n), '>')),
+    text: (m) => m.info.Title, length: R / 4, first: 'A', last: 'A',
+  },
+  {
+    name: '/Info, escapes (\\n)',
+    make: (n) => infoFile(bytes('(', repeated(ascii('\\n'), n), ')')),
+    text: (m) => m.info.Title, length: R / 2, first: '\n', last: '\n',
+  },
+  {
+    name: '/Info, PDFDocEncoding octal escapes (\\200)',
+    make: (n) => infoFile(bytes('(', repeated(ascii('\\200'), n), ')')),
+    text: (m) => m.info.Title, length: R / 4, first: '•', last: '•',
+  },
+  {
+    name: 'XMP, UTF-16BE',
+    make: (n) => xmpFile(bytes([0xfe, 0xff], repeated([0x00, 0x61], n))),
+    text: (m) => m.xmp, length: R / 2, first: 'a', last: 'a',
+  },
+  {
+    name: 'XMP, Flate, inflating to 19,999,998 bytes of UTF-16BE CJK text',
+    make: (n) => xmpFile(new Uint8Array(deflateSync(cjk(n === R ? 9_999_998 : n >> 1), { level: 1 })), '/Filter /FlateDecode'),
+    // The first and the last of the seeded characters.
+    text: (m) => m.xmp, length: 9_999_998, first: '吺', last: '勽',
+  },
+];
+
+/**
+ * Opens `bytes`, calls inspect(), readMetadata() and readEmbeddedFiles(), and returns how long it took, the
+ * longest the event loop waited for a turn meanwhile, how much the resident memory grew at most, and the
+ * metadata read.
+ */
+async function measure(input: Uint8Array): Promise<{ ms: number; gap: number; grew: number; metadata: Metadata }> {
+  // From a collected heap, when the runner exposes gc: what earlier tests left is not counted as growth.
+  (globalThis as { gc?: () => void }).gc?.();
+  const base = process.memoryUsage().rss;
+  let peak = base;
+  let gap = 0;
+  let last = performance.now();
+  const timer = setInterval(() => {
+    const now = performance.now();
+    gap = Math.max(gap, now - last);
+    last = now;
+    peak = Math.max(peak, process.memoryUsage().rss);
+  }, 1);
+  const start = performance.now();
+  let metadata: Metadata;
+  try {
+    const d = await open(input);
+    d.inspect();
+    metadata = d.readMetadata();
+    d.readEmbeddedFiles();
+    peak = Math.max(peak, process.memoryUsage().rss);
+  } finally {
+    clearInterval(timer);
+  }
+  const end = performance.now();
+  return { ms: end - start, gap: Math.max(gap, end - last), grew: Math.max(0, peak - base), metadata };
+}
+
+describe('a metadata text of 18.9 MB: memory in proportion, the event loop never held long', () => {
+  for (const shape of LONG) {
+    it(shape.name, async () => {
+      // A file of the same shape and 1 MB first, so that what is measured is the work on 18.9 MB, not the first
+      // run of the code before the engine has optimised it (which a test worker shows more than a Node process).
+      await measure(shape.make(1_000_000));
+      let input: Uint8Array | undefined = shape.make(R);
+      expect(input.length).toBeLessThanOrEqual(20_000_000);
+      const before = sample();
+      const r = await measure(input);
+      const factor = slowdown([...before, ...sample()]);
+      input = undefined;
+      const text = shape.text(r.metadata);
+      expect(text?.length).toBe(shape.length);
+      expect(text?.[0]).toBe(shape.first);
+      expect(text?.[text.length - 1]).toBe(shape.last);
+      expect(r.gap).toBeLessThan(allowance(GAP_MS, factor, 300));
+      expect(r.grew).toBeLessThan(GREW_BYTES);
+    });
+  }
+});
+
