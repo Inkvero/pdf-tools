@@ -70,7 +70,9 @@ function hexDigit(c: number | undefined): number {
 
 /**
  * The value of a number token as pdf.js reads it (Lexer.getNumber), or NaN when pdf.js would refuse it. With
- * `cap`, a token that runs past `cap` bytes is not read further: its end is then -1 (see numberEnd).
+ * `cap`, a token longer than `cap` bytes is not read further: its end is then -1 (see numberEnd). The loops stop
+ * as soon as they pass the cap; the length of the whole token is checked once more where it ends, since its last
+ * byte may be the last one a loop reads (the end of the data, or line ends after a sign).
  */
 export function pdfNumber(bytes: Uint8Array, at: number, cap = Infinity): { value: number; end: number } {
   let i = at;
@@ -93,6 +95,7 @@ export function pdfNumber(bytes: Uint8Array, at: number, cap = Infinity): { valu
     ch = bytes[++i];
   }
   if (ch === undefined || ch < 0x30 || ch > 0x39) {
+    if (i - at > cap) return { value: Number.NaN, end: -1 };
     // pdf.js's isWhiteSpace here is SP, HT, CR and LF only (not NUL or FF).
     if (ch === undefined || ch === 0x20 || ch === 0x09 || ch === 0x0d || ch === 0x0a || ch === 0x28 || ch === 0x3c) return { value: 0, end: i };
     return { value: Number.NaN, end: i };
@@ -111,6 +114,7 @@ export function pdfNumber(bytes: Uint8Array, at: number, cap = Infinity): { valu
       break;
     }
   }
+  if (i - at > cap) return { value: Number.NaN, end: -1 };
   if (divideBy !== 0) value /= divideBy;
   return { value: sign * value, end: i };
 }

@@ -121,6 +121,18 @@ describe('a name written in more than 4,096 bytes is a token without its value',
     expect(big.end).toBe(1 + 150_000);
   });
 
+  it('4,097 bytes as written at the end of the data, with or without an escape at the edge', () => {
+    for (const written of [longName(CAP + 1), `/${'a'.repeat(CAP - 2)}#41`, `/${'a'.repeat(CAP - 1)}#4`, `/${'a'.repeat(CAP)}#`]) {
+      const r = read(written);
+      expect(r.odd, written.slice(-4)).toBe(true);
+      expect(nameOf(r.value)).toHaveLength(CAP + 1);
+    }
+    for (const written of [longName(CAP), `/${'a'.repeat(CAP - 3)}#41`, `/${'a'.repeat(CAP - 1)}#`]) {
+      const r = read(written);
+      expect(r.odd, written.slice(-4)).toBe(false);
+    }
+  });
+
   it('ends where any name ends: white space, a delimiter or the end of data', () => {
     const r = read(`[${longName(10_000)}/b ${longName(10_000)}(x)]`);
     const items = r.value as PdfValue[];
@@ -177,6 +189,25 @@ describe('a number written in at most 4,096 bytes is read as before; a longer on
       expect(Number.isNaN(r.value)).toBe(true);
       expect(r.valueEnd).toBe(written.length);
     }
+  });
+
+  it('4,097 bytes as written, whatever ends it: the end of data, or a sign and line ends without a digit', () => {
+    // The last byte of the token is the last one read: the end of the data, or the byte that ends the line ends.
+    const atEnd = read('7'.repeat(CAP + 1));
+    expect(atEnd.odd).toBe(true);
+    expect(Number.isNaN(atEnd.value)).toBe(true);
+    expect(atEnd.valueEnd).toBe(CAP + 1);
+    const signOnly = read(`[-${'\n'.repeat(CAP)} ]`);
+    expect(signOnly.odd).toBe(true);
+    expect((signOnly.value as PdfValue[]).map(shown)).toEqual(['NaN']);
+    const pointOnly = read(`[+${'\r'.repeat(CAP - 1)}. ]`);
+    expect(pointOnly.odd).toBe(true);
+    expect((pointOnly.value as PdfValue[]).map(shown)).toEqual(['NaN']);
+    // One byte less: read as before.
+    expect(read('7'.repeat(CAP)).value).toBe(Number.POSITIVE_INFINITY);
+    const shorter = read(`[-${'\n'.repeat(CAP - 1)} ]`);
+    expect(shorter.odd).toBe(false);
+    expect((shorter.value as PdfValue[]).map(shown)).toEqual(['0']);
   });
 
   it('ends where pdf.js ends it: a second point, or any byte that cannot continue it', () => {
@@ -258,6 +289,16 @@ describe('at the edge of the accepted form, in a file', () => {
     }
   }
 
+  it('the last member of an object stream whose data ends on the token: 4,096 bytes read as before, 4,097 repaired', async () => {
+    // Data `5 0 <token>`, with nothing after the token.
+    const stream = (token: string) => doc({ objects: [{ num: 6, dict: '/Type /ObjStm /N 1 /First 4', stream: `5 0 ${token}` }] });
+    const before = { repaired: false, unresolved: 0, pages: 1, complete: false };
+    for (const token of [(n: number) => `${'0'.repeat(n - 1)}1`, (n: number) => longName(n)]) {
+      expect(await summary(stream(token(CAP)))).toEqual(before);
+      expect(await summary(stream(token(CAP + 1)))).toEqual({ ...before, repaired: true, unresolved: 1 });
+    }
+  });
+
   it('two definitions of the catalog that differ only after the first 4,097 bytes of a name are both unresolved', async () => {
     const prefix = 'n'.repeat(CAP + 1);
     const catalog = (value: string) => ({ num: 1, body: `<< /Type /Catalog /Pages 2 0 R /Extra ${value} >>` });
@@ -335,12 +376,12 @@ async function settle(bytes: Uint8Array, options?: OpenOptions): Promise<{ ms: n
 
 /** Files of about 19 MB, most of it one name, number or string. */
 const SHAPES: { name: string; make: () => Uint8Array; abort?: true }[] = [
-  { name: 'a name as a key', make: () => PLACES[2].file(longName(BIG)), abort: true },
+  { name: 'a name as a key', make: () => PLACES[2].file(longName(BIG)) },
   { name: 'a name of bytes above ASCII as a value', make: () => PLACES[1].file(longName(BIG, '\xe9')) },
   { name: 'a name of #xx escapes in an object stream', make: () => PLACES[3].file(longName(BIG / 3, '#41')) },
   { name: 'a name of bad escapes as a whole object', make: () => PLACES[0].file(longName(BIG / 3, '#zz')) },
   { name: 'a name with a vertical tab, as a key (read twice)', make: () => PLACES[2].file(`${longName(BIG / 2)}\x0b${'a'.repeat(BIG / 2)}`) },
-  { name: 'a number in an object stream', make: () => PLACES[3].file('1'.repeat(BIG)), abort: true },
+  { name: 'a number in an object stream', make: () => PLACES[3].file('1'.repeat(BIG)) },
   { name: 'a real number as a whole object', make: () => PLACES[0].file(`1.${'1'.repeat(BIG)}`) },
   { name: 'a literal string of escapes readers read differently, as a value', make: () => PLACES[1].file(`(${'\\q'.repeat(BIG / 2)})`) },
   {
@@ -349,6 +390,14 @@ const SHAPES: { name: string; make: () => Uint8Array; abort?: true }[] = [
     make: () => {
       const base = Buffer.from(doc()).toString('latin1');
       return latin1(`${base}${'%trailer\n'.repeat(10)}${longName(BIG)}\n`);
+    },
+  },
+  {
+    name: 'a number after ten trailer keywords in comments (read again for each)',
+    abort: true,
+    make: () => {
+      const base = Buffer.from(doc()).toString('latin1');
+      return latin1(`${base}${'%trailer\n'.repeat(10)}${'1'.repeat(BIG)}\n`);
     },
   },
 ];
@@ -367,21 +416,23 @@ describe('a name, a number or a string of 19 MB costs about what the file does',
     });
   }
 
+  // (Files that take several times 100 ms, so that the abort and the time limit always fall during the call.)
   for (const shape of SHAPES.filter((x) => x.abort)) {
     it(`${shape.name}: an abort at 100 ms and timeoutMs 100 both settle the call within 150 ms`, async () => {
       const bytes = shape.make();
       const before = sample();
       const controller = new AbortController();
-      let abortedAt = 0;
-      const timer = setTimeout(() => {
-        abortedAt = performance.now();
-        controller.abort();
-      }, 100);
+      // Lateness counts from when the abort was due, not from when its timer ran: a call that holds the event loop
+      // delays the timer too.
+      const due = performance.now() + 100;
+      const timer = setTimeout(() => controller.abort(), 100);
       const aborted = await settle(bytes, { signal: controller.signal });
       clearTimeout(timer);
       const timed = await settle(bytes, { limits: { timeoutMs: 100 } });
       const factor = slowdown([...before, ...sample()]);
-      if (abortedAt > 0) expect(aborted.end - abortedAt).toBeLessThan(allowance(150, factor, 300));
+      expect(aborted.error?.code).toBe('ABORTED');
+      expect(aborted.end - due).toBeLessThan(allowance(150, factor, 300));
+      expect(timed.error?.code).toBe('TIMEOUT');
       expect(timed.ms).toBeLessThan(100 + allowance(150, factor, 300));
     });
   }
