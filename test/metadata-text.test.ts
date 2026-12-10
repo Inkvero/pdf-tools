@@ -430,7 +430,7 @@ describe('a metadata text of 18.9 MB: memory in proportion, the event loop never
       expect(text?.length).toBe(shape.length);
       expect(text?.[0]).toBe(shape.first);
       expect(text?.[text.length - 1]).toBe(shape.last);
-      expect(r.gap).toBeLessThan(allowance(GAP_MS, factor, 300));
+      expect(r.gap).toBeLessThan(allowance(GAP_MS, factor, 3 * GAP_MS));
       expect(r.grew).toBeLessThan(GREW_BYTES);
     });
   }

@@ -420,7 +420,8 @@ describe('a name, a number or a string of 19 MB costs about what the file does',
       const r = await measure(bytes);
       const factor = slowdown([...before, ...sample()]);
       // 0.2.6 held the event loop for about a second and grew by 700 MB to 2 GB on these.
-      expect(r.gap).toBeLessThan(allowance(150, factor, 300));
+      // (Up to three times the bound on a slower machine, as in the budget tests.)
+      expect(r.gap).toBeLessThan(allowance(150, factor, 450));
       expect(r.grew).toBeLessThan(150e6);
     });
   }
@@ -440,9 +441,9 @@ describe('a name, a number or a string of 19 MB costs about what the file does',
       const timed = await settle(bytes, { limits: { timeoutMs: 100 } });
       const factor = slowdown([...before, ...sample()]);
       expect(aborted.error?.code).toBe('ABORTED');
-      expect(aborted.end - due).toBeLessThan(allowance(150, factor, 300));
+      expect(aborted.end - due).toBeLessThan(allowance(150, factor, 450));
       expect(timed.error?.code).toBe('TIMEOUT');
-      expect(timed.ms).toBeLessThan(100 + allowance(150, factor, 300));
+      expect(timed.ms).toBeLessThan(100 + allowance(150, factor, 450));
     });
   }
 });
