@@ -202,6 +202,29 @@ describe('a number written in at most 4,096 bytes is read as before; a longer on
   });
 });
 
+describe('a literal string with escapes readers read differently, many of them', () => {
+  /** The readings of the string at each offset of `at` in `source`, in that order, by one lexer. */
+  const irregularAt = (source: string, at: number[]): boolean[] => {
+    const lexer = new Lexer(latin1(source), new Work({ ...DEFAULT_LIMITS }, undefined));
+    return at.map((i) => lexer.valueAt(i).irregular === true);
+  };
+
+  it('a string holds such an escape when one stands inside it, wherever the read starts, as before', () => {
+    // (a \q (b) c \q (d \q) e): the outer string and (d \q) hold one, (b) does not.
+    const source = '(a\\q(b)c\\q(d\\q)e)';
+    const opens = [0, 4, 10];
+    expect(irregularAt(source, opens)).toEqual([true, false, true]);
+    expect(irregularAt(source, [...opens].reverse())).toEqual([true, false, true]);
+    expect(irregularAt(source, [4, 0, 10])).toEqual([false, true, true]);
+  });
+
+  it('a read that starts at an escaped parenthesis sees the escapes after it only', () => {
+    // (x \q \( y \q), without the spaces: read from the escaped `(`, it holds the second \q; without that one, none.
+    expect(irregularAt('(x\\q\\(y\\q)', [0, 5])).toEqual([true, true]);
+    expect(irregularAt('(x\\q\\(y)', [0, 5])).toEqual([true, false]);
+  });
+});
+
 /** Where a token stands in a one-page document. */
 const PLACES: { name: string; file: (token: string) => Uint8Array; key?: boolean }[] = [
   { name: 'as a whole object', file: (t) => doc({ objects: [{ num: 4, body: t }] }) },
@@ -310,7 +333,7 @@ async function settle(bytes: Uint8Array, options?: OpenOptions): Promise<{ ms: n
   }
 }
 
-/** Files of about 19 MB, most of it one name or number. */
+/** Files of about 19 MB, most of it one name, number or string. */
 const SHAPES: { name: string; make: () => Uint8Array; abort?: true }[] = [
   { name: 'a name as a key', make: () => PLACES[2].file(longName(BIG)), abort: true },
   { name: 'a name of bytes above ASCII as a value', make: () => PLACES[1].file(longName(BIG, '\xe9')) },
@@ -319,6 +342,7 @@ const SHAPES: { name: string; make: () => Uint8Array; abort?: true }[] = [
   { name: 'a name with a vertical tab, as a key (read twice)', make: () => PLACES[2].file(`${longName(BIG / 2)}\x0b${'a'.repeat(BIG / 2)}`) },
   { name: 'a number in an object stream', make: () => PLACES[3].file('1'.repeat(BIG)), abort: true },
   { name: 'a real number as a whole object', make: () => PLACES[0].file(`1.${'1'.repeat(BIG)}`) },
+  { name: 'a literal string of escapes readers read differently, as a value', make: () => PLACES[1].file(`(${'\\q'.repeat(BIG / 2)})`) },
   {
     name: 'a name after ten trailer keywords in comments (read again for each)',
     abort: true,
@@ -329,7 +353,7 @@ const SHAPES: { name: string; make: () => Uint8Array; abort?: true }[] = [
   },
 ];
 
-describe('a name or a number of 19 MB costs about what the file does', () => {
+describe('a name, a number or a string of 19 MB costs about what the file does', () => {
   for (const shape of SHAPES) {
     it(`${shape.name}: the event loop never held long, memory well below the default budget`, async () => {
       const bytes = shape.make();

@@ -589,7 +589,12 @@ export class Lexer {
   private closes: Int32Array | undefined;
   /** The last hex string scanned: no `>` lies between its start and its end; `bad`, its last character that is neither a hex digit nor white space (-1: none). */
   private lastHex = { start: -1, end: -1, bad: -1 };
-  /** Where the string scans found an escape readers read differently, in order once sorted. */
+  /**
+   * Where the string scans found an escape readers read differently, in order: of the escapes between two
+   * parentheses (escaped ones included), only the first. A string starts at a `(` (a read inside another string
+   * may start at an escaped one) and ends at a `)`, so it holds all of them or none. At most one entry per
+   * parenthesis, however many escapes the data holds.
+   */
   private escapes: number[] = [];
   /** How far string scans have noted escapes: each escape is noted once, in order, so the list stays sorted. */
   private escapesTo = 0;
@@ -866,16 +871,23 @@ export class Lexer {
     // closes[at]: the closing parenthesis plus one, or the length of the data plus one when it never closes.
     let end = this.closes && this.closes[at] > 0 ? this.closes[at] - 1 : -1;
     if (end < 0) {
+      // The parentheses still open: at most one entry per `(` of the data (the nested-parentheses case in
+      // SECURITY.md).
       const open: number[] = [];
+      // The last parenthesis seen, escaped or not: an escape is noted only when none was noted since (see escapes).
+      let paren = at;
       let checked = at;
       for (let i = at; i < b.length; i += 1) {
         const c = b[i];
         if (c === 0x5c) {
-          if (i >= this.escapesTo && escapeIrregular(b, i)) this.escapes.push(i);
+          if (i >= this.escapesTo && !(this.escapes.length > 0 && this.escapes[this.escapes.length - 1] > paren) && escapeIrregular(b, i)) this.escapes.push(i);
+          if (b[i + 1] === 0x28 || b[i + 1] === 0x29) paren = i + 1;
           i += 1;
         } else if (c === 0x28) {
           open.push(i);
+          paren = i;
         } else if (c === 0x29) {
+          paren = i;
           const o = open.pop()!;
           if (open.length === 0) {
             end = i;

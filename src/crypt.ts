@@ -89,7 +89,8 @@ const PDFDOC: Record<string, number> = {
 /** Password bytes: PDFDocEncoding, at most 32 bytes (R2 to R4); UTF-8 after NFKC (standing in for SASLprep), at most 127 bytes (R5, R6). */
 function passwordBytes(pw: string, revision: number): Uint8Array {
   if (revision >= 5) return new Uint8Array(Buffer.from(pw.normalize('NFKC'), 'utf8')).subarray(0, 127);
-  return Uint8Array.from([...pw].slice(0, 32), (c) => PDFDOC[c] ?? (c.charCodeAt(0) < 256 ? c.charCodeAt(0) : 0x3f));
+  // (The first 32 characters lie within the first 64 code units: the rest of a long password is never split.)
+  return Uint8Array.from([...pw.slice(0, 64)].slice(0, 32), (c) => PDFDOC[c] ?? (c.charCodeAt(0) < 256 ? c.charCodeAt(0) : 0x3f));
 }
 
 /** Algorithm 2: the file key from a user password (R2 to R4). `n` is the key length in bytes. */
