@@ -161,25 +161,29 @@ function numberEnd(bytes: Uint8Array, at: number, step: () => void): number {
 /** Whether a byte can start a number token, as pdf.js's lexer reads it. */
 export const isNumberStart = (c: number | undefined): boolean => c !== undefined && ((c >= 0x30 && c <= 0x39) || c === 0x2b || c === 0x2d || c === 0x2e);
 
-/** The bytes of a literal string, decoded as pdf.js decodes them (Lexer.getString). */
+/**
+ * The bytes of a literal string, decoded as pdf.js decodes them (Lexer.getString). Without a backslash this is
+ * `raw` itself, a view of the file's bytes: callers only read string bytes.
+ */
 function decodeString(raw: Uint8Array): Uint8Array {
-  // Without a backslash the bytes are the string.
-  if (raw.indexOf(0x5c) < 0) return raw.slice();
-  const out: number[] = [];
+  if (raw.indexOf(0x5c) < 0) return raw;
+  // No escape decodes to more bytes than it is written in, so the result fits in as many bytes as `raw`.
+  const out = new Uint8Array(raw.length);
+  let n = 0;
   for (let i = 0; i < raw.length; i += 1) {
     const c = raw[i];
     if (c !== 0x5c) {
-      out.push(c);
+      out[n++] = c;
       continue;
     }
     const e = raw[++i];
     if (e === undefined) break;
     switch (e) {
-      case 0x6e: out.push(0x0a); break;
-      case 0x72: out.push(0x0d); break;
-      case 0x74: out.push(0x09); break;
-      case 0x62: out.push(0x08); break;
-      case 0x66: out.push(0x0c); break;
+      case 0x6e: out[n++] = 0x0a; break;
+      case 0x72: out[n++] = 0x0d; break;
+      case 0x74: out[n++] = 0x09; break;
+      case 0x62: out[n++] = 0x08; break;
+      case 0x66: out[n++] = 0x0c; break;
       case 0x0d:
         if (raw[i + 1] === 0x0a) i += 1;
         break;
@@ -192,13 +196,13 @@ function decodeString(raw: Uint8Array): Uint8Array {
             x = (x << 3) + (raw[++i] & 0x0f);
             if (raw[i + 1] >= 0x30 && raw[i + 1] <= 0x37) x = (x << 3) + (raw[++i] & 0x0f);
           }
-          out.push(x & 0xff);
+          out[n++] = x & 0xff;
         } else {
-          out.push(e);
+          out[n++] = e;
         }
     }
   }
-  return new Uint8Array(out);
+  return out.subarray(0, n);
 }
 
 /** Whether a hex string holds a character that is neither a hex digit nor white space (pdf.js skips it, qpdf does not). */
@@ -304,19 +308,21 @@ export function digitsOnly(b: Uint8Array, start: number, end: number): boolean {
 
 /** The bytes of a hex string, decoded as pdf.js decodes them: other characters ignored, an odd digit padded. */
 function decodeHex(raw: Uint8Array): Uint8Array {
-  const out: number[] = [];
+  // Two digits make a byte and a last odd one a byte of its own: at most half the written length, rounded up.
+  const out = new Uint8Array((raw.length + 1) >> 1);
+  let n = 0;
   let first = -1;
-  for (const c of raw) {
-    const d = hexDigit(c);
+  for (let i = 0; i < raw.length; i += 1) {
+    const d = hexDigit(raw[i]);
     if (d < 0) continue;
     if (first < 0) first = d;
     else {
-      out.push((first << 4) | d);
+      out[n++] = (first << 4) | d;
       first = -1;
     }
   }
-  if (first >= 0) out.push(first << 4);
-  return new Uint8Array(out);
+  if (first >= 0) out[n++] = first << 4;
+  return out.subarray(0, n);
 }
 
 /** How many occurrences of the spellings of an end of stream data are looked at in one step of the search. */

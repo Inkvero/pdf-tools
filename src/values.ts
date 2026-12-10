@@ -23,6 +23,7 @@ export class PdfString {
     this.check = irregular;
     this.written = written;
   }
+  /** The decoded bytes. They may be a view of the file's own bytes: read them, never change them. */
   bytes(): Uint8Array {
     return this.decode();
   }
