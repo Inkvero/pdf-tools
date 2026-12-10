@@ -12,6 +12,7 @@
 
 import { writeSync } from 'node:fs';
 import { PdfToolsError } from '../src/index.ts';
+import { PdfRef } from '../src/values.ts';
 import { DEFAULT_LIMITS } from '../src/options.ts';
 import type { Reader } from '../src/reader.ts';
 import { Work } from '../src/work.ts';
@@ -119,6 +120,18 @@ describe('streams whose /N and /First refer to objects with many definitions', (
       expect(ms).toBeLessThan(bound);
     });
   }
+});
+
+describe('one walk through the definitions of an object', () => {
+  it('counts each definition at most once, however many paths reach it', () => {
+    // Object 5 refers to about 70 objects, each of which refers to the same 70 objects: about 5 000 definitions,
+    // each reached by about 70 paths.
+    const reader = readerBeforeObjectStreams(longestWalk('paths', 5_000));
+    const cost = { n: 0 };
+    reader.numbers(new PdfRef(5, 0), cost);
+    expect(cost.n).toBeGreaterThan(4_900);
+    expect(cost.n).toBeLessThanOrEqual(reader.defs.length);
+  });
 });
 
 describe('a member of an object stream: a turn between its value and the rest of its slot', () => {
