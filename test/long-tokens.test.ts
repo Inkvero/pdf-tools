@@ -1,11 +1,11 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Names of any length. A name written in at most 4,096 bytes is read as before; a longer one is outside the
-// accepted form: it is read as a token without its value, the object holding it counts as unresolved and the
-// file as repaired, and such a name is never a dictionary key and equals no other name. Whatever the length,
-// reading one costs time and memory in proportion to the file, gives the event loop its turns, and honours an
-// abort and the time limit. The time bounds are those of the reference machine; a
+// Names and numbers of any length. A name or a number written in at most 4,096 bytes is read as before; a
+// longer one is outside the accepted form: it is read as a token without its value, the object holding it
+// counts as unresolved and the file as repaired, and such a name is never a dictionary key and equals no other
+// name. Whatever the length, reading one costs time and memory in proportion to the file, gives the event loop
+// its turns, and honours an abort and the time limit. The time bounds are those of the reference machine; a
 // slower machine (see support/pace.ts) gets proportionally more, up to a ceiling.
 
 import { inspect, open, PdfToolsError, type OpenOptions } from '../src/index.ts';
@@ -16,7 +16,7 @@ import { Work } from '../src/work.ts';
 import { appendUpdate, doc, latin1 } from './support/build.ts';
 import { allowance, sample, slowdown } from './support/pace.ts';
 
-/** The longest name, as written, that is read with its value. */
+/** The longest name and number, as written, that are read with their value. */
 const CAP = 4096;
 
 /** One reading of the value written as `source` (Latin-1), with the default limits unless others are given. */
@@ -158,6 +158,50 @@ describe('a name written in more than 4,096 bytes is a token without its value',
   });
 });
 
+describe('a number written in at most 4,096 bytes is read as before; a longer one has no value', () => {
+  it('exactly 4,096 bytes as written: its value', () => {
+    expect(read(`${'0'.repeat(CAP - 1)}7`).value).toBe(7);
+    expect(read(`-${'0'.repeat(CAP - 2)}7`).value).toBe(-7);
+    expect(read(`${'0'.repeat(CAP - 3)}1.5`).value).toBe(1.5);
+    expect(read('1'.repeat(CAP)).value).toBe(Number.POSITIVE_INFINITY);
+    const r = read(`${'0'.repeat(CAP - 1)}7`);
+    expect(r.odd).toBe(false);
+    expect(r.irregular).toBeUndefined();
+  });
+
+  it('4,097 bytes as written: odd and irregular, no value', () => {
+    for (const written of [`${'0'.repeat(CAP)}7`, `-${'0'.repeat(CAP - 1)}7`, `${'0'.repeat(CAP - 2)}1.5`, `-\n${'\n'.repeat(CAP)}5`]) {
+      const r = read(`${written} `);
+      expect(r.odd, JSON.stringify(written.slice(0, 4))).toBe(true);
+      expect(r.irregular).toBe(true);
+      expect(Number.isNaN(r.value)).toBe(true);
+      expect(r.valueEnd).toBe(written.length);
+    }
+  });
+
+  it('ends where pdf.js ends it: a second point, or any byte that cannot continue it', () => {
+    const r = read(`[${'1'.repeat(10_000)}.5.5 ${'2'.repeat(10_000)}-3/x]`);
+    const items = r.value as PdfValue[];
+    expect(items.length).toBe(4);
+    expect(items[1]).toBe(0.5);
+    expect(nameOf(items[3])).toBe('x');
+    expect(r.odd).toBe(true);
+  });
+
+  it('is never part of a reference, as number or as generation', () => {
+    const asNumber = read(`[${'0'.repeat(CAP)}1 0 R]`).value as PdfValue[];
+    expect(asNumber.map(shown)).toEqual(['NaN', '0', 'R']);
+    const asGeneration = read(`[1 ${'0'.repeat(CAP + 1)} R]`).value as PdfValue[];
+    expect(asGeneration.map(shown)).toEqual(['1', 'NaN', 'R']);
+  });
+
+  it('honours the time limit and an abort while it is scanned', () => {
+    const number = '1'.repeat(3 << 20);
+    expect(() => read(number, { timeoutMs: 0 })).toThrow(expect.objectContaining({ code: 'TIMEOUT' }));
+    expect(() => read(number, {}, AbortSignal.abort())).toThrow(expect.objectContaining({ code: 'ABORTED' }));
+  });
+});
+
 /** Where a token stands in a one-page document. */
 const PLACES: { name: string; file: (token: string) => Uint8Array; key?: boolean }[] = [
   { name: 'as a whole object', file: (t) => doc({ objects: [{ num: 4, body: t }] }) },
@@ -177,7 +221,9 @@ describe('at the edge of the accepted form, in a file', () => {
     for (const [kind, token] of [
       ['name', (n: number) => longName(n)],
       ['name with #xx', (n: number) => `/${'a'.repeat(n - 3)}#41`],
+      ['number', (n: number) => `${'0'.repeat(n - 1)}1`],
     ] as const) {
+      if (place.key && kind === 'number') continue;
       it(`a ${kind} ${place.name}: 4,096 bytes read as before, 4,097 repaired with that object unresolved`, async () => {
         // As 0.2.6 describes these files, at 4,096 and at 4,097 bytes alike (a name over 127 bytes, and a number
         // not in its plain form, leave the embedded files report incomplete).
@@ -264,13 +310,15 @@ async function settle(bytes: Uint8Array, options?: OpenOptions): Promise<{ ms: n
   }
 }
 
-/** Files of about 19 MB, most of it one name. */
+/** Files of about 19 MB, most of it one name or number. */
 const SHAPES: { name: string; make: () => Uint8Array; abort?: true }[] = [
   { name: 'a name as a key', make: () => PLACES[2].file(longName(BIG)), abort: true },
   { name: 'a name of bytes above ASCII as a value', make: () => PLACES[1].file(longName(BIG, '\xe9')) },
   { name: 'a name of #xx escapes in an object stream', make: () => PLACES[3].file(longName(BIG / 3, '#41')) },
   { name: 'a name of bad escapes as a whole object', make: () => PLACES[0].file(longName(BIG / 3, '#zz')) },
   { name: 'a name with a vertical tab, as a key (read twice)', make: () => PLACES[2].file(`${longName(BIG / 2)}\x0b${'a'.repeat(BIG / 2)}`) },
+  { name: 'a number in an object stream', make: () => PLACES[3].file('1'.repeat(BIG)), abort: true },
+  { name: 'a real number as a whole object', make: () => PLACES[0].file(`1.${'1'.repeat(BIG)}`) },
   {
     name: 'a name after ten trailer keywords in comments (read again for each)',
     abort: true,
@@ -281,7 +329,7 @@ const SHAPES: { name: string; make: () => Uint8Array; abort?: true }[] = [
   },
 ];
 
-describe('a name of 19 MB costs about what the file does', () => {
+describe('a name or a number of 19 MB costs about what the file does', () => {
   for (const shape of SHAPES) {
     it(`${shape.name}: the event loop never held long, memory well below the default budget`, async () => {
       const bytes = shape.make();

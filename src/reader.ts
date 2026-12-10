@@ -1749,7 +1749,9 @@ export class Reader {
         // Anything but white space after the value in its slot: pdf.js ignores it, MuPDF fails on the stream (a
         // top-level object would lack its `endobj`).
         if (r.valueEnd <= slotEnd && !spaceOnly(data, r.valueEnd, slotEnd)) irregular = true;
-        digits = typeof value === 'number' && digitsOnly(data, skipSpace(data, offset), r.valueEnd);
+        // (A number written in more than 4,096 bytes has no value, NaN, and is not walked again; a number written
+        // in digits only always has one.)
+        digits = typeof value === 'number' && !Number.isNaN(value) && digitsOnly(data, skipSpace(data, offset), r.valueEnd);
         plain = r.form >= 0 && r.form <= MAX_COMMENTS;
       } catch (error) {
         if (error instanceof PdfToolsError) throw error;

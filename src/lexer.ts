@@ -42,6 +42,8 @@ const SCAN_CHECK = 1 << 20;
  * odd and irregular, without its value (no real file comes near it; the longest names seen are a few dozen bytes).
  */
 const MAX_NAME = 4096;
+/** The longest number, as written (signs and points included), in the accepted form; a longer one is read the same way, without its value. */
+const MAX_NUMBER_WRITTEN = 4096;
 
 /** Whether `name` is the value of a name written in more than MAX_NAME bytes (it holds MAX_NAME + 1 bytes; a name of the accepted form decodes to at most MAX_NAME). */
 const isLongName = (name: string): boolean => name.length > MAX_NAME;
@@ -65,8 +67,11 @@ function hexDigit(c: number | undefined): number {
   return -1;
 }
 
-/** The value of a number token as pdf.js reads it (Lexer.getNumber), or NaN when pdf.js would refuse it. */
-export function pdfNumber(bytes: Uint8Array, at: number): { value: number; end: number } {
+/**
+ * The value of a number token as pdf.js reads it (Lexer.getNumber), or NaN when pdf.js would refuse it. With
+ * `cap`, a token that runs past `cap` bytes is not read further: its end is then -1 (see numberEnd).
+ */
+export function pdfNumber(bytes: Uint8Array, at: number, cap = Infinity): { value: number; end: number } {
   let i = at;
   let ch = bytes[i];
   let sign = 1;
@@ -78,7 +83,10 @@ export function pdfNumber(bytes: Uint8Array, at: number): { value: number; end: 
   } else if (ch === 0x2b) {
     ch = bytes[++i];
   }
-  while (ch === 0x0a || ch === 0x0d) ch = bytes[++i];
+  while (ch === 0x0a || ch === 0x0d) {
+    if (i - at > cap) return { value: Number.NaN, end: -1 };
+    ch = bytes[++i];
+  }
   if (ch === 0x2e) {
     divideBy = 10;
     ch = bytes[++i];
@@ -90,6 +98,7 @@ export function pdfNumber(bytes: Uint8Array, at: number): { value: number; end: 
   }
   let value = ch - 0x30;
   for (i += 1; i < bytes.length; i += 1) {
+    if (i - at > cap) return { value: Number.NaN, end: -1 };
     const c = bytes[i];
     if (c >= 0x30 && c <= 0x39) {
       if (divideBy !== 0) divideBy *= 10;
@@ -103,6 +112,49 @@ export function pdfNumber(bytes: Uint8Array, at: number): { value: number; end: 
   }
   if (divideBy !== 0) value /= divideBy;
   return { value: sign * value, end: i };
+}
+
+/**
+ * Where the number token at `at` ends, as pdfNumber finds it, without its value; `step` is called every
+ * SCAN_CHECK bytes (the time limit).
+ */
+function numberEnd(bytes: Uint8Array, at: number, step: () => void): number {
+  let i = at;
+  let ch = bytes[i];
+  let point = false;
+  let checked = at;
+  if (ch === 0x2d) {
+    ch = bytes[++i];
+    if (ch === 0x2d) ch = bytes[++i];
+  } else if (ch === 0x2b) {
+    ch = bytes[++i];
+  }
+  while (ch === 0x0a || ch === 0x0d) {
+    ch = bytes[++i];
+    if (i - checked >= SCAN_CHECK) {
+      step();
+      checked = i;
+    }
+  }
+  if (ch === 0x2e) {
+    point = true;
+    ch = bytes[++i];
+  }
+  if (ch === undefined || ch < 0x30 || ch > 0x39) return i;
+  for (i += 1; i < bytes.length; i += 1) {
+    const c = bytes[i];
+    if (c === 0x2e) {
+      if (point) break;
+      point = true;
+    } else if ((c < 0x30 || c > 0x39) && c !== 0x2d) {
+      break;
+    }
+    if (i - checked >= SCAN_CHECK) {
+      step();
+      checked = i;
+    }
+  }
+  return i;
 }
 
 /** Whether a byte can start a number token, as pdf.js's lexer reads it. */
@@ -571,7 +623,8 @@ export class Lexer {
       // A number in its plain form is never irregular in itself.
       const plain = t.end - t.start <= MAX_NUMBER && plainNumber(this.bytes, t.start, t.end);
       if (!plain) form |= FORM_TOKEN;
-      if ((!plain && numberIrregular(this.bytes, t.start, t.end)) || isNumberStart(this.bytes[t.end]) || (t.end < this.bytes.length && this.cls[this.bytes[t.end]] === 0)) t.irregular = true;
+      // (A number written in more than MAX_NUMBER_WRITTEN bytes is irregular already: not walked again.)
+      if (t.irregular || (!plain && numberIrregular(this.bytes, t.start, t.end)) || isNumberStart(this.bytes[t.end]) || (t.end < this.bytes.length && this.cls[this.bytes[t.end]] === 0)) t.irregular = true;
     } else if (t.k === CMD) {
       if (this.hasControl(t.start, t.end)) t.irregular = true;
       // Delimiters that begin no value: outside the form.
@@ -620,7 +673,16 @@ export class Lexer {
     }
     const ch = b[i];
     if ((ch >= 0x30 && ch <= 0x39) || ch === 0x2b || ch === 0x2d || ch === 0x2e) {
-      const n = pdfNumber(b, i);
+      const n = pdfNumber(b, i, MAX_NUMBER_WRITTEN);
+      if (n.end < 0) {
+        // A number written in more than MAX_NUMBER_WRITTEN bytes: outside the accepted form. Its extent is found
+        // (the time limit checked every SCAN_CHECK bytes), its value is not computed (NaN: never part of a
+        // reference), and it is odd and irregular, as a keyword longer than MAX_KEYWORD is.
+        const end = numberEnd(b, i, () => this.work.checkpoint());
+        this.pos = end;
+        odd.flag = true;
+        return { k: NUM, v: Number.NaN, start, end, irregular: true };
+      }
       this.pos = n.end;
       if (Number.isNaN(n.value)) {
         // pdf.js gives up here; read 0 and go on.
