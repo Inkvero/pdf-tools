@@ -50,6 +50,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "lint": "oxlint src test scripts",
     "test": "vitest run",
+    "test:untimed": "vitest run --project unit",
     "test:release": "node --test \"scripts/*.test.mjs\"",
     "version-packages": "changeset version && npm install --package-lock-only --no-audit --no-fund"
   },

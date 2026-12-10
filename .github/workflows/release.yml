@@ -57,12 +57,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qpdf poppler-utils ghostscript
 
-      - name: Verify (typecheck, lint, test, build)
+      # The timed tests (the `timed` vitest project) are left out here: they ran
+      # in CI on the pull request, on the same tree, before the merge. Repeated
+      # on one more runner they can only stop a publish by chance, not add a
+      # check. Every other test runs.
+      - name: Verify (typecheck, lint, untimed tests, build)
         if: steps.release.outputs.release == 'true'
         run: |
           npm run typecheck
           npm run lint
-          npm test
+          npm run test:untimed
           npm run build
 
       - name: Publish to npm
