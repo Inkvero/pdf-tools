@@ -1845,6 +1845,9 @@ export class Reader {
         // it, or holds a nested stream, is one pdf.js gives up on.
         const slotEnd = i + 1 < pairs.length ? first + pairs[i + 1][1] : data.length;
         odd = r.odd || r.nestedStream || r.valueEnd > slotEnd;
+        // Reading the value may have skipped a long run of white space, and the rest of the slot is scanned next:
+        // the event loop gets a turn between the two.
+        yield;
         // Anything but white space after the value in its slot: pdf.js ignores it, MuPDF fails on the stream (a
         // top-level object would lack its `endobj`).
         if (r.valueEnd <= slotEnd && !spaceOnly(data, r.valueEnd, slotEnd)) irregular = true;
