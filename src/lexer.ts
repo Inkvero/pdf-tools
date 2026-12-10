@@ -37,6 +37,14 @@ import type { Work } from './work.ts';
 const MAX_KEYWORD = 128;
 /** How many bytes a scan reads between two checks of the time limit. */
 const SCAN_CHECK = 1 << 20;
+/**
+ * The longest name, as written (escapes included), in the accepted form: a longer one is read as a token that is
+ * odd and irregular, without its value (no real file comes near it; the longest names seen are a few dozen bytes).
+ */
+const MAX_NAME = 4096;
+
+/** Whether `name` is the value of a name written in more than MAX_NAME bytes (it holds MAX_NAME + 1 bytes; a name of the accepted form decodes to at most MAX_NAME). */
+const isLongName = (name: string): boolean => name.length > MAX_NAME;
 
 /** A syntax error found while parsing. Its message never holds text from the file. */
 export class ParseError extends Error {}
@@ -675,63 +683,115 @@ export class Lexer {
     return { k: CMD, v: word, start, end: j };
   }
 
-  /** A name, `#xx` escapes decoded as pdf.js decodes them (Lexer.getName). */
+  /**
+   * A name, `#xx` escapes decoded as pdf.js decodes them (Lexer.getName). Its extent is found first: it ends at
+   * white space, a delimiter or the end of data, whatever its escapes. A name written in at most MAX_NAME bytes
+   * is decoded from that slice; a longer one is outside the accepted form (see MAX_NAME).
+   */
   private name(at: number): Token {
     const b = this.bytes;
     const CLASS = this.cls;
     const special = (c: number | undefined): boolean => c === undefined || CLASS[c] !== 0;
-    let i = at + 1;
-    let out = '';
-    // A `#` not followed by two hex digits, or one that decodes to NUL: readers read the name differently.
-    let irregular = false;
-    // A byte above ASCII, written directly or by #xx: pypdf decodes name bytes as UTF-8, else GBK, else Latin-1, so
-    // that two keys other readers tell apart can be one for it (see dict).
+    // The written form, up to one byte past MAX_NAME: whether it holds an escape, a byte above ASCII (pypdf
+    // decodes name bytes as UTF-8, else GBK, else Latin-1, so that two keys other readers tell apart can be one
+    // for it: see dict), or a control byte other than white space (which ends it): readers read that differently.
+    const from = at + 1;
+    const cap = Math.min(b.length, from + MAX_NAME + 1);
+    let end = from;
+    let hash = false;
     let wide = false;
-    while (i < b.length && !special(b[i])) {
-      const c = b[i];
-      i += 1;
+    let irregular = false;
+    for (; end < cap && CLASS[b[end]] === 0; end += 1) {
+      const c = b[end];
+      if (c === 0x23) hash = true;
       if (c > 0x7e) wide = true;
-      // A control byte in a name (other than white space, which ends it): readers read it differently.
       if (isControl(c)) irregular = true;
-      if (c !== 0x23) {
-        out += String.fromCharCode(c);
-        continue;
-      }
-      const c1 = b[i];
-      if (special(c1)) {
-        out += '#';
-        irregular = true;
-        break;
-      }
-      const x = hexDigit(c1);
-      if (x < 0) {
-        out += '#' + String.fromCharCode(c1);
-        irregular = true;
+    }
+    if (end - from > MAX_NAME) return this.longName(at, end);
+    let out: string;
+    if (!hash) {
+      out = latin1(b.subarray(from, end));
+    } else {
+      // Decoded into bytes (never more than written), then made one string. A `#` not followed by two hex digits,
+      // or one that decodes to NUL: readers read the name differently. A byte above ASCII counts as written
+      // directly or by #xx (not the bytes after a `#` that begins no escape, as pdf.js reads them).
+      const buf = new Uint8Array(end - from);
+      let n = 0;
+      let i = from;
+      wide = false;
+      while (i < end) {
+        const c = b[i];
         i += 1;
-        continue;
+        if (c > 0x7e) wide = true;
+        if (c !== 0x23) {
+          buf[n++] = c;
+          continue;
+        }
+        const c1 = b[i];
+        if (special(c1)) {
+          buf[n++] = 0x23;
+          irregular = true;
+          break;
+        }
+        const x = hexDigit(c1);
+        if (x < 0) {
+          buf[n++] = 0x23;
+          buf[n++] = c1;
+          irregular = true;
+          i += 1;
+          continue;
+        }
+        const c2 = b[i + 1];
+        const x2 = hexDigit(c2);
+        if (x2 < 0) {
+          buf[n++] = 0x23;
+          buf[n++] = c1;
+          irregular = true;
+          i += 1;
+          if (special(c2)) break;
+          buf[n++] = c2;
+          i += 1;
+          continue;
+        }
+        if (x === 0 && x2 === 0) irregular = true;
+        const v = (x << 4) | x2;
+        if (v > 0x7e) wide = true;
+        buf[n++] = v;
+        i += 2;
       }
-      const c2 = b[i + 1];
-      const x2 = hexDigit(c2);
-      if (x2 < 0) {
-        out += '#' + String.fromCharCode(c1);
-        irregular = true;
-        i += 1;
-        if (special(c2)) break;
-        out += String.fromCharCode(c2);
-        i += 1;
-        continue;
-      }
-      if (x === 0 && x2 === 0) irregular = true;
-      const v = (x << 4) | x2;
-      if (v > 0x7e) wide = true;
-      out += String.fromCharCode(v);
-      i += 2;
+      out = latin1(buf.subarray(0, n));
     }
     // A name of more than 127 bytes once decoded: pdf.js warns as it reads it.
     if (out.length > 127) irregular = true;
     if (!this.qpdf && out.includes('\x0b')) this.ambiguous = true;
-    this.pos = i;
-    return { k: NAME, v: out, start: at, end: i, ...(irregular ? { irregular } : {}), ...(wide ? { wide } : {}) };
+    this.pos = end;
+    return { k: NAME, v: out, start: at, end, ...(irregular ? { irregular } : {}), ...(wide ? { wide } : {}) };
+  }
+
+  /**
+   * A name written in more than MAX_NAME bytes, from `at` (its `/`); `from` is where the scan of its first
+   * MAX_NAME + 1 bytes stopped. Its extent is found (the time limit checked every SCAN_CHECK bytes) and its value
+   * is not built: the token holds its first MAX_NAME + 1 bytes as written, so it equals no name of the accepted
+   * form, and it is odd and irregular, as a keyword longer than MAX_KEYWORD is: the object holding it counts as
+   * unresolved. A dictionary leaves such a key out (see isLongName), so that two long names that begin alike are
+   * never taken as one key.
+   */
+  private longName(at: number, from: number): Token {
+    const b = this.bytes;
+    const CLASS = this.cls;
+    let end = from;
+    let checked = end;
+    while (end < b.length && CLASS[b[end]] === 0) {
+      end += 1;
+      if (end - checked >= SCAN_CHECK) {
+        this.work.checkpoint();
+        checked = end;
+      }
+    }
+    // A vertical tab in it: qpdf ends the name there (as it reads it, the name may be one or more shorter ones).
+    if (!this.qpdf && b.subarray(at + 1, end).includes(0x0b)) this.ambiguous = true;
+    this.pos = end;
+    return { k: NAME, v: latin1(b.subarray(at + 1, at + 2 + MAX_NAME)), start: at, end, odd: true, irregular: true };
   }
 
   /**
@@ -944,7 +1004,8 @@ export class Lexer {
         while (!isCmd(this.buf1, '>>') && this.buf1.k !== EOF) items.push(this.getObj());
         for (let i = 0; i < items.length; i += 2) {
           const k = items[i];
-          if (k instanceof PdfName) entries.push([k.name, i + 1 < items.length ? items[i + 1] : null]);
+          // (A name written in more than MAX_NAME bytes is never a key: the pair is left out.)
+          if (k instanceof PdfName && !isLongName(k.name)) entries.push([k.name, i + 1 < items.length ? items[i + 1] : null]);
         }
       }
       while (!this.qpdf && !isCmd(this.buf1, '>>') && this.buf1.k !== EOF) {
@@ -962,7 +1023,9 @@ export class Lexer {
         if ((this.buf1 as Token).k === EOF) break;
         // A key without a value: pdf.js takes `>>` as its value and reads on; qpdf ends the dictionary.
         if (isCmd(this.buf1, '>>')) this.ambiguous = true;
-        entries.push([key, this.getObj()]);
+        const value = this.getObj();
+        // A name written in more than MAX_NAME bytes is never a key (its object is odd): the entry is left out.
+        if (!isLongName(key)) entries.push([key, value]);
       }
       // A key written twice: readers keep the first or the last. (Or two keys pypdf decodes to one text.)
       if (entries.length > 1 && (wideKeys ? pypdfRepeats(entries) : repeatsKey(entries))) this.irregular = true;
