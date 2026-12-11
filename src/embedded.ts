@@ -312,7 +312,7 @@ function canonicalDefinition(reader: Reader, d: Definition): boolean {
 }
 
 /** The container: the profile, the cross-reference chain, the trailers, and object numbers. */
-function checkContainer(w: Walk, unresolved: number): void {
+function* checkContainer(w: Walk, unresolved: number): Generator<void, void, void> {
   const { reader, incomplete } = w;
   // The profile: a file that is not encrypted, starts with %PDF- at byte 0 (offsets from there).
   // Encryption and bytes before the header are where readers were seen to differ most (padding of partial
@@ -343,7 +343,7 @@ function checkContainer(w: Walk, unresolved: number): void {
   // An object stream or a cross-reference stream that decodes to more than pypdf decodes.
   if (reader.largestDecoded > PYPDF_FILE) incomplete('pypdf-size');
   // An object held by an object stream that an update redefined or freed: readers no longer find it.
-  if (!reader.objectStreamsInForce()) incomplete('object-stream-in-force');
+  if (!(yield* reader.objectStreamsInForce())) incomplete('object-stream-in-force');
   // An offset of the chain that points near its section, not at it: pypdf and others look elsewhere.
   if (reader.chainOffsets) incomplete('xref-offset');
   for (const t of reader.trailerDicts()) {
@@ -364,13 +364,13 @@ function checkContainer(w: Walk, unresolved: number): void {
   // (Syntax readers read differently in a cross-reference stream dictionary, and its /Length written otherwise than
   // in digits, are refused with every other definition below.)
   const newestSize = newestSizeOf(reader);
-  if (!reader.entriesWithin(Math.max(0, newestSize))) incomplete('size');
+  if (!(yield* reader.entriesWithin(Math.max(0, newestSize)))) incomplete('size');
   // Every number is below /Size, and /Size is one more than the highest: so that highest number must be below
   // what qpdf accepts (a third of the file length: it ignores objects above that, and refuses headers at it) and
   // below what MuPDF accepts (8388607; it rebuilds the file otherwise).
   if (newestSize - 1 >= Math.min(Math.floor(reader.bytes.length / 3), 8388607)) incomplete('object-number');
   // An entry that points near its object (at white space or a comment before it): pypdf drops the object.
-  if (!reader.entriesExact()) incomplete('xref-offset');
+  if (!(yield* reader.entriesExact())) incomplete('xref-offset');
   // A cross-reference stream the entries in force do not list: qpdf warns.
   if (!reader.xrefStreamsListed()) incomplete('xref-stream');
   // The trailers and cross-reference streams of the chain in the canonical form.
@@ -1135,7 +1135,7 @@ export function* describeEmbeddedFiles(reader: Reader, catalog: PdfDict, counted
   };
   const w: Walk = { reader, work, maxDepth, incomplete, tick, used, follow, once, has, text, cmp };
 
-  checkContainer(w, unresolved);
+  yield* checkContainer(w, unresolved);
   const catalogHolder = yield* checkCatalog(w, catalog);
   const listed = yield* readNameTree(w, catalog, catalogHolder);
   const associated = yield* readAssociated(w, catalog, catalogHolder);

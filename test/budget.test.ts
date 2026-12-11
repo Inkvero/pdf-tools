@@ -193,6 +193,11 @@ describe('every loop over the file gives the event loop a turn and keeps no obje
       const before = sample();
       const r = await measure(bytes);
       const factor = slowdown([...before, ...sample()]);
+      // The largest wait guards against a loop that never gives the event loop a turn (waits of hundreds of ms on
+      // these files). It cannot tell one step of some tens of ms that takes twice as long from a healthy run: on a
+      // slow runner such a step is within the spread of healthy waits. Each of these passes is guarded instead
+      // by the tests that stop the reader at a turn inside it and require the next check to end the reading
+      // (xref-passes-time.test.ts, objstm-filing-time.test.ts).
       expect(r.gap).toBeLessThan(allowance(100, factor, 300));
       if (shape.longCall) expect(r.p90).toBeLessThan(LONG_CALL_P90_MS);
       expect(r.grew).toBeLessThan(150e6 + 20 * bytes.length);

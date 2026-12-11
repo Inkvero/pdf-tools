@@ -137,7 +137,7 @@ export function readerBeforeObjectStreams(bytes: Uint8Array, work = new Work({ .
   }
   run(reader.rereadStreams());
   run(reader.classifyObjWords());
-  reader.buildChain();
+  run(reader.buildChain());
   run(reader.checkTrailers());
   reader.openEncryption(undefined);
   return reader;
