@@ -35,14 +35,20 @@ export interface Limits {
   maxStreamBytes: number;
   /** How deep arrays and dictionaries may nest, and how long a chain of indirect references may be. Default 64. */
   maxDepth: number;
-  /** Time for the whole call, in milliseconds. Default 10 000. */
+  /** Time for the whole call, in milliseconds. Default 10 000. Bounds the library's work, not the last turn before it resolves. */
   timeoutMs: number;
 }
 
 export interface OpenOptions {
   /** Changes to the default limits. */
   limits?: Partial<Limits>;
-  /** Stops the work: the call rejects with `ABORTED` at its next checkpoint. */
+  /**
+   * Stops the work. After `abort()` runs, the call rejects with `ABORTED` and never resolves with data. The
+   * library gives the event loop a turn at least every few milliseconds of work and once more before it
+   * resolves. An abort sent by a timer or an event during the call takes effect within one step of being due; an
+   * abort sent after that last turn comes after the call has resolved. Not promised: honouring an abort the
+   * host meant earlier by its own clock but whose `abort()` has not run.
+   */
   signal?: AbortSignal;
   /**
    * The password of an encrypted file (the user or the owner password). Without one, only the empty
