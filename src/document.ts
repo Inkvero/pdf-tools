@@ -9,6 +9,7 @@ import { describeEmbeddedFiles, Values } from './embedded.ts';
 import { intAt, isDigit } from './bytes.ts';
 import { damaged, limitError, PdfToolsError } from './errors.ts';
 import type { OptionsSnapshot } from './options.ts';
+import { pdfaClaim } from './pdfa.ts';
 import { Reader, type Definition } from './reader.ts';
 import type { EmbeddedFiles, InfoField, Inspection, Metadata, PageSize } from './types.ts';
 import { isName, PdfDict, PdfName, PdfString, type PdfValue } from './values.ts';
@@ -92,30 +93,6 @@ function* readPages(reader: Reader, catalog: PdfDict): Generator<void, PageSize[
 }
 
 // ---- metadata ----
-
-/** The PDF/A part and conformance an XMP packet declares (any prefix bound to the pdfaid namespace). */
-function pdfaClaim(xmp: string): Inspection['pdfa'] {
-  const prefixes = new Set<string>();
-  for (const m of xmp.matchAll(/xmlns:([A-Za-z_][\w.-]*)\s*=\s*["']http:\/\/www\.aiim\.org\/pdfa\/ns\/id\/["']/g)) prefixes.add(m[1]);
-  const field = (p: string, name: string): string | undefined => {
-    const esc = p.replace(/[.]/g, '\\.');
-    const attr = new RegExp(`${esc}:${name}\\s*=\\s*["']\\s*([^"'<]*?)\\s*["']`).exec(xmp);
-    if (attr) return attr[1];
-    const el = new RegExp(`<${esc}:${name}>\\s*([^<]*?)\\s*</${esc}:${name}>`).exec(xmp);
-    return el?.[1];
-  };
-  for (const p of prefixes) {
-    const part = field(p, 'part');
-    if (part === undefined) continue;
-    if (!/^[1-4]$/.test(part)) return null;
-    const c = field(p, 'conformance');
-    if (c === undefined || c === '') return { part: Number(part) as 1 | 2 | 3 | 4, conformance: null };
-    const upper = c.toUpperCase();
-    if (!/^[ABUFE]$/.test(upper)) return null;
-    return { part: Number(part) as 1 | 2 | 3 | 4, conformance: upper as 'A' | 'B' | 'U' | 'F' | 'E' };
-  }
-  return null;
-}
 
 function readInfo(reader: Reader): { fields: InfoField[]; custom: number; values: Metadata['info'] } {
   const { value: info, definition } = reader.resolveWithDefinition(reader.trailer.Info);
@@ -230,12 +207,14 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
   const first = reader.defs.filter((d) => !d.container && !d.hidden).reduce<Definition | undefined>((a, d) => (!a || d.offset < a.offset ? d : a), undefined);
   const linearized = first !== undefined && first.value instanceof PdfDict && first.value.has('Linearized');
 
+  // The PDF/A claim, in short steps; at the same point of the work as before, so errors come in the same order.
+  const pdfa = xmp === null ? null : yield* pdfaClaim(xmp, () => work.checkpoint());
   const inspection: Inspection = {
     version,
     pages: pageSizes.length,
     pageSizes,
     encrypted,
-    pdfa: xmp === null ? null : pdfaClaim(xmp),
+    pdfa,
     structure: {
       revisions: reader.revisions(linearized),
       xrefStreams: reader.xrefStreams,
