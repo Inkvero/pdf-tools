@@ -31,11 +31,16 @@ export class Work {
 
   /** Throws `ABORTED` when the signal is aborted and `TIMEOUT` when the time limit has passed. */
   checkpoint(): void {
-    if (this.signal && isAborted(this.signal)) throw new PdfToolsError('ABORTED', 'the call was aborted');
+    this.abortpoint();
     if (performance.now() - this.started > this.limits.timeoutMs) {
       const value = this.limits.timeoutMs;
       throw new PdfToolsError('TIMEOUT', `the call took longer than ${value} ms (limit timeoutMs)`, { limit: 'timeoutMs', value });
     }
+  }
+
+  /** Throws `ABORTED` when the signal is aborted; the time limit is not looked at. */
+  abortpoint(): void {
+    if (this.signal && isAborted(this.signal)) throw new PdfToolsError('ABORTED', 'the call was aborted');
   }
 
   /** One more object definition read, or tried. */
@@ -126,13 +131,20 @@ const SLICE_MS = 8;
 
 /**
  * Runs a generator to the end and returns its result. It yields between small steps; after each slice of
- * `SLICE_MS` it gives the event loop a turn (so an abort can arrive) and checks the budget.
+ * `SLICE_MS` it gives the event loop a turn (so an abort can arrive) and checks the budget. When the work is
+ * done it gives one more turn and checks the abort, so an abort that came due during the last step is seen
+ * and the call never returns after it. The time limit bounds the work: it is not checked after that last
+ * turn, so work done within the limit is not turned into a timeout by the turn.
  */
 export async function drive<T>(steps: Generator<void, T, void>, work: Work): Promise<T> {
   let slice = performance.now();
   for (;;) {
     const step = steps.next();
-    if (step.done) return step.value;
+    if (step.done) {
+      await nextTurn();
+      work.abortpoint();
+      return step.value;
+    }
     if (performance.now() - slice > SLICE_MS) {
       await nextTurn();
       work.checkpoint();

@@ -1157,7 +1157,7 @@ export class Reader {
       if (!(dict instanceof PdfDict) || !dict.stream || d.container) continue;
       if (isName(this.resolve(dict.get('Type')), 'XRef') || dict.has('W')) {
         yield;
-        this.readXrefStreamOnce(d, dict);
+        yield* this.readXrefStreamOnce(d, dict);
       }
     }
     if (this.targetCursor === 0 && this.startxrefs.length > 0) this.addTarget(this.startxrefs.at(-1)!);
@@ -1168,7 +1168,7 @@ export class Reader {
     return this.sections.length - before;
   }
 
-  private readXrefStreamOnce(d: Definition, dict: PdfDict): void {
+  private *readXrefStreamOnce(d: Definition, dict: PdfDict): Generator<void, void, void> {
     if (this.readXrefStreamDefs.has(d)) return;
     this.readXrefStreamDefs.add(d);
     this.xrefStreams = true;
@@ -1178,7 +1178,7 @@ export class Reader {
     if (Array.isArray(index) && index.length % 2 !== 0) this.trailerSize = true;
     for (const v of this.variants(d, dict)) {
       try {
-        this.readXrefStream(d, dict, v.data);
+        yield* this.readXrefStream(d, dict, v.data);
       } catch (error) {
         if (v.required || !(error instanceof PdfToolsError) || error.code !== 'DAMAGED') throw error;
       }
@@ -1223,7 +1223,7 @@ export class Reader {
       if (!this.defsAt.has(h.start)) this.readHidden(h.start, true);
       const d = this.defsAt.get(h.start);
       if (d && d.value instanceof PdfDict && d.value.stream) {
-        this.readXrefStreamOnce(d, d.value);
+        yield* this.readXrefStreamOnce(d, d.value);
         return;
       }
     }
@@ -1267,7 +1267,7 @@ export class Reader {
     }
   }
 
-  private readXrefStream(d: Definition, dict: PdfDict, raw: Uint8Array): void {
+  private *readXrefStream(d: Definition, dict: PdfDict, raw: Uint8Array): Generator<void, void, void> {
     const int = (v: PdfValue | undefined): number | undefined => {
       const x = this.resolve(v);
       return typeof x === 'number' && Number.isSafeInteger(x) && x >= 0 ? x : undefined;
@@ -1300,7 +1300,7 @@ export class Reader {
     } else ranges.push([0, size]);
     const total = ranges.reduce((n, [, c]) => n + c, 0);
     const { names, parms } = filtersOf(dict, (v) => this.resolve(v));
-    const data = decode(raw, names, parms, this.work);
+    const data = yield* decode(raw, names, parms, this.work);
     this.largestDecoded = Math.max(this.largestDecoded, data.length);
     // Flate data that is not one whole zlib stream: qpdf warns. (Rows with a predictor take a byte more each.)
     const flated = names[0] === 'FlateDecode' || names[0] === 'Fl';
@@ -1627,15 +1627,15 @@ export class Reader {
     return !(d.value instanceof PdfDict && isName(d.value.get('Type'), 'XRef'));
   }
 
-  /** The decoded data of stream `dict` of definition `d`, decrypted when the file is encrypted. */
-  streamData(d: Definition | undefined, dict: PdfDict, raw?: Uint8Array): Uint8Array {
+  /** The decoded data of stream `dict` of definition `d`, decrypted when the file is encrypted; a step of the reading. */
+  *streamData(d: Definition | undefined, dict: PdfDict, raw?: Uint8Array): Generator<void, Uint8Array, void> {
     const resolve = (v: PdfValue | undefined): PdfValue => this.resolve(v);
     let { names, parms } = filtersOf(dict, resolve);
     let data = raw ?? dict.stream!.data;
     if (d && this.security && this.encrypted(d)) {
       ({ data, names, parms } = decryptStream(this.security, d.num, d.gen, dict, data, names, parms, resolve));
     }
-    return decode(data, names, parms, this.work);
+    return yield* decode(data, names, parms, this.work);
   }
 
   // ---- 3. object streams ----
@@ -1834,7 +1834,7 @@ export class Reader {
       throw damaged('an object stream has a wrong header', d.offset);
     }
     this.work.announce(n);
-    const data = this.streamData(d, dict, raw);
+    const data = yield* this.streamData(d, dict, raw);
     this.largestDecoded = Math.max(this.largestDecoded, data.length);
     // Flate data that is not one whole zlib stream: qpdf warns when it reads the stream. (An encrypted file is
     // never complete, so its data is not looked at again.)

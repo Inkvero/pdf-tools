@@ -709,7 +709,7 @@ function* describeSpecs(w: Walk, specs: Spec[], listed: Map<PdfDict, string[]>, 
         }
       }
       // The data is decoded to be measured (and an XML file checked), and not kept.
-      decoded ??= reader.streamData(def, s, read);
+      decoded ??= yield* reader.streamData(def, s, read);
       result.size = decoded.length;
       if (isXmlType(mediaType)) result.xml = yield* checkXml(decoded, () => work.checkpoint());
     } catch (error) {

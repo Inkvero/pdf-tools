@@ -17,8 +17,13 @@ problem.
   nothing. Anything else is `INVALID_ARGUMENT` with `details.path` `'bytes'`.
 - `options` (`OpenOptions`, optional, a plain object; an unknown key is `INVALID_ARGUMENT`):
   - `limits?: Partial<Limits>`: changes to the default limits.
-  - `signal?: AbortSignal`: stops the call with `ABORTED` at its next checkpoint. An already aborted signal rejects
-    at once.
+  - `signal?: AbortSignal`: stops the call with `ABORTED`. An already aborted signal rejects at once. After `abort()`
+    runs, the call rejects with `ABORTED` and never resolves with data. The library gives the event loop a turn at
+    least every few milliseconds of work and once more before it resolves. A few single steps run to their end between
+    two turns (the first reading of the input, zlib's native inflation, turning a large metadata packet into text); `SECURITY.md`
+    lists them with their measured lengths. An abort sent by a timer or an event during
+    the call takes effect within one step of being due; an abort sent after that last turn comes after the call has
+    resolved. Not promised: honouring an abort the host meant earlier by its own clock but whose `abort()` has not run.
   - `password?: string`: the user or owner password of an encrypted file. Without one, only the empty password is
     tried. A password that does not fit is `WRONG_PASSWORD`, unless the file opens without one.
 
@@ -503,7 +508,7 @@ not compared; they see what `inspect().active.embeddedFile` counts, which `compl
 | `maxInflateBytes` | 100 000 000 | bytes produced by decompression, all streams together |
 | `maxStreamBytes` | 20 000 000 | bytes one decompressed stream may have |
 | `maxDepth` | 64 | nesting of arrays and dictionaries; length of a chain of references |
-| `timeoutMs` | 10 000 | time for the whole call, in milliseconds (at least 1) |
+| `timeoutMs` | 10 000 | time for the whole call, in milliseconds (at least 1). It bounds the library's work: a call whose work ended within it does not fail with `TIMEOUT` because of the last turn before it resolves |
 
 Each limit is a whole number of at least 0. `defaultLimits` is a frozen object with these values.
 

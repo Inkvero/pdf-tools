@@ -137,12 +137,12 @@ function readInfo(reader: Reader): { fields: InfoField[]; custom: number; values
 }
 
 /** The XMP packet as text (decoded as 0.1.0 decoded it), with its bytes. */
-function readXmp(reader: Reader, catalog: PdfDict): { text: string; bytes: Uint8Array } | null {
+function* readXmp(reader: Reader, catalog: PdfDict): Generator<void, { text: string; bytes: Uint8Array } | null, void> {
   const { value, definition } = reader.resolveWithDefinition(catalog.get('Metadata'));
   if (!(value instanceof PdfDict) || !value.stream) return null;
   let bytes: Uint8Array;
   try {
-    bytes = reader.streamData(definition, value);
+    bytes = yield* reader.streamData(definition, value);
   } catch (error) {
     // The metadata cannot decide whether anything is active: a stream that cannot be decoded (a cut file)
     // is reported as no XMP, and the file as repaired.
@@ -207,7 +207,7 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
   const catalog = findCatalog(reader);
   const pageSizes = yield* readPages(reader, catalog);
   const info = readInfo(reader);
-  const packet = readXmp(reader, catalog);
+  const packet = yield* readXmp(reader, catalog);
   const xmp = packet?.text ?? null;
   const counted = new Set<string>();
   // The walk over every value that detection makes also finds what the description of the embedded files needs.
