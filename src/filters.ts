@@ -19,12 +19,17 @@ const MAX_FILTERS = 8;
 /**
  * Bytes a decoder reads or writes between two checks of the time limit and the abort, each followed by a turn
  * given to the event loop (a `yield`): input bytes, and output bytes too where a loop writes more than it reads.
+ * A stretch of this size takes well under a few milliseconds even on hostile input; a smaller one makes the
+ * checks and turns cost more than the decoding on short rows.
  */
-const STEP_BYTES = 4096;
+const STEP_BYTES = 32768;
+
+/** Input bytes an LZW stretch reads before the check and the turn. */
+const LZW_INPUT_STEP = 32768;
 
 /**
  * Bytes an LZW stretch may write before the check and the turn: a code copies earlier output, so writing these
- * takes far less time than reading as many input bytes, and a turn every 4,096 of them costs more than the copying.
+ * takes far less time than reading as many input bytes.
  */
 const LZW_OUTPUT_STEP = 65536;
 
@@ -149,83 +154,101 @@ function* stretches(work: Work, run: () => boolean): Generator<void, void, void>
   }
 }
 
-function* lzw(data: Uint8Array, earlyChange: number, work: Work): Generator<void, Uint8Array, void> {
-  const out = new Out(work, data.length * 3);
+/** An LZW decoding between two stretches: where the input is, the code table and the bits not yet used. */
+class LzwState {
   // Each code is an earlier output range: where it starts and how long it is (codes 258 and up), so a
   // code is written by copying, without building strings.
-  const start = new Int32Array(4096);
-  const size = new Int32Array(4096);
-  let next = 258;
-  let width = 9;
-  let previous = -1;
-  let acc = 0;
-  let bits = 0;
-  let i = 0;
-  // A code may copy up to 4,096 bytes: a stretch ends at `STEP_BYTES` bytes read or `LZW_OUTPUT_STEP` written.
-  const run = (): boolean => {
-    const o = out;
-    const d = data;
-    const st = start;
-    const sz = size;
-    const inMark = i + STEP_BYTES;
-    const outMark = o.length + LZW_OUTPUT_STEP;
-    let nx = next;
-    let w = width;
-    let prev = previous;
-    let a = acc;
-    let b = bits;
-    for (let at = i; at < d.length; at += 1) {
-      if (at >= inMark || o.length >= outMark) {
-        i = at;
-        next = nx;
-        width = w;
-        previous = prev;
-        acc = a;
-        bits = b;
-        return false;
+  readonly start = new Int32Array(4096);
+  readonly size = new Int32Array(4096);
+  next = 258;
+  width = 9;
+  previous = -1;
+  acc = 0;
+  bits = 0;
+  at = 0;
+  readonly data: Uint8Array;
+  readonly earlyChange: number;
+  readonly out: Out;
+  constructor(data: Uint8Array, earlyChange: number, out: Out) {
+    this.data = data;
+    this.earlyChange = earlyChange;
+    this.out = out;
+  }
+}
+
+/**
+ * Decodes one stretch of LZW: `LZW_INPUT_STEP` bytes read, or fewer when the codes have written
+ * `LZW_OUTPUT_STEP` bytes (a code may copy up to 4,096 bytes). Returns whether the data has ended.
+ */
+function lzwStretch(s: LzwState): boolean {
+  const o = s.out;
+  const d = s.data;
+  const st = s.start;
+  const sz = s.size;
+  const early = s.earlyChange;
+  const outMark = o.length + LZW_OUTPUT_STEP;
+  let end = Math.min(d.length, s.at + LZW_INPUT_STEP);
+  let nx = s.next;
+  let w = s.width;
+  let prev = s.previous;
+  let a = s.acc;
+  let b = s.bits;
+  let at = s.at;
+  for (; at < end; at += 1) {
+    a = ((a << 8) | d[at]) >>> 0;
+    b += 8;
+    while (b >= w) {
+      const code = (a >>> (b - w)) & ((1 << w) - 1);
+      b -= w;
+      a &= (1 << b) - 1;
+      if (code === 256) {
+        nx = 258;
+        w = 9;
+        prev = -1;
+        continue;
       }
-      a = ((a << 8) | d[at]) >>> 0;
-      b += 8;
-      while (b >= w) {
-        const code = (a >>> (b - w)) & ((1 << w) - 1);
-        b -= w;
-        a &= (1 << b) - 1;
-        if (code === 256) {
-          nx = 258;
-          w = 9;
-          prev = -1;
-          continue;
-        }
-        if (code === 257) return true;
-        const pos = o.length;
-        if (code < 256) {
-          o.push(code);
-        } else if (code < nx) {
-          o.copyWithin(st[code], sz[code]);
-        } else if (code === nx && prev >= 0) {
-          // The code being defined: the previous string plus its own first byte.
-          if (prev < 256) o.push(prev);
-          else o.copyWithin(st[prev], sz[prev]);
-          o.push(o.byteAt(pos));
-        } else {
-          throw damaged('LZW data');
-        }
-        if (prev >= 0 && nx < 4096) {
-          // The new code is the previous string plus the first byte of this one: in the output, the range
-          // from the previous string's start, one byte longer.
-          const prevLen = prev < 256 ? 1 : sz[prev];
-          st[nx] = pos - prevLen;
-          sz[nx] = prevLen + 1;
-          nx += 1;
-        }
-        if (nx + earlyChange >= 1 << w && w < 12) w += 1;
-        prev = code;
+      if (code === 257) return true;
+      const pos = o.length;
+      if (code < 256) {
+        o.push(code);
+      } else if (code < nx) {
+        o.copyWithin(st[code], sz[code]);
+        // Only a copy writes much: the stretch ends after this input byte once enough is written.
+        if (o.length >= outMark) end = at + 1;
+      } else if (code === nx && prev >= 0) {
+        // The code being defined: the previous string plus its own first byte.
+        if (prev < 256) o.push(prev);
+        else o.copyWithin(st[prev], sz[prev]);
+        o.push(o.byteAt(pos));
+        if (o.length >= outMark) end = at + 1;
+      } else {
+        throw damaged('LZW data');
       }
+      if (prev >= 0 && nx < 4096) {
+        // The new code is the previous string plus the first byte of this one: in the output, the range
+        // from the previous string's start, one byte longer.
+        const prevLen = prev < 256 ? 1 : sz[prev];
+        st[nx] = pos - prevLen;
+        sz[nx] = prevLen + 1;
+        nx += 1;
+      }
+      if (nx + early >= 1 << w && w < 12) w += 1;
+      prev = code;
     }
-    return true;
-  };
-  yield* stretches(work, run);
-  return out.done();
+  }
+  s.next = nx;
+  s.width = w;
+  s.previous = prev;
+  s.acc = a;
+  s.bits = b;
+  s.at = at;
+  return at >= d.length;
+}
+
+function* lzw(data: Uint8Array, earlyChange: number, work: Work): Generator<void, Uint8Array, void> {
+  const state = new LzwState(data, earlyChange, new Out(work, data.length * 3));
+  yield* stretches(work, () => lzwStretch(state));
+  return state.out.done();
 }
 
 function* asciiHex(data: Uint8Array, work: Work): Generator<void, Uint8Array, void> {
@@ -457,7 +480,7 @@ export function filtersOf(dict: PdfDict, resolve: (v: PdfValue | undefined) => P
 
 /**
  * Decodes `data` through `names` (in order), within the budget. A step of the reading: it checks the time limit
- * and the abort and gives a turn every few thousand bytes of each decoder (but Flate's own inflation).
+ * and the abort and gives a turn every few tens of thousands of bytes of each decoder (but Flate's own inflation).
  */
 export function* decode(data: Uint8Array, names: string[], parms: (PdfDict | undefined)[], work: Work): Generator<void, Uint8Array, void> {
   let out = data;
