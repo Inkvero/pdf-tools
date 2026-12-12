@@ -11,7 +11,7 @@ import { inspect } from '../src/index.ts';
 import { claimFile, generate, random } from './support/claim-packets.ts';
 import { claimReference, claimRegex, type Claim, type Plant } from './support/claim-reference.ts';
 
-const PLANTS: Plant[] = ['anchored', 'element-first', 'last-prefix', 'bad-part-skips', 'unescaped-dot', 'dash-truncated', 'ascii-space', 'no-trim', 'second-match', 'no-conformance', 'seven-bits'];
+const PLANTS: Plant[] = ['anchored', 'element-first', 'last-prefix', 'bad-part-skips', 'unescaped-dot', 'dash-truncated', 'ascii-space', 'no-trim', 'second-match', 'no-conformance', 'seven-bits', 'u180e-space', 'fullwidth'];
 const COUNT = 3000;
 
 describe('generated packets', () => {

@@ -28,7 +28,9 @@ export type Plant =
   | 'no-trim' // a value keeps its white space
   | 'second-match' // the second match, not the first
   | 'no-conformance' // the conformance is not read (always null)
-  | 'seven-bits'; // a non-ASCII character is taken for the ASCII one with the same low seven bits
+  | 'seven-bits' // a non-ASCII character is taken for the ASCII one with the same low seven bits
+  | 'u180e-space' // U+180E is white space
+  | 'fullwidth'; // the fullwidth colon, less-than, greater-than, equals sign and quote are the ASCII ones
 
 const PREFIXES = /xmlns:([A-Za-z_][\w.-]*)\s*=\s*["']http:\/\/www\.aiim\.org\/pdfa\/ns\/id\/["']/g;
 
@@ -60,8 +62,8 @@ const NAME_CHAR = /[\w.:-]/;
 
 /** The same reading by plain scanning. */
 export function claimReference(text: string, plant?: Plant): Claim {
-  const xmp = plant === 'seven-bits' ? text.replace(/[\u0080-\uffff]/g, (c) => String.fromCharCode(c.charCodeAt(0) & 127)) : text;
-  const isSpace = plant === 'ascii-space' ? (c: string): boolean => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f' || c === '\v' : (c: string): boolean => /\s/.test(c);
+  const xmp = plant === 'fullwidth' ? text.replace(/[\uff1a\uff1c\uff1e\uff1d\uff02]/g, (c) => ':<>="'['\uff1a\uff1c\uff1e\uff1d\uff02'.indexOf(c)]) : plant === 'seven-bits' ? text.replace(/[\u0080-\uffff]/g, (c) => String.fromCharCode(c.charCodeAt(0) & 127)) : text;
+  const isSpace = plant === 'ascii-space' ? (c: string): boolean => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f' || c === '\v' : (c: string): boolean => /\s/.test(c) || (plant === 'u180e-space' && c === '\u180e');
   const skip = (at: number): number => {
     while (at < xmp.length && isSpace(xmp[at])) at += 1;
     return at;

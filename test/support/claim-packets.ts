@@ -14,8 +14,10 @@ export const packet = (inner: string, attributes = ''): string =>
   `<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about=""${attributes}>${inner}</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>`;
 
 /** A one-page file whose catalog names a metadata stream of `text` (UTF-8, as it stands). */
-export function claimFile(text: string): Uint8Array {
-  return doc({ catalog: '/Metadata 9 0 R', objects: [{ num: 9, dict: '/Type /Metadata /Subtype /XML', stream: new Uint8Array(Buffer.from(text, 'utf8')) }] });
+export function claimFile(text: string, encoding: 'utf8' | 'utf16be' = 'utf8'): Uint8Array {
+  // (UTF-16 keeps a lone surrogate as it is; UTF-8 turns it into U+FFFD.)
+  const data = encoding === 'utf8' ? new Uint8Array(Buffer.from(text, 'utf8')) : new Uint8Array(Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(text, 'utf16le').swap16()]));
+  return doc({ catalog: '/Metadata 9 0 R', objects: [{ num: 9, dict: '/Type /Metadata /Subtype /XML', stream: data }] });
 }
 
 /** A small seeded random source (mulberry32). */
@@ -35,13 +37,21 @@ const pick = <T>(r: Rand, items: readonly T[]): T => items[Math.floor(r() * item
 const chance = (r: Rand, p: number): boolean => r() < p;
 const between = (r: Rand, lo: number, hi: number): number => lo + Math.floor(r() * (hi - lo + 1));
 
-const SPACES = ['', '', '', ' ', ' ', '\n', '\t', '  ', ' ', ' ', '﻿', '　', ' \n ', '​', '\u0085'] as const;
-const VALUES = ['1', '2', '3', '4', '1', '2', '3', '0', '5', '9', '12', '', 'x', '1 2', '+1', '&#50;', ' 2', '2 ', ' 2 ', 'a>b', 'A', 'B', 'U', 'F', 'E', 'a', 'b', 'u', 'AB', 'Q', 'ß', '1<'] as const;
+const SPACES = ['', '', '', ' ', ' ', '\n', '\t', '  ', ' ', ' ', '﻿', '　', ' \n ', '​', '\u0085', '\v', '\f', '\r', '\u1680', '\u2000', '\u2005', '\u200a', '\u2029', '\u202f', '\u205f', '\u180e'] as const;
+const VALUES = ['1', '2', '3', '4', '1', '2', '3', '0', '5', '9', '12', '', 'x', '1 2', '+1', '&#50;', ' 2', '2 ', ' 2 ', 'a>b', 'A', 'B', 'U', 'F', 'E', 'a', 'b', 'u', 'AB', 'Q', 'ß', '1<', '\u{1F600}', '\ud800', '\u212a', '\u017f', '\u0131', '\uff42', '\uff11', '\u00b2', '\u0662', '\ufb00', '2\0', 'a\u{1D41A}'] as const;
 const NS_OTHER = ['http://purl.org/dc/elements/1.1/', 'http://www.aiim.org/pdfa/ns/id', 'HTTP://WWW.AIIM.ORG/PDFA/NS/ID/', 'http://www.aiim.org/pdfa/ns/id/x'] as const;
+
+/** Odd units: controls, lone surrogates, specials, look-alikes of the structural characters (fullwidth, and the units whose low eight bits are one of them). */
+export const STRANGE: readonly string[] = [
+  '\0', '\u0001', '\u001f', '\u007f', '\u0080', '\u009f', '\ud800', '\udbff', '\udc00', '\udfff', '\ufffd', '\ufffe', '\u200d',
+  '\uff1a', '\uff1c', '\uff1e', '\uff1d', '\uff02',
+  ...[':', '<', '>', '=', '"', "'"].flatMap((c) => [1, 2, 5, 0xff].map((k) => String.fromCharCode(c.charCodeAt(0) + 256 * k))),
+];
 
 /** A non-ASCII character: one whose low seven bits are `letter` (so that a reader that keeps seven bits mistakes it for the letter), a letter of Latin-1 or beyond, or a surrogate pair. */
 function foreign(r: Rand, letter: string): string {
-  const kind = Math.floor(r() * 4);
+  const kind = Math.floor(r() * 5);
+  if (kind === 4) return pick(r, STRANGE);
   if (kind === 0) return String.fromCharCode(letter.charCodeAt(0) + 128 * between(r, 1, 20));
   if (kind === 1) return pick(r, ['â', 'š', 'é', 'ß', 'ł', 'ÿ', 'ã', 'á', 'č']);
   if (kind === 2) return pick(r, ['日', '本', 'я', 'Ω', 'ا']);
@@ -122,5 +132,31 @@ export function generate(r: Rand): string {
   // (The claim reader does not parse the markup, so attributes and elements are simply joined.)
   const glue = pick(r, [' ', ' ', '\n', '', '><']);
   const text = packet(parts.map((x) => (x.startsWith('<') ? x : ` ${x}`)).join(glue));
-  return chance(r, 0.15) ? `${text}${' '.repeat(between(r, 1, 50))}` : text;
+  return noise(r, chance(r, 0.15) ? `${text}${' '.repeat(between(r, 1, 50))}` : text);
+}
+
+/** In about a fifth of the packets: one to three units of the odd pool or of white space put in or in place of others, half of them next to a structural character. */
+function noise(r: Rand, text: string): string {
+  if (!chance(r, 0.2)) return text;
+  let out = text;
+  if (chance(r, 0.4)) {
+    // A look-alike in place of the colon of a property name, or of the equals sign or the greater-than sign that follows it.
+    const marks = [...out.matchAll(/:(?=part|conformance)|(?<=part|conformance)\s*[=>]/g)];
+    if (marks.length) {
+      const m = pick(r, marks);
+      const at = m.index + m[0].length - 1;
+      const alike = { ':': ['\uff1a', '\u013a', '\u023a'], '=': ['\uff1d', '\u013d'], '>': ['\uff1e', '\u013e'] }[out[at] as ':' | '=' | '>'];
+      out = out.slice(0, at) + pick(r, alike) + out.slice(at + 1);
+    }
+  }
+  for (let i = between(r, 1, 3); i > 0; i -= 1) {
+    const unit = chance(r, 0.25) ? pick(r, ['\uff1a', '\uff1c', '\uff1e', '\uff1d', '\uff02']) : chance(r, 0.6) ? pick(r, STRANGE) : pick(r, SPACES.filter((x) => x.length === 1));
+    let at = Math.floor(r() * out.length);
+    if (chance(r, 0.5)) {
+      const marks = [...out.matchAll(/[:<>="']/g)];
+      if (marks.length) at = pick(r, marks).index + (chance(r, 0.5) ? 0 : 1);
+    }
+    out = chance(r, 0.5) ? out.slice(0, at) + unit + out.slice(at) : out.slice(0, at) + unit + out.slice(at + 1);
+  }
+  return out;
 }
