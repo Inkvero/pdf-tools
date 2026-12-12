@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Two results pinned through the public calls, in places the other pins do not reach: the TIFF predictor over
-// rows of 4,096 bytes or more (a row longer than one stretch of work), and a cross-reference stream that the
+// rows longer than one stretch of work (40,000 bytes here), and a cross-reference stream that the
 // reader finds at `startxref` although it has neither `/Type /XRef` nor `/W`.
 
 import { open } from '../src/index.ts';
@@ -15,15 +15,15 @@ const setFirstByte = (encoded: Uint8Array): Uint8Array => {
   return copy;
 };
 
-describe('the TIFF predictor over rows of 4,096 bytes or more', () => {
+describe('the TIFF predictor over rows of 40,000 bytes', () => {
   const caller: Caller = 'xrefstm';
-  const filler = letters(200_000, 11);
-  // One byte per colour at Colors 1: 5,000 columns make a row of 5,000 bytes (the file's predictor parameters carry Columns only).
-  const chain = [{ name: 'FlateDecode' as const, predictor: 2 as const, columns: 5000 }];
+  const filler = letters(160_000, 11);
+  // One byte per colour at Colors 1: 40,000 columns make a row of 40,000 bytes (the file's predictor parameters carry Columns only).
+  const chain = [{ name: 'FlateDecode' as const, predictor: 2 as const, columns: 40000 }];
 
   it('gives the result of the file whose stream is not filtered', async () => {
     const made = filtered(caller, chain, filler);
-    const plain = filtered(caller, [], filler, undefined, 5000);
+    const plain = filtered(caller, [], filler, undefined, 40000);
     expect(made.payload).toEqual(plain.payload);
     const got = (await open(made.bytes)).inspect();
     const want = (await open(plain.bytes)).inspect();

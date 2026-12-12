@@ -31,12 +31,12 @@ const report = (name: string, ratio: number, factor: number): void => {
   writeSync(1, `filing-timed test="${name}" points=1 max-ratio=${ratio.toFixed(3)} factor=${factor.toFixed(2)}\n`);
 };
 
-// The TIFF predictor over rows of 4,096 bytes or more (here 5,000): a row longer than one stretch of work, which
+// The TIFF predictor over rows longer than one stretch of work (here 40,000 bytes): a row longer than one stretch of work, which
 // the predictor walks in spans that may start or end inside a row.
 const LONG_ROW = {
-  id: 'the TIFF predictor over rows of 5,000 bytes through a cross-reference stream',
+  id: 'the TIFF predictor over rows of 40,000 bytes through a cross-reference stream',
   caller: 'xrefstm' as const,
-  chain: [{ name: 'FlateDecode' as const, predictor: 2 as const, columns: 5000 }],
+  chain: [{ name: 'FlateDecode' as const, predictor: 2 as const, columns: 40000 }],
   filler: () => letters(200_000, 11),
 };
 
