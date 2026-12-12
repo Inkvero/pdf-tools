@@ -294,7 +294,7 @@ metadata stream, and embedded files (to measure them and check XML). Page conten
 declares (`/Size`, `/Index`, `/N`, `/Count`); what the data holds is counted instead.
 
 The work runs in short steps and gives the event loop a turn every few milliseconds; the time limit is checked
-inside steps too. The decoders of the general-purpose filters do the same every 4,096 bytes. The event loop gets one more turn before a call resolves. After `abort()` runs, the call rejects with `ABORTED` and never resolves with data; an abort sent by a timer or an event during the call takes effect within one step of being due. `timeoutMs` bounds the library's work: a call whose work ended within it does not fail with `TIMEOUT` because of that last turn. With the default limits the longest step measured
+inside steps too. The decoders of the general-purpose filters do the same in every decoder loop: at least every few milliseconds of work they check the time limit and the abort signal and give the event loop a turn. The event loop gets one more turn before a call resolves. After `abort()` runs, the call rejects with `ABORTED` and never resolves with data; an abort sent by a timer or an event during the call takes effect within one step of being due. `timeoutMs` bounds the library's work: a call whose work ended within it does not fail with `TIMEOUT` because of that last turn. With the default limits the longest step measured
 on the hostile test files was 131 ms (scanning a 19 MB string), the slowest file took 1.27 s (1.54 s with about 95 MB
 of embedded XML to measure and check), and an abort took effect at most 4 ms late (the numbers are in
 [SECURITY.md](SECURITY.md#measured-worst-cases)). On ordinary files, opening takes about 11 to 19 % longer than in
