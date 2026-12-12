@@ -55,6 +55,18 @@ class Out {
     this.buf.copyWithin(this.length, from, from + count);
     this.length += count;
   }
+  /** Writes `count` times `byte` (RunLength). */
+  repeat(byte: number, count: number): void {
+    if (this.length + count > this.buf.length) this.grow(this.length + count);
+    this.buf.fill(byte, this.length, this.length + count);
+    this.length += count;
+  }
+  /** Writes `bytes` (RunLength). */
+  append(bytes: Uint8Array): void {
+    if (this.length + bytes.length > this.buf.length) this.grow(this.length + bytes.length);
+    this.buf.set(bytes, this.length);
+    this.length += bytes.length;
+  }
   byteAt(i: number): number {
     return this.buf[i];
   }
@@ -119,9 +131,20 @@ export function flateIsWhole(data: Uint8Array, bound: number): boolean {
   }
 }
 
+/**
+ * Runs `run` until it reports the end, checking the time limit and the abort and giving a turn between two runs.
+ * Each decoder's loop is a plain function that runs over one stretch of about `STEP_BYTES` and keeps its state
+ * between stretches: a loop kept in a plain function runs as fast as before, one inside a generator does not.
+ */
+function* stretches(work: Work, run: () => boolean): Generator<void, void, void> {
+  while (!run()) {
+    work.checkpoint();
+    yield;
+  }
+}
+
 function* lzw(data: Uint8Array, earlyChange: number, work: Work): Generator<void, Uint8Array, void> {
   const out = new Out(work, data.length * 3);
-  let mark = STEP_BYTES;
   // Each code is an earlier output range: where it starts and how long it is (codes 258 and up), so a
   // code is written by copying, without building strings.
   const start = new Int32Array(4096);
@@ -131,109 +154,140 @@ function* lzw(data: Uint8Array, earlyChange: number, work: Work): Generator<void
   let previous = -1;
   let acc = 0;
   let bits = 0;
-  for (let i = 0; i < data.length; i += 1) {
-    acc = ((acc << 8) | data[i]) >>> 0;
-    bits += 8;
-    while (bits >= width) {
-      // A code may copy up to 4,096 bytes: the output counts as well as the input.
-      if (i + out.length >= mark) {
-        work.checkpoint();
-        yield;
-        mark = i + out.length + STEP_BYTES;
+  let i = 0;
+  // A code may copy up to 4,096 bytes: a stretch ends at `STEP_BYTES` bytes read and written together.
+  const run = (): boolean => {
+    const o = out;
+    const d = data;
+    const st = start;
+    const sz = size;
+    const mark = i + o.length + STEP_BYTES;
+    let nx = next;
+    let w = width;
+    let prev = previous;
+    let a = acc;
+    let b = bits;
+    for (let at = i; at < d.length; at += 1) {
+      if (at + o.length >= mark) {
+        i = at;
+        next = nx;
+        width = w;
+        previous = prev;
+        acc = a;
+        bits = b;
+        return false;
       }
-      const code = (acc >>> (bits - width)) & ((1 << width) - 1);
-      bits -= width;
-      acc &= (1 << bits) - 1;
-      if (code === 256) {
-        next = 258;
-        width = 9;
-        previous = -1;
-        continue;
+      a = ((a << 8) | d[at]) >>> 0;
+      b += 8;
+      while (b >= w) {
+        const code = (a >>> (b - w)) & ((1 << w) - 1);
+        b -= w;
+        a &= (1 << b) - 1;
+        if (code === 256) {
+          nx = 258;
+          w = 9;
+          prev = -1;
+          continue;
+        }
+        if (code === 257) return true;
+        const pos = o.length;
+        if (code < 256) {
+          o.push(code);
+        } else if (code < nx) {
+          o.copyWithin(st[code], sz[code]);
+        } else if (code === nx && prev >= 0) {
+          // The code being defined: the previous string plus its own first byte.
+          if (prev < 256) o.push(prev);
+          else o.copyWithin(st[prev], sz[prev]);
+          o.push(o.byteAt(pos));
+        } else {
+          throw damaged('LZW data');
+        }
+        if (prev >= 0 && nx < 4096) {
+          // The new code is the previous string plus the first byte of this one: in the output, the range
+          // from the previous string's start, one byte longer.
+          const prevLen = prev < 256 ? 1 : sz[prev];
+          st[nx] = pos - prevLen;
+          sz[nx] = prevLen + 1;
+          nx += 1;
+        }
+        if (nx + earlyChange >= 1 << w && w < 12) w += 1;
+        prev = code;
       }
-      if (code === 257) return out.done();
-      const at = out.length;
-      if (code < 256) {
-        out.push(code);
-      } else if (code < next) {
-        out.copyWithin(start[code], size[code]);
-      } else if (code === next && previous >= 0) {
-        // The code being defined: the previous string plus its own first byte.
-        if (previous < 256) out.push(previous);
-        else out.copyWithin(start[previous], size[previous]);
-        out.push(out.byteAt(at));
-      } else {
-        throw damaged('LZW data');
-      }
-      if (previous >= 0 && next < 4096) {
-        // The new code is the previous string plus the first byte of this one: in the output, the range
-        // from the previous string's start, one byte longer.
-        const prevLen = previous < 256 ? 1 : size[previous];
-        start[next] = at - prevLen;
-        size[next] = prevLen + 1;
-        next += 1;
-      }
-      if (next + earlyChange >= 1 << width && width < 12) width += 1;
-      previous = code;
     }
-  }
+    return true;
+  };
+  yield* stretches(work, run);
   return out.done();
 }
 
 function* asciiHex(data: Uint8Array, work: Work): Generator<void, Uint8Array, void> {
   const out = new Out(work, data.length / 2 + 1);
   let high = -1;
-  let mark = STEP_BYTES;
-  for (let i = 0; i < data.length; i += 1) {
-    if (i >= mark) {
-      work.checkpoint();
-      yield;
-      mark = i + STEP_BYTES;
+  let i = 0;
+  const run = (): boolean => {
+    const o = out;
+    const d = data;
+    const end = Math.min(d.length, i + STEP_BYTES);
+    let h = high;
+    for (let at = i; at < end; at += 1) {
+      const c = d[at];
+      if (c === 0x3e) {
+        high = h;
+        return true;
+      }
+      if (isWhite(c)) continue;
+      const v = c >= 0x30 && c <= 0x39 ? c - 0x30 : c >= 0x41 && c <= 0x46 ? c - 0x37 : c >= 0x61 && c <= 0x66 ? c - 0x57 : -1;
+      if (v < 0) throw damaged('ASCIIHex data');
+      if (h < 0) h = v;
+      else {
+        o.push(h * 16 + v);
+        h = -1;
+      }
     }
-    const c = data[i];
-    if (c === 0x3e) break;
-    if (isWhite(c)) continue;
-    const v = c >= 0x30 && c <= 0x39 ? c - 0x30 : c >= 0x41 && c <= 0x46 ? c - 0x37 : c >= 0x61 && c <= 0x66 ? c - 0x57 : -1;
-    if (v < 0) throw damaged('ASCIIHex data');
-    if (high < 0) high = v;
-    else {
-      out.push(high * 16 + v);
-      high = -1;
-    }
-  }
+    high = h;
+    i = end;
+    return end >= d.length;
+  };
+  yield* stretches(work, run);
   if (high >= 0) out.push(high * 16);
   return out.done();
 }
 
 function* ascii85(data: Uint8Array, work: Work): Generator<void, Uint8Array, void> {
   const out = new Out(work, data.length);
-  let mark = STEP_BYTES;
   const group: number[] = [];
   const flush = (count: number): void => {
     let n = 0;
     for (let k = 0; k < 5; k += 1) n = n * 85 + (k < group.length ? group[k] : 84);
     for (let k = 0; k < count; k += 1) out.push((n >>> (24 - 8 * k)) & 0xff);
   };
-  for (let i = 0; i < data.length; i += 1) {
-    // A `z` writes four bytes: the output counts as well as the input.
-    if (i + out.length >= mark) {
-      work.checkpoint();
-      yield;
-      mark = i + out.length + STEP_BYTES;
+  let i = 0;
+  // (A stretch is `STEP_BYTES` bytes read; a `z` writes four bytes, so it writes at most four times that.)
+  const run = (): boolean => {
+    const o = out;
+    const d = data;
+    const g = group;
+    const end = Math.min(d.length, i + STEP_BYTES);
+    for (let at = i; at < end; at += 1) {
+      const c = d[at];
+      if (isWhite(c)) continue;
+      if (c === 0x7e) return true; // ~>
+      if (c === 0x7a && g.length === 0) {
+        for (let k = 0; k < 4; k += 1) o.push(0);
+        continue;
+      }
+      if (c < 0x21 || c > 0x75) throw damaged('ASCII85 data');
+      g.push(c - 0x21);
+      if (g.length === 5) {
+        flush(4);
+        g.length = 0;
+      }
     }
-    const c = data[i];
-    if (isWhite(c)) continue;
-    if (c === 0x7e) break; // ~>
-    if (c === 0x7a && group.length === 0) {
-      for (let k = 0; k < 4; k += 1) out.push(0);
-      continue;
-    }
-    if (c < 0x21 || c > 0x75) throw damaged('ASCII85 data');
-    group.push(c - 0x21);
-    if (group.length === 5) {
-      flush(4);
-      group.length = 0;
-    }
-  }
+    i = end;
+    return end >= d.length;
+  };
+  yield* stretches(work, run);
   if (group.length === 1) throw damaged('ASCII85 data');
   if (group.length > 1) flush(group.length - 1);
   return out.done();
@@ -241,30 +295,49 @@ function* ascii85(data: Uint8Array, work: Work): Generator<void, Uint8Array, voi
 
 function* runLength(data: Uint8Array, work: Work): Generator<void, Uint8Array, void> {
   const out = new Out(work, data.length * 2);
-  let mark = STEP_BYTES;
-  for (let i = 0; i < data.length; ) {
-    // A run writes up to 128 bytes from two: the output counts as well as the input.
-    if (i + out.length >= mark) {
-      work.checkpoint();
-      yield;
-      mark = i + out.length + STEP_BYTES;
+  let i = 0;
+  // A run writes up to 128 bytes from two: a stretch ends at `STEP_BYTES` bytes read and written together.
+  const run = (): boolean => {
+    const o = out;
+    const d = data;
+    const mark = i + o.length + STEP_BYTES;
+    let at = i;
+    while (at < d.length) {
+      if (at + o.length >= mark) {
+        i = at;
+        return false;
+      }
+      const n = d[at];
+      at += 1;
+      if (n === 128) return true;
+      if (n < 128) {
+        const end = Math.min(d.length, at + n + 1);
+        o.append(d.subarray(at, end));
+        at = end;
+      } else {
+        if (at >= d.length) return true;
+        o.repeat(d[at], 257 - n);
+        at += 1;
+      }
     }
-    const n = data[i];
-    i += 1;
-    if (n === 128) break;
-    if (n < 128) {
-      for (let k = 0; k <= n && i < data.length; k += 1, i += 1) out.push(data[i]);
-    } else {
-      if (i >= data.length) break;
-      const b = data[i];
-      i += 1;
-      for (let k = 0; k < 257 - n; k += 1) out.push(b);
-    }
-  }
+    return true;
+  };
+  yield* stretches(work, run);
   return out.done();
 }
 
 const num = (v: PdfValue | undefined, fallback: number): number => (typeof v === 'number' && Number.isSafeInteger(v) ? v : fallback);
+
+/** Calls `span(from, to)` over the output positions `0` to `total` in stretches of `STEP_BYTES` (see `stretches`). */
+function* spans(work: Work, total: number, span: (from: number, to: number) => void): Generator<void, void, void> {
+  let at = 0;
+  yield* stretches(work, () => {
+    const to = Math.min(total, at + STEP_BYTES);
+    span(at, to);
+    at = to;
+    return at >= total;
+  });
+}
 
 function* predict(data: Uint8Array, parms: PdfDict | undefined, work: Work): Generator<void, Uint8Array, void> {
   if (!parms) return data;
@@ -279,58 +352,62 @@ function* predict(data: Uint8Array, parms: PdfDict | undefined, work: Work): Gen
   if (predictor === 2) {
     if (bpc !== 8) throw damaged('predictor');
     const out = data.slice();
-    let mark = STEP_BYTES;
-    for (let r = 0; r + rowBytes <= out.length; r += rowBytes) {
-      for (let i = colors; i < rowBytes; i += 1) {
-        if (r + i >= mark) {
-          work.checkpoint();
-          yield;
-          mark = r + i + STEP_BYTES;
-        }
-        out[r + i] = (out[r + i] + out[r + i - colors]) & 0xff;
+    // The whole rows; a stretch may start or end inside a row.
+    yield* spans(work, Math.floor(out.length / rowBytes) * rowBytes, (from, to) => {
+      const o = out;
+      const rb = rowBytes;
+      const c = colors;
+      for (let p = from; p < to; ) {
+        const r = Math.floor(p / rb) * rb;
+        const end = Math.min(rb, p - r + (to - p));
+        for (let i = Math.max(c, p - r); i < end; i += 1) o[r + i] = (o[r + i] + o[r + i - c]) & 0xff;
+        p = r + end;
       }
-    }
+    });
     work.checkpoint();
     return out;
   }
   if (predictor < 10 || predictor > 15) throw damaged('predictor');
   const rows = Math.floor(data.length / (rowBytes + 1));
   const out = new Uint8Array(rows * rowBytes);
-  let mark = STEP_BYTES;
-  for (let r = 0; r < rows; r += 1) {
-    const type = data[r * (rowBytes + 1)];
-    const src = r * (rowBytes + 1) + 1;
-    const dst = r * rowBytes;
-    for (let i = 0; i < rowBytes; i += 1) {
-      if (dst + i >= mark) {
-        work.checkpoint();
-        yield;
-        mark = dst + i + STEP_BYTES;
-      }
-      const raw = data[src + i];
-      const left = i >= bpp ? out[dst + i - bpp] : 0;
-      const up = r > 0 ? out[dst - rowBytes + i] : 0;
-      const upLeft = r > 0 && i >= bpp ? out[dst - rowBytes + i - bpp] : 0;
-      let v: number;
-      switch (type) {
-        case 0: v = raw; break;
-        case 1: v = raw + left; break;
-        case 2: v = raw + up; break;
-        case 3: v = raw + ((left + up) >> 1); break;
-        case 4: {
-          const p = left + up - upLeft;
-          const pa = Math.abs(p - left);
-          const pb = Math.abs(p - up);
-          const pc = Math.abs(p - upLeft);
-          v = raw + (pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft);
-          break;
+  yield* spans(work, out.length, (from, to) => {
+    const o = out;
+    const d = data;
+    const rb = rowBytes;
+    const bp = bpp;
+    for (let p = from; p < to; ) {
+      const r = Math.floor(p / rb);
+      const type = d[r * (rb + 1)];
+      const src = r * (rb + 1) + 1;
+      const dst = r * rb;
+      const end = Math.min(rb, p - dst + (to - p));
+      for (let i = p - dst; i < end; i += 1) {
+        const raw = d[src + i];
+        const left = i >= bp ? o[dst + i - bp] : 0;
+        const up = r > 0 ? o[dst - rb + i] : 0;
+        const upLeft = r > 0 && i >= bp ? o[dst - rb + i - bp] : 0;
+        let v: number;
+        switch (type) {
+          case 0: v = raw; break;
+          case 1: v = raw + left; break;
+          case 2: v = raw + up; break;
+          case 3: v = raw + ((left + up) >> 1); break;
+          case 4: {
+            const pp = left + up - upLeft;
+            const pa = Math.abs(pp - left);
+            const pb = Math.abs(pp - up);
+            const pc = Math.abs(pp - upLeft);
+            v = raw + (pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft);
+            break;
+          }
+          default:
+            throw damaged('predictor');
         }
-        default:
-          throw damaged('predictor');
+        o[dst + i] = v & 0xff;
       }
-      out[dst + i] = v & 0xff;
+      p = dst + end;
     }
-  }
+  });
   work.checkpoint();
   return out;
 }
