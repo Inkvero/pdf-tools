@@ -9,7 +9,7 @@
 // reader fails these tests ("turned" stays false). The time bounds are those of the reference machine; a slower
 // machine (see support/pace.ts) gets proportionally more, up to a ceiling.
 //
-// Two sizes: the first runs in every run (shapes of a size at which a reader that gives no turn is long, and at
+// Two sizes: the first runs in every run (packets of a size at which a reader that gives no turn is long, and at
 // which a reader that checks by time may still be too quick to give one: for it, the second size is the proof);
 // the second, set by CLAIM_LARGE=1, is as large as the default limits allow.
 //
@@ -61,18 +61,18 @@ const report = (name: string, ratio: number, factor: number): void => {
   writeSync(1, `claim-timed test="${name}" points=1 max-ratio=${ratio.toFixed(3)} factor=${factor.toFixed(2)}\n`);
 };
 
-const prefixes = (n: number): string => packet('', Array.from({ length: n }, (_, i) => ` xmlns:p${i}="${PDFAID}"`).join(''));
-const attributeRun = (n: number): string => packet('', ` xmlns:id="${PDFAID}" id:part="${' '.repeat(n)}`);
-const elementRun = (n: number): string => packet(`<id:part>${' '.repeat(n)}`, ` xmlns:id="${PDFAID}"`);
+const declarations = (n: number): string => packet('', Array.from({ length: n }, (_, i) => ` xmlns:p${i}="${PDFAID}"`).join(''));
+const longAttributeValue = (n: number): string => packet('', ` xmlns:id="${PDFAID}" id:part="${' '.repeat(n)}`);
+const longElementValue = (n: number): string => packet(`<id:part>${' '.repeat(n)}`, ` xmlns:id="${PDFAID}"`);
 
 const large = process.env.CLAIM_LARGE === '1';
 const SHAPES: { name: string; text: () => string; large?: boolean }[] = [
-  { name: 'binds 16,000 prefixes', text: () => prefixes(16_000) },
-  { name: 'has a part that is an attribute value of 2,000 white space characters never closed', text: () => attributeRun(2_000) },
-  { name: 'has a part that is an element value of 2,000 white space characters never closed', text: () => elementRun(2_000) },
-  { name: 'binds 200,000 prefixes', text: () => prefixes(200_000), large: true },
-  { name: 'has a part that is an attribute value of 10 MB of white space never closed', text: () => attributeRun(10_000_000), large: true },
-  { name: 'has a part that is an element value of 10 MB of white space never closed', text: () => elementRun(10_000_000), large: true },
+  { name: 'is large', text: () => declarations(16_000) },
+  { name: 'has a long value in the attribute form', text: () => longAttributeValue(2_000) },
+  { name: 'has a long value in the element form', text: () => longElementValue(2_000) },
+  { name: 'is as large as the limits allow', text: () => declarations(200_000), large: true },
+  { name: 'has a very long value in the attribute form', text: () => longAttributeValue(10_000_000), large: true },
+  { name: 'has a very long value in the element form', text: () => longElementValue(10_000_000), large: true },
 ];
 
 describe('the claim reader can be stopped inside its scan', () => {

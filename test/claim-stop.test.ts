@@ -1,9 +1,8 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// The PDF/A claim of an XMP packet is read in steps that are short, whatever the packet holds: a packet that
-// binds many prefixes to the pdfaid namespace, a property whose value is a long run of white space that is never
-// closed (as an attribute and as an element). `inspect()` ends at the time limit, an abort takes effect on time,
+// The PDF/A claim of an XMP packet is read in steps that are short, whatever the packet holds: a large packet,
+// a long value (in the attribute form and in the element form). `inspect()` ends at the time limit, an abort takes effect on time,
 // and no step of the reading (one call of the generator's `next()`, up to the next turn) is longer than 50 ms
 // on the reference machine. A slower machine (see support/pace.ts) gets proportionally more, up to a ceiling.
 //
@@ -23,13 +22,13 @@ interface Shape {
   text: string;
 }
 
-const PREFIXES = 16_000;
-const SPACES = 2_000;
+const MANY = 16_000;
+const LONG = 2_000;
 
 const SHAPES: Shape[] = [
-  { name: 'binds many prefixes to the namespace and has no part', text: packet('', Array.from({ length: PREFIXES }, (_, i) => ` xmlns:p${i}="${PDFAID}"`).join('')) },
-  { name: 'has a part written as an attribute whose value is a run of white space that is never closed', text: packet('', ` xmlns:id="${PDFAID}" id:part="${' '.repeat(SPACES)}`) },
-  { name: 'has a part written as an element whose value is a run of white space that is never closed', text: packet(`<id:part>${' '.repeat(SPACES)}`, ` xmlns:id="${PDFAID}"`) },
+  { name: 'is large', text: packet('', Array.from({ length: MANY }, (_, i) => ` xmlns:p${i}="${PDFAID}"`).join('')) },
+  { name: 'has a long value in the attribute form', text: packet('', ` xmlns:id="${PDFAID}" id:part="${' '.repeat(LONG)}`) },
+  { name: 'has a long value in the element form', text: packet(`<id:part>${' '.repeat(LONG)}`, ` xmlns:id="${PDFAID}"`) },
 ];
 
 const report = (name: string, ratio: number, factor: number): void => {

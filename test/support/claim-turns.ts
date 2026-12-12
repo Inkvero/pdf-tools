@@ -1,8 +1,8 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Packets for the claim reader's turns: for each place where the reader gives the event loop a turn inside a
-// loop, a packet in which that loop runs over a long stretch of text, and how many turns the reading gives there.
+// Packets for the claim reader's turns: for each loop of the reader that gives the event loop a turn, a packet
+// in which that loop passes over a long stretch of text, and the fewest turns the reading gives for it.
 
 import { PDFAID } from './claim-packets.ts';
 

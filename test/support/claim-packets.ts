@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // XMP packets for the tests of the PDF/A claim: a file that holds one, and a seeded generator of many small,
-// odd ones (prefixes that collide or share a suffix, both forms, rebinding, bad values, Unicode white space,
-// short runs of white space, noise).
+// varied ones (prefixes of many shapes, both forms, rebinding, invalid values, Unicode white space, noise).
 
 import { doc } from './build.ts';
 
