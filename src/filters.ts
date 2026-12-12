@@ -352,18 +352,36 @@ function* predict(data: Uint8Array, parms: PdfDict | undefined, work: Work): Gen
   if (predictor === 2) {
     if (bpc !== 8) throw damaged('predictor');
     const out = data.slice();
-    // The whole rows; a stretch may start or end inside a row.
-    yield* spans(work, Math.floor(out.length / rowBytes) * rowBytes, (from, to) => {
-      const o = out;
-      const rb = rowBytes;
-      const c = colors;
-      for (let p = from; p < to; ) {
-        const r = Math.floor(p / rb) * rb;
-        const end = Math.min(rb, p - r + (to - p));
-        for (let i = Math.max(c, p - r); i < end; i += 1) o[r + i] = (o[r + i] + o[r + i - c]) & 0xff;
-        p = r + end;
-      }
-    });
+    const rows = Math.floor(out.length / rowBytes);
+    if (rowBytes < STEP_BYTES) {
+      // Whole rows per stretch, as many as fit in `STEP_BYTES`.
+      const per = Math.floor(STEP_BYTES / rowBytes);
+      let row = 0;
+      yield* stretches(work, () => {
+        const o = out;
+        const rb = rowBytes;
+        const c = colors;
+        const last = Math.min(rows, row + per);
+        for (let r = row * rb; r < last * rb; r += rb) {
+          for (let i = c; i < rb; i += 1) o[r + i] = (o[r + i] + o[r + i - c]) & 0xff;
+        }
+        row = last;
+        return row >= rows;
+      });
+    } else {
+      // A row longer than a stretch: a stretch may start or end inside a row.
+      yield* spans(work, rows * rowBytes, (from, to) => {
+        const o = out;
+        const rb = rowBytes;
+        const c = colors;
+        for (let p = from; p < to; ) {
+          const r = Math.floor(p / rb) * rb;
+          const end = Math.min(rb, p - r + (to - p));
+          for (let i = Math.max(c, p - r); i < end; i += 1) o[r + i] = (o[r + i] + o[r + i - c]) & 0xff;
+          p = r + end;
+        }
+      });
+    }
     work.checkpoint();
     return out;
   }
