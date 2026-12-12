@@ -27,7 +27,8 @@ export type Plant =
   | 'ascii-space' // white space is the ASCII one only
   | 'no-trim' // a value keeps its white space
   | 'second-match' // the second match, not the first
-  | 'no-conformance'; // the conformance is not read (always null)
+  | 'no-conformance' // the conformance is not read (always null)
+  | 'seven-bits'; // a non-ASCII character is taken for the ASCII one with the same low seven bits
 
 const PREFIXES = /xmlns:([A-Za-z_][\w.-]*)\s*=\s*["']http:\/\/www\.aiim\.org\/pdfa\/ns\/id\/["']/g;
 
@@ -58,7 +59,8 @@ export function claimRegex(xmp: string): Claim {
 const NAME_CHAR = /[\w.:-]/;
 
 /** The same reading by plain scanning. */
-export function claimReference(xmp: string, plant?: Plant): Claim {
+export function claimReference(text: string, plant?: Plant): Claim {
+  const xmp = plant === 'seven-bits' ? text.replace(/[\u0080-\uffff]/g, (c) => String.fromCharCode(c.charCodeAt(0) & 127)) : text;
   const isSpace = plant === 'ascii-space' ? (c: string): boolean => c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f' || c === '\v' : (c: string): boolean => /\s/.test(c);
   const skip = (at: number): number => {
     while (at < xmp.length && isSpace(xmp[at])) at += 1;

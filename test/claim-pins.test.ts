@@ -102,6 +102,15 @@ const PINS: Pin[] = [
   { name: 'lets a prefix match after a colon in a longer name', text: p(`${bind('b')} a:b:part="3"`), expected: claim(3) },
   { name: 'reads a prefix of a name that has digits and an underscore', text: p(`${bind('p_1')} p_1:part="1"`), expected: claim(1) },
 
+  // ---- non-ASCII characters in a name, right before the colon
+  { name: 'does not take a non-ASCII letter before the colon for the ASCII letter it resembles', text: p(`${bind('a')} ${bind('ba')} bâ:part="1"`), expected: null },
+  { name: 'does not take a non-ASCII letter before the colon for the ASCII letter it resembles (second letter)', text: p(`${bind('ab')} ${bind('cb')} aš:part="2" aš:conformance="b"`), expected: null },
+  { name: 'does not take a non-ASCII letter before the colon of an element for the ASCII letter it resembles', text: p(`${bind('a')} ${bind('ba')}<bâ:part>1</bâ:part>`), expected: null },
+  { name: 'does not take a letter beyond Latin-1 whose low bits match for the ASCII letter', text: p(`${bind('a')} ${bind('ba')} b\u0161:part="1" b\u2161:part="1"`), expected: null },
+  { name: 'does not take a surrogate pair before the colon for a letter', text: p(`${bind('a')} ${bind('ba')} b\u{1F600}:part="1"`), expected: null },
+  { name: 'reads a prefix that follows a non-ASCII letter, as the attribute form is not anchored', text: p(`${bind('a')} â:part="3" x\u00e2a:part="2"`), expected: claim(2) },
+  { name: 'reads the exact prefix after a non-ASCII name that stands before it', text: p(`${bind('ba')} bâ:part="1" ba:part="2"`), expected: claim(2) },
+
   // ---- white space and the ends of a value
   { name: 'drops white space before and after an attribute value', text: p(`${bind('id')} id:part="  2  " id:conformance=" \n b\t"`), expected: claim(2, 'B') },
   { name: 'accepts white space around the equals sign of a property', text: p(`${bind('id')} id:part \n = \t "2"`), expected: claim(2) },

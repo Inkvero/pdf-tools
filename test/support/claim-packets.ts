@@ -39,6 +39,22 @@ const SPACES = ['', '', '', ' ', ' ', '\n', '\t', '  ', ' ', ' ', '﻿', '　
 const VALUES = ['1', '2', '3', '4', '1', '2', '3', '0', '5', '9', '12', '', 'x', '1 2', '+1', '&#50;', ' 2', '2 ', ' 2 ', 'a>b', 'A', 'B', 'U', 'F', 'E', 'a', 'b', 'u', 'AB', 'Q', 'ß', '1<'] as const;
 const NS_OTHER = ['http://purl.org/dc/elements/1.1/', 'http://www.aiim.org/pdfa/ns/id', 'HTTP://WWW.AIIM.ORG/PDFA/NS/ID/', 'http://www.aiim.org/pdfa/ns/id/x'] as const;
 
+/** A non-ASCII character: one whose low seven bits are `letter` (so that a reader that keeps seven bits mistakes it for the letter), a letter of Latin-1 or beyond, or a surrogate pair. */
+function foreign(r: Rand, letter: string): string {
+  const kind = Math.floor(r() * 4);
+  if (kind === 0) return String.fromCharCode(letter.charCodeAt(0) + 128 * between(r, 1, 20));
+  if (kind === 1) return pick(r, ['â', 'š', 'é', 'ß', 'ł', 'ÿ', 'ã', 'á', 'č']);
+  if (kind === 2) return pick(r, ['日', '本', 'я', 'Ω', 'ا']);
+  return pick(r, ['\u{1F600}', '\u{1D400}', '\u{20BB7}']);
+}
+
+/** `p` with a non-ASCII character in a name: in place of one of its characters, or inserted (often right before where a colon would follow). */
+function foreignName(r: Rand, p: string): string {
+  const at = chance(r, 0.5) ? p.length - 1 : Math.floor(r() * p.length);
+  if (chance(r, 0.4)) return p.slice(0, at + 1) + foreign(r, p[at]);
+  return p.slice(0, at) + foreign(r, p[at]) + p.slice(at + 1);
+}
+
 /** Prefixes of one packet: a mix of plain, colliding (one inside another), dotted and dashed names. */
 function prefixes(r: Rand): string[] {
   const count = chance(r, 0.1) ? between(r, 0, 50) : between(r, 0, 4);
@@ -87,7 +103,10 @@ export function generate(r: Rand): string {
   }
   // Properties: for bound prefixes, for unbound ones, and for names that contain a prefix.
   const owners = [...ps, ...ps.map((p) => `${pick(r, ['x', 'pdf', 'a', 'b'])}${p}`), pick(r, ['id', 'q', 'a'])];
-  const properties = between(r, 0, Math.min(owners.length, ps.length + 3));
+  // In a share of the packets, names with non-ASCII characters in them or right before the colon.
+  if (chance(r, 0.25)) for (const p of ps) if (chance(r, 0.7)) owners.push(foreignName(r, p), foreignName(r, pick(r, ['a', 'b', 'ab', 'ba', 'id'])));
+  if (chance(r, 0.05)) for (const p of ps) parts.push(`xmlns:${foreignName(r, p)}="${PDFAID}"`);
+  const properties = between(r, 0, Math.min(owners.length, ps.length + 3)) + (owners.length > ps.length * 2 + 1 ? 2 : 0);
   for (let i = 0; i < properties; i += 1) {
     const p = pick(r, owners);
     const good = chance(r, 0.6);
