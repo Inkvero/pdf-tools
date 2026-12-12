@@ -73,9 +73,10 @@ export interface Made {
 /**
  * A file of the caller `caller` whose stream is `chain` applied to a payload of `filler` bytes. An empty chain
  * writes the stream unfiltered. `filler` is the bytes between the parts the reader needs, so that the stream is
- * as long as the test wants. Break the data with `damage` to make a file whose result differs.
+ * as long as the test wants. Break the data with `damage` to make a file whose result differs; `extra` is
+ * further entries of the stream's dictionary.
  */
-export function filtered(caller: Caller, chain: Stage[], filler: Uint8Array, damage?: (encoded: Uint8Array) => Uint8Array, columns = columnsOf(chain)): Made {
+export function filtered(caller: Caller, chain: Stage[], filler: Uint8Array, damage?: (encoded: Uint8Array) => Uint8Array, columns = columnsOf(chain), extra = ''): Made {
   const entries = filterEntries(chain);
   const encode = (payload: Uint8Array): Uint8Array => {
     const encoded = encodeChain(chain, payload);
@@ -85,7 +86,7 @@ export function filtered(caller: Caller, chain: Stage[], filler: Uint8Array, dam
     const payload = fit(columns, 0, filler);
     const objects = pages('/Names << /EmbeddedFiles << /Names [(a.bin) 4 0 R] >> >>');
     objects.push({ num: 4, head: '<< /Type /Filespec /F (a.bin) /UF (a.bin) /EF << /F 5 0 R >> /AFRelationship /Data >>' });
-    objects.push({ num: 5, head: `/Type /EmbeddedFile ${entries}`, data: encode(payload) });
+    objects.push({ num: 5, head: `/Type /EmbeddedFile ${entries} ${extra}`, data: encode(payload) });
     return { bytes: classic(objects), payload };
   }
   if (caller === 'xmp') {
@@ -93,7 +94,7 @@ export function filtered(caller: Caller, chain: Stage[], filler: Uint8Array, dam
     const tail = bytesOf(XMP_TAIL);
     const payload = concat([head, fit(columns, head.length + tail.length, filler), tail]);
     const objects = pages('/Metadata 4 0 R');
-    objects.push({ num: 4, head: `/Type /Metadata /Subtype /XML ${entries}`, data: encode(payload) });
+    objects.push({ num: 4, head: `/Type /Metadata /Subtype /XML ${entries} ${extra}`, data: encode(payload) });
     return { bytes: classic(objects), payload };
   }
   // The files with a cross-reference stream, written by hand: the stream is object 5 (objstm) or object 4 (xrefstm).
@@ -115,7 +116,7 @@ export function filtered(caller: Caller, chain: Stage[], filler: Uint8Array, dam
     const header = `2 0 3 ${o2.length + 1} `;
     const start = bytesOf(`${header}${o2}\n${o3}\n`);
     payload = concat([start, fit(columns, start.length, filler)]);
-    add(4, `/Type /ObjStm /N 2 /First ${header.length} ${entries}`, encode(payload));
+    add(4, `/Type /ObjStm /N 2 /First ${header.length} ${entries} ${extra}`, encode(payload));
     const here = at;
     const table = concat([xrefRow(0, 0, 65535), xrefRow(1, offsets.get(1)!, 0), xrefRow(2, 4, 0), xrefRow(2, 4, 1), xrefRow(1, offsets.get(4)!, 0), xrefRow(1, here, 0)]);
     add(5, '/Type /XRef /Size 6 /W [1 4 2] /Root 1 0 R', table);
@@ -126,7 +127,7 @@ export function filtered(caller: Caller, chain: Stage[], filler: Uint8Array, dam
     const here = at;
     const real = concat([xrefRow(0, 0, 65535), xrefRow(1, offsets.get(1)!, 0), xrefRow(1, offsets.get(2)!, 0), xrefRow(1, offsets.get(3)!, 0), xrefRow(1, here, 0)]);
     payload = concat([real, fit(columns, real.length, filler)]);
-    add(4, `/Type /XRef /Size 5 /W [1 4 2] /Root 1 0 R ${entries}`, encode(payload));
+    add(4, `/Type /XRef /Size 5 /W [1 4 2] /Root 1 0 R ${entries} ${extra}`, encode(payload));
     parts.push(bytesOf(`startxref\n${here}\n%%EOF\n`));
   }
   return { bytes: concat(parts), payload };
