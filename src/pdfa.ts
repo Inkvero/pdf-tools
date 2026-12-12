@@ -62,8 +62,11 @@ class ReversedTrie {
   readonly ends: number[] = [-1];
   private readonly children = new Map<number, number>();
 
-  /** Adds `p` (not empty, not added before) as prefix number `index`. */
-  add(p: string, index: number): void {
+  /**
+   * Adds `p` (not empty, not added before) as prefix number `index`. The comparison along an edge can run as long as
+   * the prefix: it checks and yields every STRETCH characters, as the passes over the text do.
+   */
+  *add(p: string, index: number, checkpoint: () => void): Generator<void, void, void> {
     const n = p.length;
     let node = 0;
     let d = 0;
@@ -81,7 +84,15 @@ class ReversedTrie {
       const s = this.src[child];
       const to = Math.min(this.depth[child], n);
       let k = d + 1;
-      while (k < to && s.charCodeAt(s.length - 1 - k) === p.charCodeAt(n - 1 - k)) k += 1;
+      let work = 0;
+      while (k < to && s.charCodeAt(s.length - 1 - k) === p.charCodeAt(n - 1 - k)) {
+        k += 1;
+        if (++work >= STRETCH) {
+          work = 0;
+          checkpoint();
+          yield;
+        }
+      }
       if (k === this.depth[child]) {
         node = child;
         d = k;
@@ -186,7 +197,7 @@ function* readPrefixes(xmp: string, checkpoint: () => void): Generator<void, { o
     const p = xmp.slice(colon + 1, nameEnd);
     if (!seen.has(p)) {
       seen.add(p);
-      trie.add(p, order.length);
+      yield* trie.add(p, order.length, checkpoint);
       order.push(p);
     }
     // The look-up, and the insertion into the trie: each in proportion to the prefix.

@@ -8,6 +8,7 @@
 
 import { pdfaClaim } from '../src/pdfa.ts';
 import { SHAPES } from './support/claim-turns.ts';
+import { PDFAID } from './support/claim-packets.ts';
 
 describe('the claim reader gives a turn in every loop over the text', () => {
   for (const shape of SHAPES) {
@@ -22,4 +23,28 @@ describe('the claim reader gives a turn in every loop over the text', () => {
       expect(checks).toBe(turns);
     });
   }
+});
+
+describe('the prefix trie gives a turn while it compares long names', () => {
+  // Two packets whose bound names have the same lengths: in the first the names end alike, so adding the second to
+  // the trie compares them along their whole length; in the second they differ at once. The first must give a turn
+  // for each stretch of that comparison beyond what the second gives, and check before each.
+  const L = 1 << 20;
+  const bind = (p: string): string => `xmlns:${p}="${PDFAID}"`;
+  const read = (text: string): { turns: number; checks: number } => {
+    let checks = 0;
+    let turns = 0;
+    const steps = pdfaClaim(text, () => {
+      checks += 1;
+    });
+    while (!steps.next().done) turns += 1;
+    return { turns, checks };
+  };
+
+  it(`gives at least ${Math.floor((L / 1024) * 0.9)} more turns when two names share an ending of ${L} characters, and checks before each`, () => {
+    const alike = read(`${bind(`a${'b'.repeat(L)}`)} ${bind(`c${'b'.repeat(L)}`)}`);
+    const apart = read(`${bind(`a${'b'.repeat(L)}`)} ${bind(`c${'d'.repeat(L)}`)}`);
+    expect(alike.turns - apart.turns).toBeGreaterThanOrEqual(Math.floor((L / 1024) * 0.9));
+    expect(alike.checks).toBe(alike.turns);
+  });
 });
