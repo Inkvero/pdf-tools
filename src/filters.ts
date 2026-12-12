@@ -22,6 +22,12 @@ const MAX_FILTERS = 8;
  */
 const STEP_BYTES = 4096;
 
+/**
+ * Bytes an LZW stretch may write before the check and the turn: a code copies earlier output, so writing these
+ * takes far less time than reading as many input bytes, and a turn every 4,096 of them costs more than the copying.
+ */
+const LZW_OUTPUT_STEP = 65536;
+
 /** Output that stops at the room the budget leaves. */
 class Out {
   private buf: Uint8Array;
@@ -155,20 +161,21 @@ function* lzw(data: Uint8Array, earlyChange: number, work: Work): Generator<void
   let acc = 0;
   let bits = 0;
   let i = 0;
-  // A code may copy up to 4,096 bytes: a stretch ends at `STEP_BYTES` bytes read and written together.
+  // A code may copy up to 4,096 bytes: a stretch ends at `STEP_BYTES` bytes read or `LZW_OUTPUT_STEP` written.
   const run = (): boolean => {
     const o = out;
     const d = data;
     const st = start;
     const sz = size;
-    const mark = i + o.length + STEP_BYTES;
+    const inMark = i + STEP_BYTES;
+    const outMark = o.length + LZW_OUTPUT_STEP;
     let nx = next;
     let w = width;
     let prev = previous;
     let a = acc;
     let b = bits;
     for (let at = i; at < d.length; at += 1) {
-      if (at + o.length >= mark) {
+      if (at >= inMark || o.length >= outMark) {
         i = at;
         next = nx;
         width = w;
