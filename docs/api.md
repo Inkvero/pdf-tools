@@ -20,8 +20,8 @@ problem.
   - `signal?: AbortSignal`: stops the call with `ABORTED`. An already aborted signal rejects at once. After `abort()`
     runs, the call rejects with `ABORTED` and never resolves with data. The library gives the event loop a turn at
     least every few milliseconds of work and once more before it resolves. A few single steps run to their end between
-    two turns (the first reading of the input, zlib's native inflation, the conversion of large text fields); `SECURITY.md`
-    lists them. An abort sent by a timer or an event during
+    two turns (the first reading of the input, zlib's native inflation, turning a large metadata packet into text); `SECURITY.md`
+    lists them with their measured lengths. An abort sent by a timer or an event during
     the call takes effect within one step of being due; an abort sent after that last turn comes after the call has
     resolved. Not promised: honouring an abort the host meant earlier by its own clock but whose `abort()` has not run.
   - `password?: string`: the user or owner password of an encrypted file. Without one, only the empty password is
