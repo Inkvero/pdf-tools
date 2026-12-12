@@ -52,7 +52,8 @@ const isQuote = (c: number): boolean => c === 0x22 || c === 0x27;
 /**
  * A trie of the reversed prefixes, with chains of single children merged (so it has fewer than two nodes per
  * prefix, whatever their length). A node at depth `d` stands for the last `d` characters of `src[node]`; its
- * children are found by `node * 128 + c`, `c` the next character back (prefixes are ASCII).
+ * children are found by `node * 128 + c`, `c` the next character back: prefixes hold only `[A-Za-z0-9_.-]` (the
+ * binding rule), so every key added has `c` below 128, and `child` looks up no other character.
  */
 class ReversedTrie {
   private readonly depth: number[] = [0];
@@ -105,6 +106,9 @@ class ReversedTrie {
 
   /** The child of `node` for character `c`, or -1. */
   child(node: number, c: number): number {
+    // Only a prefix character can lead anywhere; any other (a code of 128 or more would name another node's key)
+    // ends the walk.
+    if (!isNameChar(c)) return -1;
     return this.children.get(node * 128 + c) ?? -1;
   }
 
