@@ -19,6 +19,7 @@ import { Work } from '../src/work.ts';
 import { CASES, filtered } from './support/filtered.ts';
 import { decoding } from './support/decode-hook.ts';
 import { allowance, sample, slowdown } from './support/pace.ts';
+import { letters } from './support/encoders.ts';
 
 vi.mock('../src/filters.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/filters.ts')>();
@@ -30,8 +31,17 @@ const report = (name: string, ratio: number, factor: number): void => {
   writeSync(1, `filing-timed test="${name}" points=1 max-ratio=${ratio.toFixed(3)} factor=${factor.toFixed(2)}\n`);
 };
 
+// The TIFF predictor over rows of 4,096 bytes or more (here 5,000): a row longer than one stretch of work, which
+// the predictor walks in spans that may start or end inside a row.
+const LONG_ROW = {
+  id: 'the TIFF predictor over rows of 5,000 bytes through a cross-reference stream',
+  caller: 'xrefstm' as const,
+  chain: [{ name: 'FlateDecode' as const, predictor: 2 as const, columns: 5000 }],
+  filler: () => letters(200_000, 11),
+};
+
 describe('each decoder can be stopped inside its loop', () => {
-  for (const c of CASES) {
+  for (const c of [...CASES, LONG_ROW]) {
     for (const kind of ['abort', 'timeout'] as const) {
       it(`${kind === 'abort' ? 'an abort' : 'the time limit'} at the first turn inside ${c.id} ends the reading at its next check, within 100 ms on the reference machine`, () => {
         const { bytes } = filtered(c.caller, c.chain, c.filler());
