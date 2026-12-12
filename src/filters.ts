@@ -1,8 +1,8 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Stream decoding for the streams this library reads: object streams, cross-reference streams and the XMP
-// metadata stream. Every decoder stops at the room the budget leaves (`maxStreamBytes` for one stream,
+// Stream decoding for the streams this library reads: object streams, cross-reference streams, the XMP
+// metadata stream and embedded files. Every decoder stops at the room the budget leaves (`maxStreamBytes` for one stream,
 // `maxInflateBytes` for all together); Flate uses zlib with `maxOutputLength`. The general-purpose filters
 // are read (Flate, LZW, ASCIIHex, ASCII85, RunLength, with PNG and TIFF predictors); an image filter on one of
 // these streams, or one this library does not know, is `DAMAGED`.
@@ -15,6 +15,12 @@ import type { Work } from './work.ts';
 
 /** The most filters one stream may chain. */
 const MAX_FILTERS = 8;
+
+/**
+ * Bytes a decoder reads or writes between two checks of the time limit and the abort, each followed by a turn
+ * given to the event loop (a `yield`): input bytes, and output bytes too where a loop writes more than it reads.
+ */
+const STEP_BYTES = 4096;
 
 /** Output that stops at the room the budget leaves. */
 class Out {
@@ -113,8 +119,9 @@ export function flateIsWhole(data: Uint8Array, bound: number): boolean {
   }
 }
 
-function lzw(data: Uint8Array, earlyChange: number, work: Work): Uint8Array {
+function* lzw(data: Uint8Array, earlyChange: number, work: Work): Generator<void, Uint8Array, void> {
   const out = new Out(work, data.length * 3);
+  let mark = STEP_BYTES;
   // Each code is an earlier output range: where it starts and how long it is (codes 258 and up), so a
   // code is written by copying, without building strings.
   const start = new Int32Array(4096);
@@ -128,6 +135,12 @@ function lzw(data: Uint8Array, earlyChange: number, work: Work): Uint8Array {
     acc = ((acc << 8) | data[i]) >>> 0;
     bits += 8;
     while (bits >= width) {
+      // A code may copy up to 4,096 bytes: the output counts as well as the input.
+      if (i + out.length >= mark) {
+        work.checkpoint();
+        yield;
+        mark = i + out.length + STEP_BYTES;
+      }
       const code = (acc >>> (bits - width)) & ((1 << width) - 1);
       bits -= width;
       acc &= (1 << bits) - 1;
@@ -166,10 +179,17 @@ function lzw(data: Uint8Array, earlyChange: number, work: Work): Uint8Array {
   return out.done();
 }
 
-function asciiHex(data: Uint8Array, work: Work): Uint8Array {
+function* asciiHex(data: Uint8Array, work: Work): Generator<void, Uint8Array, void> {
   const out = new Out(work, data.length / 2 + 1);
   let high = -1;
-  for (const c of data) {
+  let mark = STEP_BYTES;
+  for (let i = 0; i < data.length; i += 1) {
+    if (i >= mark) {
+      work.checkpoint();
+      yield;
+      mark = i + STEP_BYTES;
+    }
+    const c = data[i];
     if (c === 0x3e) break;
     if (isWhite(c)) continue;
     const v = c >= 0x30 && c <= 0x39 ? c - 0x30 : c >= 0x41 && c <= 0x46 ? c - 0x37 : c >= 0x61 && c <= 0x66 ? c - 0x57 : -1;
@@ -184,8 +204,9 @@ function asciiHex(data: Uint8Array, work: Work): Uint8Array {
   return out.done();
 }
 
-function ascii85(data: Uint8Array, work: Work): Uint8Array {
+function* ascii85(data: Uint8Array, work: Work): Generator<void, Uint8Array, void> {
   const out = new Out(work, data.length);
+  let mark = STEP_BYTES;
   const group: number[] = [];
   const flush = (count: number): void => {
     let n = 0;
@@ -193,6 +214,12 @@ function ascii85(data: Uint8Array, work: Work): Uint8Array {
     for (let k = 0; k < count; k += 1) out.push((n >>> (24 - 8 * k)) & 0xff);
   };
   for (let i = 0; i < data.length; i += 1) {
+    // A `z` writes four bytes: the output counts as well as the input.
+    if (i + out.length >= mark) {
+      work.checkpoint();
+      yield;
+      mark = i + out.length + STEP_BYTES;
+    }
     const c = data[i];
     if (isWhite(c)) continue;
     if (c === 0x7e) break; // ~>
@@ -212,9 +239,16 @@ function ascii85(data: Uint8Array, work: Work): Uint8Array {
   return out.done();
 }
 
-function runLength(data: Uint8Array, work: Work): Uint8Array {
+function* runLength(data: Uint8Array, work: Work): Generator<void, Uint8Array, void> {
   const out = new Out(work, data.length * 2);
+  let mark = STEP_BYTES;
   for (let i = 0; i < data.length; ) {
+    // A run writes up to 128 bytes from two: the output counts as well as the input.
+    if (i + out.length >= mark) {
+      work.checkpoint();
+      yield;
+      mark = i + out.length + STEP_BYTES;
+    }
     const n = data[i];
     i += 1;
     if (n === 128) break;
@@ -232,7 +266,7 @@ function runLength(data: Uint8Array, work: Work): Uint8Array {
 
 const num = (v: PdfValue | undefined, fallback: number): number => (typeof v === 'number' && Number.isSafeInteger(v) ? v : fallback);
 
-function predict(data: Uint8Array, parms: PdfDict | undefined, work: Work): Uint8Array {
+function* predict(data: Uint8Array, parms: PdfDict | undefined, work: Work): Generator<void, Uint8Array, void> {
   if (!parms) return data;
   const predictor = num(parms.get('Predictor'), 1);
   if (predictor <= 1) return data;
@@ -245,8 +279,16 @@ function predict(data: Uint8Array, parms: PdfDict | undefined, work: Work): Uint
   if (predictor === 2) {
     if (bpc !== 8) throw damaged('predictor');
     const out = data.slice();
+    let mark = STEP_BYTES;
     for (let r = 0; r + rowBytes <= out.length; r += rowBytes) {
-      for (let i = colors; i < rowBytes; i += 1) out[r + i] = (out[r + i] + out[r + i - colors]) & 0xff;
+      for (let i = colors; i < rowBytes; i += 1) {
+        if (r + i >= mark) {
+          work.checkpoint();
+          yield;
+          mark = r + i + STEP_BYTES;
+        }
+        out[r + i] = (out[r + i] + out[r + i - colors]) & 0xff;
+      }
     }
     work.checkpoint();
     return out;
@@ -254,11 +296,17 @@ function predict(data: Uint8Array, parms: PdfDict | undefined, work: Work): Uint
   if (predictor < 10 || predictor > 15) throw damaged('predictor');
   const rows = Math.floor(data.length / (rowBytes + 1));
   const out = new Uint8Array(rows * rowBytes);
+  let mark = STEP_BYTES;
   for (let r = 0; r < rows; r += 1) {
     const type = data[r * (rowBytes + 1)];
     const src = r * (rowBytes + 1) + 1;
     const dst = r * rowBytes;
     for (let i = 0; i < rowBytes; i += 1) {
+      if (dst + i >= mark) {
+        work.checkpoint();
+        yield;
+        mark = dst + i + STEP_BYTES;
+      }
       const raw = data[src + i];
       const left = i >= bpp ? out[dst + i - bpp] : 0;
       const up = r > 0 ? out[dst - rowBytes + i] : 0;
@@ -305,31 +353,35 @@ export function filtersOf(dict: PdfDict, resolve: (v: PdfValue | undefined) => P
   return { names, parms };
 }
 
-/** Decodes `data` through `names` (in order), within the budget. */
-export function decode(data: Uint8Array, names: string[], parms: (PdfDict | undefined)[], work: Work): Uint8Array {
+/**
+ * Decodes `data` through `names` (in order), within the budget. A step of the reading: it checks the time limit
+ * and the abort and gives a turn every few thousand bytes of each decoder (but Flate's own inflation).
+ */
+export function* decode(data: Uint8Array, names: string[], parms: (PdfDict | undefined)[], work: Work): Generator<void, Uint8Array, void> {
   let out = data;
-  names.forEach((name, i) => {
+  for (let i = 0; i < names.length; i += 1) {
+    const name = names[i];
     const parm = parms[i];
     switch (name) {
       case 'FlateDecode':
       case 'Fl':
-        out = predict(inflate(out, work), parm, work);
+        out = yield* predict(inflate(out, work), parm, work);
         break;
       case 'LZWDecode':
       case 'LZW':
-        out = predict(lzw(out, num(parm?.get('EarlyChange'), 1) === 0 ? 0 : 1, work), parm, work);
+        out = yield* predict(yield* lzw(out, num(parm?.get('EarlyChange'), 1) === 0 ? 0 : 1, work), parm, work);
         break;
       case 'ASCIIHexDecode':
       case 'AHx':
-        out = asciiHex(out, work);
+        out = yield* asciiHex(out, work);
         break;
       case 'ASCII85Decode':
       case 'A85':
-        out = ascii85(out, work);
+        out = yield* ascii85(out, work);
         break;
       case 'RunLengthDecode':
       case 'RL':
-        out = runLength(out, work);
+        out = yield* runLength(out, work);
         break;
       case 'Crypt': {
         // In a file that is not encrypted (or after decryption), only the identity crypt filter can apply.
@@ -340,6 +392,6 @@ export function decode(data: Uint8Array, names: string[], parms: (PdfDict | unde
       default:
         throw damaged('filter');
     }
-  });
+  }
   return out;
 }
