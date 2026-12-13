@@ -11,7 +11,7 @@
 // a /Contents array of 0 to 1,000 parts, filters, lengths, damage, and a large string by reference.
 
 import { deflateSync } from 'node:zlib';
-import { buildPdf, maskObj, setImage } from './page-image-build.mjs';
+import { buildPdf, makeJbig2, maskObj, setImage } from './page-image-build.mjs';
 import { fixtures, progressive, sofAt } from './page-image-fixtures.mjs';
 import { oracle } from './page-image-model.mjs';
 
@@ -149,6 +149,24 @@ const MUTATORS = {
   // the size of the mask and the parameters of its filter, at and past the bounds (the data is left as it is)
   maskSize: (m, r) => { if (!m.objs.mask) return 'no mask'; const [w, h] = r.pick([['20000', '2000'], ['20001', '16'], ['8000', '5001'], ['46341', '46341'], ['3000000000', '64'], ['64', '90'], ['100000', '100000']]); Object.assign(m.objs.mask.dict, { Width: w, Height: h }); return `mask ${w} x ${h}`; },
   maskParms: (m, r) => { if (!m.objs.mask) return 'no mask'; const v = r.pick(['<< /K -1 /Columns 64 >>', '<< /K -1 /Columns 64 /Rows 90 >>', '<< /K 0 /Columns 64 /BlackIs1 true >>', '<< >>', '<< /K -1.0 /Columns 64 >>', '<< /K -1 /Columns 64.0 >>', '<< /K -1 /Columns 4294967360 >>', '<< /K -2 /Columns 64 >>', '<< /Columns 20001 >>', '<< /K -1 /Rows -1 >>', '<< /BlackIs1 1 >>', '<< /Predictor 12 >>', '[ << /K -1 /Columns 64 >> ]', null]); if (v === null) delete m.objs.mask.dict.DecodeParms; else m.objs.mask.dict.DecodeParms = v; return `mask parameters ${v}`; },
+  // what the mask's data is read with against the mask's own size: /Columns and /Rows that are and are not /Width and /Height, the switches, a JBIG2 page of the same and of another size
+  maskDataSize: (m, r) => {
+    const [w, h] = r.pick([[64, 90], [128, 90], [1728, 90], [64, 45]]);
+    const fresh = !m.objs.mask;
+    if (fresh) { m.resources.XObject.Mk0 = '@mask'; m.parts[m.parts.length - 1].text += ' q 0.016 g 200 0 0 300 50 60 cm /Mk0 Do Q'; }
+    if (r.chance(0.3)) {
+      const [pw, ph] = r.pick([[w, h], [w, h], [w, h], [w * 2, h], [w >> 1, h], [w, h + 1], [w, h - 1]]);
+      m.objs.mask = maskObj(w, h, 'jbig2');
+      m.objs.mask.data = makeJbig2(Math.min(w, pw), Math.min(h, ph), pw, ph);
+      return `JBIG2 mask ${w} x ${h}, its page ${pw} x ${ph}${fresh ? ' (added)' : ''}`;
+    }
+    m.objs.mask = maskObj(w, h, 'ccitt');
+    const v = r.pick([`<< /K -1 /Columns ${w} >>`, `<< /K -1 /Columns ${w} /Rows ${h} >>`, `<< /K -1 /Columns ${w} /BlackIs1 true >>`, `<< /K -1 /Columns ${w} /EncodedByteAlign true >>`, `<< /K -1 /Columns ${w} /EndOfLine false /EndOfBlock true >>`,
+      `<< /K -1 /Columns ${w + 1} >>`, `<< /K -1 /Columns ${w - 1} >>`, `<< /K -1 /Columns ${w * 2} >>`, `<< /K -1 /Columns ${w >> 1} >>`, '<< /K -1 /Columns 64 >>', '<< /K -1 >>', '<< >>', null,
+      `<< /K -1 /Columns ${w} /Rows ${h - 1} >>`, `<< /K -1 /Columns ${w} /Rows ${h + 1} >>`, `<< /K -1 /Columns ${w} /Rows 0 >>`, `<< /K -1 /Columns ${w} /EndOfLine true >>`, `<< /K -1 /Columns ${w} /EndOfBlock false >>`, `<< /K -1 /Columns ${w} /Rows ${h} /EndOfBlock false >>`]);
+    if (v === null) delete m.objs.mask.dict.DecodeParms; else m.objs.mask.dict.DecodeParms = v;
+    return `CCITT mask ${w} x ${h} with parameters ${v}${fresh ? ' (added)' : ''}`;
+  },
   // the JPEG's own header against the dictionary: a size one off, a second frame header, a scan header past the cap, components that do not fit
   jpegFrame: (m, r) => {
     const o = m.objs.image;

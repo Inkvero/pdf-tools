@@ -1184,6 +1184,7 @@ function checkMask(doc: Doc, dict: Map<string, Value>): OracleMask {
   // up), /Rows (0 and up) as direct integers no larger than the side cap, and the four switches as booleans; with
   // /JBIG2Decode: /JBIG2Globals as a reference. poppler takes a default for a number that is not an integer of
   // its own size, pdf.js takes the number as written.
+  const columns: number[] = [], rows: number[] = [];
   if (dict.has('DecodeParms')) {
     const dp = doc.resolve(dict.get('DecodeParms'));
     if (!dp || dp.t !== 'dict') return other('images', 'mask /DecodeParms not a dictionary');
@@ -1191,8 +1192,13 @@ function checkMask(doc: Doc, dict: Map<string, Value>): OracleMask {
     for (const [k, v] of dp.v) {
       if (filter === 'CCITTFaxDecode' && Object.hasOwn(least, k)) {
         if (v.t !== 'num' || !v.int || v.v < least[k] || v.v > CAPS.maxSide) other('images', `mask /DecodeParms /${k}`);
+        if (k === 'Columns') columns.push(v.v);
+        if (k === 'Rows') rows.push(v.v);
       } else if (filter === 'CCITTFaxDecode' && ['BlackIs1', 'EndOfLine', 'EncodedByteAlign', 'EndOfBlock'].includes(k)) {
         if (v.t !== 'bool') other('images', `mask /DecodeParms /${k} not a boolean`);
+        // pdf.js does not hand /EndOfBlock to its decoder; /EndOfLine true over data without the codes is
+        // decoded differently by pdf.js and poppler.
+        if ((k === 'EndOfLine' && v.v) || (k === 'EndOfBlock' && !v.v)) other('images', `mask /DecodeParms /${k} not at its default`);
       } else if (!(filter === 'JBIG2Decode' && k === 'JBIG2Globals' && v.t === 'ref')) {
         other('images', 'a mask /DecodeParms key outside the list');
       }
@@ -1201,6 +1207,12 @@ function checkMask(doc: Doc, dict: Map<string, Value>): OracleMask {
   const w = dict.get('Width'), h = dict.get('Height');
   if (!w || w.t !== 'num' || !w.int || !h || h.t !== 'num' || !h.int || w.v < 1 || h.v < 1) {
     return other('images', 'mask /Width or /Height');
+  }
+  // CCITT data has no size of its own: poppler decodes rows of /Columns bits (1,728 by default) and cuts them into
+  // rows of /Width; pdf.js hands /Columns, /Rows and the dictionary's size to its decoder. One number each.
+  if (filter === 'CCITTFaxDecode') {
+    if (columns.length === 0) columns.push(1728);
+    if (columns.some((n) => n !== w.v) || rows.some((n) => n !== h.v)) other('images', 'mask /Columns or /Rows is not the size of the mask');
   }
   // The mask under the image's caps: poppler drops a stencil of 2^31 pixels or more, pdf.js paints it.
   if (w.v > CAPS.maxSide || h.v > CAPS.maxSide || w.v * h.v > CAPS.maxPixels) other('images', 'mask over the size caps');
@@ -1445,6 +1457,16 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
             if (!image) other('images', 'a mask before the image');
             if (mask) stop('MORE_THAN_ONE_IMAGE', 'a second mask painted');
             const m = checkMask(doc, xo.dict);
+            // A JBIG2 mask: poppler gives the bytes of the page its first segment sizes, pdf.js decodes to the
+            // dictionary's size. The first segment is the page information (type 48, no referred segments,
+            // page 1, 19 bytes), of the dictionary's size.
+            if (m.filter === 'JBIG2Decode') {
+              const s0 = xo.stream.dataStart, b = doc.b;
+              const u32 = (at: number): number => ((b[at] << 24) | (b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3]) >>> 0;
+              if (xo.stream.dataEnd - s0 < 30 || b[s0 + 4] !== 48 || b[s0 + 5] !== 0 || b[s0 + 6] !== 1 || u32(s0 + 7) !== 19 || u32(s0 + 11) !== m.width || u32(s0 + 15) !== m.height) {
+                other('images', 'the page information of a JBIG2 mask is not what its dictionary says');
+              }
+            }
             if (m.filter === 'DCTDecode') {
               const frame = jpegFrame(doc.b, xo.stream.dataStart, xo.stream.dataEnd);
               if (!frame || frame.bits !== 8 || frame.width !== m.width || frame.height !== m.height || frame.components !== 1) {

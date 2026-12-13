@@ -58,6 +58,14 @@ function frameOf(data) {
   }
   return null;
 }
+/**
+ * A JBIG2 stream begins with its page information segment (type 48, no referred segments, page 1, 19 bytes of
+ * data), and that says `width` x `height`.
+ */
+const pageInformationSays = (data, width, height) => {
+  const b = Buffer.from(data);
+  return b.length >= 30 && b[4] === 48 && b[5] === 0 && b[6] === 1 && b.readUInt32BE(7) === 19 && b.readUInt32BE(11) === width && b.readUInt32BE(15) === height;
+};
 const frameSays = (data, width, height, components) => {
   const f = frameOf(Buffer.from(data));
   return f !== null && f.bits === 8 && f.width === width && f.height === height && f.components === components;
@@ -405,6 +413,9 @@ export function oracle(model, options = {}) {
       if (!MASK_FILTERS.has(mf)) return no('mask filter name');
     }
     if (mf === 'DCTDecode' && !frameSays(mk.obj.data, Number(e.Width), Number(e.Height), 1)) return no('the frame header of a JPEG mask differs from its dictionary');
+    // The data of a /CCITTFaxDecode mask is rows of /Columns bits (1,728 when not said) and, to one reader, /Rows
+    // of them: both must be the mask's own size. Two switches are left at their defaults.
+    const parms = {};
     if (e.DecodeParms !== undefined) {
       // written as `<< /Key value ... >>` with plain values
       const body = /^<<\s*(.*?)\s*>>$/s.exec(e.DecodeParms);
@@ -425,9 +436,16 @@ export function oracle(model, options = {}) {
         } else if (mf === 'CCITTFaxDecode' && FAX_SWITCHES.has(key)) {
           if (value !== 'true' && value !== 'false') return no('mask DecodeParms ' + key);
         } else return no('mask DecodeParms key ' + key);
+        parms[key] = value;
         i += 2;
       }
     }
+    if (mf === 'CCITTFaxDecode') {
+      if (Number(parms.Columns ?? 1728) !== Number(e.Width)) return no('mask /Columns is not its /Width');
+      if (parms.Rows !== undefined && Number(parms.Rows) !== Number(e.Height)) return no('mask /Rows is not its /Height');
+      if (parms.EndOfLine === 'true' || parms.EndOfBlock === 'false') return no('mask /EndOfLine or /EndOfBlock not at its default');
+    }
+    if (mf === 'JBIG2Decode' && !pageInformationSays(mk.obj.data, Number(e.Width), Number(e.Height))) return no('the page information of a JBIG2 mask differs from its dictionary');
     const t = mk.ctm;
     if (mk.loose) return no('the matrix of the mask is not one every reader computes alike');
     if (t[1] !== 0 || t[2] !== 0) return no('mask rotated or skewed');

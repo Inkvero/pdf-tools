@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 import {
-  buildPdf, draw, iccObj, imageObj, makeJpeg, maskObj, presetModel, setContent, setImage, wrapQ,
+  buildPdf, draw, iccObj, imageObj, makeG4, makeJbig2, makeJpeg, maskObj, presetModel, setContent, setImage, wrapQ,
 } from './page-image-build.mjs';
 
 const R = (...reasons) => ({ reasons });
@@ -740,6 +740,47 @@ export function fixtures() {
   ]) add(`mask-parms-${id}`, 'refusal', `a G4 stencil mask with /DecodeParms ${desc}`, maskParms(parms), R('OTHER_CONTENT'));
   add('mask-parms-on-flate', 'refusal', 'a /FlateDecode stencil mask with /DecodeParms /Predictor 12', ed(A, (m) => { withMask(m, 'raw'); Object.assign(m.objs.mask.dict, { Filter: '/FlateDecode', DecodeParms: '<< /Predictor 12 /Columns 8 >>' }); m.objs.mask.data = deflateSync(m.objs.mask.data); }), R('OTHER_CONTENT'));
   add('mask-parms-without-filter', 'refusal', 'a stencil mask without a filter, with /DecodeParms /K -1', ed(A, (m) => { withMask(m, 'raw'); m.objs.mask.dict.DecodeParms = '<< /K -1 >>'; }), R('OTHER_CONTENT'));
+
+  // What the mask's data is read with against the mask's own size: a reader decodes rows of /Columns bits and
+  // another of /Width, so the two must be one number; the same for /Rows and /Height, and for the page a JBIG2
+  // stream names in its first segment.
+  const faxMask = (w, h, parms) => ed(A, (m) => { withMask(m, 'ccitt', w, h); if (parms === null) delete m.objs.mask.dict.DecodeParms; else m.objs.mask.dict.DecodeParms = parms; });
+  add('ok-mask-g4-columns-by-default', 'accepted', 'a G4 stencil mask 1,728 wide without /Columns (1,728 is the default)', faxMask(1728, 90, '<< /K -1 >>'), 'ok');
+  add('ok-mask-g4-black-is-1', 'accepted', 'a G4 stencil mask with /BlackIs1 true and the other switches at their defaults', faxMask(64, 90, '<< /K -1 /Columns 64 /BlackIs1 true /EndOfLine false /EncodedByteAlign false /EndOfBlock true >>'), 'ok');
+  for (const [id, desc, w, h, parms] of [
+    ['columns-64-width-20000', '/Columns 64 on a mask 20,000 wide', 20000, 2000, '<< /K -1 /Columns 64 >>'],
+    ['columns-below-width', '/Columns 63 on a mask 64 wide', 64, 90, '<< /K -1 /Columns 63 >>'],
+    ['columns-above-width', '/Columns 65 on a mask 64 wide', 64, 90, '<< /K -1 /Columns 65 >>'],
+    ['columns-absent-width-64', 'no /Columns (1,728) on a mask 64 wide', 64, 90, '<< /K -1 >>'],
+    ['columns-absent-width-1727', 'no /Columns (1,728) on a mask 1,727 wide', 1727, 90, '<< /K -1 >>'],
+    ['empty-parms-width-64', 'an empty /DecodeParms on a mask 64 wide', 64, 90, '<< >>'],
+    ['no-parms-width-64', 'no /DecodeParms on a mask 64 wide', 64, 90, null],
+    ['rows-below-height', '/Rows 89 on a mask 90 high', 64, 90, '<< /K -1 /Columns 64 /Rows 89 >>'],
+    ['rows-above-height', '/Rows 91 on a mask 90 high', 64, 90, '<< /K -1 /Columns 64 /Rows 91 >>'],
+    ['rows-0', '/Rows 0 on a mask 90 high', 64, 90, '<< /K -1 /Columns 64 /Rows 0 >>'],
+    ['end-of-line-true', '/EndOfLine true', 64, 90, '<< /K -1 /Columns 64 /EndOfLine true >>'],
+    ['end-of-block-false', '/EndOfBlock false', 64, 90, '<< /K -1 /Columns 64 /Rows 90 /EndOfBlock false >>'],
+  ]) add(`mask-g4-${id}`, 'refusal', `a G4 stencil mask with ${desc}`, faxMask(w, h, parms), R('OTHER_CONTENT'));
+  const jbig2Mask = (w, h, data) => ed(A, (m) => { withMask(m, 'jbig2', w, h); if (data) m.objs.mask.data = data; });
+  add('ok-mask-jbig2', 'accepted', 'a JBIG2 stencil mask whose page information says the mask\'s size', jbig2Mask(64, 90), 'ok');
+  add('ok-mask-jbig2-region-smaller', 'accepted', 'a JBIG2 stencil mask whose page is the mask\'s size, its one region smaller', jbig2Mask(64, 90, makeJbig2(32, 45, 64, 90)), 'ok');
+  const firstSegment = (change) => { const d = makeJbig2(64, 90); change(d); return d; };
+  for (const [id, desc, data] of [
+    ['page-wider', 'whose page information says 128 x 90', makeJbig2(128, 90)],
+    ['page-narrower', 'whose page information says 32 x 90', makeJbig2(32, 90)],
+    ['page-taller', 'whose page information says 64 x 91', makeJbig2(64, 90, 64, 91)],
+    ['page-shorter', 'whose page information says 64 x 89', makeJbig2(64, 89)],
+    ['page-height-unknown', 'whose page information leaves the height open', firstSegment((d) => d.fill(0xff, 15, 19))],
+    ['region-first', 'that begins with a region, the page information after it', Buffer.concat([makeJbig2(64, 90).subarray(30), makeJbig2(64, 90).subarray(0, 30)])],
+    ['file-header', 'that begins with the header of a JBIG2 file', Buffer.concat([Buffer.from([0x97, 0x4a, 0x42, 0x32, 0x0d, 0x0a, 0x1a, 0x0a, 1, 0, 0, 0, 1]), makeJbig2(64, 90)])],
+    ['page-association-long', 'whose first segment has a four-byte page association', firstSegment((d) => (d[4] = 0x70))],
+    ['first-segment-refers', 'whose first segment refers to another', firstSegment((d) => (d[5] = 0x20))],
+    ['first-segment-length', 'whose page information is 20 bytes long', firstSegment((d) => (d[10] = 20))],
+    ['first-segment-page-2', 'whose first segment belongs to page 2', firstSegment((d) => (d[6] = 2))],
+    ['data-short', 'of 29 bytes', makeJbig2(64, 90).subarray(0, 29)],
+    ['data-empty', 'without data', Buffer.alloc(0)],
+    ['data-of-g4', 'whose data is a G4 stream', makeG4(64, 90)],
+  ]) add(`mask-jbig2-${id}`, 'refusal', `a JBIG2 stencil mask ${desc}`, jbig2Mask(64, 90, data), R('OTHER_CONTENT'));
   add('mask-under-matrix-turned-and-back', 'refusal', 'a stencil mask under a matrix turned and turned back', ed(A, (m) => { withMask(m); lastPart(m).text = lastPart(m).text.replace('200 0 0 300 50 60 cm', '0 1 -1 0 0 0 cm 0 -1 1 0 0 0 cm 200 0 0 300 50 60 cm'); }), R('OTHER_CONTENT'));
 
   // The JPEG's own header: exactly one frame header before the scan header, baseline or progressive, that says the

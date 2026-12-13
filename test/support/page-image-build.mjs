@@ -63,6 +63,20 @@ export function makeG4(columns, rows) {
   return out;
 }
 
+/**
+ * A JBIG2 embedded stream for a stencil: a page information segment of `pageWidth` x `pageHeight`, then one
+ * immediate generic region of `columns` x `rows` at the page's corner, coded MMR (the Group 4 stream above).
+ */
+export function makeJbig2(columns, rows, pageWidth = columns, pageHeight = rows) {
+  const u32 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+  // segment number, type, no referred segments, page 1, length of the data
+  const segment = (number, type, data) => Buffer.from([...u32(number), type, 0, 1, ...u32(data.length), ...data]);
+  return Buffer.concat([
+    segment(0, 48, [...u32(pageWidth), ...u32(pageHeight), ...u32(0), ...u32(0), 0, 0, 0]),
+    segment(1, 38, [...u32(columns), ...u32(rows), ...u32(0), ...u32(0), 0, 1, ...makeG4(columns, rows)]),
+  ]);
+}
+
 /** A 1-bit stencil with no filter: `rows` rows of ceil(columns/8) bytes (0 bits paint). */
 export function makeRawStencil(columns, rows) {
   return Buffer.alloc(Math.ceil(columns / 8) * rows, 0xaa);
@@ -229,6 +243,9 @@ export function maskObj(width, height, filter = 'ccitt', extra = {}) {
     dict.Filter = '/CCITTFaxDecode';
     dict.DecodeParms = `<< /K -1 /Columns ${width} >>`;
     data = makeG4(width, height);
+  } else if (filter === 'jbig2') {
+    dict.Filter = '/JBIG2Decode';
+    data = makeJbig2(width, height);
   } else {
     data = makeRawStencil(width, height);
   }
