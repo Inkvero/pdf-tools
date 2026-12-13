@@ -257,7 +257,7 @@ const sized = (r: Rect): boolean => r[2] - r[0] >= LEAST_SIDE && r[3] - r[1] >= 
 const reach = (x: number): boolean => Math.abs(x) <= REACH;
 const scale = (x: number): boolean => Math.abs(x) <= REACH && Math.abs(x) >= 1 / REACH;
 /**
- * Whether `cm` with the numbers `m` leaves a matrix every reader holds alike: `m` a scale and a move within
+ * Whether `cm` with the numbers `m` leaves a matrix pdf.js and poppler hold alike: `m` a scale and a move within
  * REACH, and `ctm`, the matrix in force after it, a scale and a move within the bounds of REACH.
  */
 const steady = (m: Matrix, ctm: Matrix): boolean =>
@@ -267,7 +267,7 @@ interface GraphicsState {
   ctm: Matrix;
   /**
    * The matrix in force came through a `cm` that was not steady (a turn or a skew, also one undone later, or a
-   * number out of bounds): where it puts things is not the same for every reader.
+   * number out of bounds): where it puts things is not the same for pdf.js and poppler.
    */
   loose: boolean;
   /** The intersection of every clip in force, in default user space; null for none. */
@@ -491,7 +491,7 @@ export class PageReading {
     let rotate: PageSize['rotate'] = 0;
     const turned = nearest.get('Rotate');
     if (turned) {
-      // Quarter turns, at most one whole turn either way: a number every reader holds, whatever it holds numbers in.
+      // Quarter turns, at most one whole turn either way: a number pdf.js and poppler hold alike, whatever they hold numbers in.
       const r = this.integer(turned, 'Rotate');
       if (r === undefined || r % 90 !== 0 || r < -360 || r > 360) return refuse('OTHER_CONTENT', 'page-keys');
       rotate = (((r % 360) + 360) % 360) as PageSize['rotate'];
