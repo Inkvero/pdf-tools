@@ -38,6 +38,13 @@ Describes the one image a page consists of, and returns that image's stored byte
 a single picture, stored as a JPEG, laid over the whole page, and nothing else. This is the form of a scanned page.
 Any other page is not an error: the call resolves to `{ ok: false, reason }`. The image is never decoded.
 
+**The promise.** `readPageImage` returns a page's image when the page has the accepted form below, and that form is
+checked against two readers: pdf.js 6.5.438 and poppler 26.11.0. Before a release, every generated file the call
+accepts (every fixture, and every accepted mutation of two seeds of 10,000) is read by both, and the call's answer
+(which image, its size, the page box, the rotation, that nothing else is painted) must agree with both, and the
+two with each other, within 1 pt. This says nothing about any other program that reads PDF files, and nothing about
+a file outside the form: such a file is refused.
+
 - `bytes`: as for `open`. It is copied first.
 - `options` (`PageImageOptions`, optional, a plain object; an unknown key, `password` included, is
   `INVALID_ARGUMENT`):
@@ -98,13 +105,13 @@ The checks run in this fixed order and the first that fails gives the answer, so
 | 3 | `/Encrypt` in a trailer | `ENCRYPTED` | |
 | 4 | the file is linearized | `NOT_SINGLE_READING` | `'linearized'` (linearized files are refused in this version) |
 | 4 | the file has more than one revision | `NOT_SINGLE_READING` | `'revisions'` |
-| 4 | the file needed repair, or has an object defined twice, hidden or unresolved (as `inspect().structure` counts them) | `NOT_SINGLE_READING` | |
-| 4 | the page tree is not one that every reader numbers alike: a node with kids whose `/Count` is not written as a whole number equal to the pages below it, a node reached twice, a page not typed `/Page` or with `/Kids`, a node with kids not typed `/Pages`, or a kid that is not a reference to a dictionary | `NOT_SINGLE_READING` | |
+| 4 | the file needed repair, or has an object defined twice or hidden (`inspect().structure.repaired`, `.shadowedObjects` and `.hiddenObjects`), or an action reference that cannot be followed (`inspect().active.unresolved`) | `NOT_SINGLE_READING` | |
+| 4 | the page tree is not strict: a node with kids whose `/Count` is not written as a whole number equal to the pages below it, a node reached twice, a page not typed `/Page` or with `/Kids`, a node with kids not typed `/Pages`, or a kid that is not a reference to a dictionary | `NOT_SINGLE_READING` | |
 | 5 | the file has no page `pageIndex` | `NO_PAGE` | |
 | 6 | an object read on the way (the page and what it inherits from, `/Resources`, its `/XObject` dictionary, each content stream, each XObject the content names, an ICC stream) has not exactly one definition, repeats a key, or has a `/Length` that is neither its data nor its data plus one end of line; a node on the page's way below the root whose `/Parent` is not a reference to the node above it, or a root that has a `/Parent`; `/Resources` or its `/XObject` present but not a dictionary; a name in the content that `/Resources` does not define; a reference that leads nowhere | `NOT_SINGLE_READING` | |
-| 7 | a page dictionary key outside the accepted ones; `/Rotate` not a multiple of 90; `/UserUnit` not 1; no usable `/MediaBox` (also one without width or height) | `OTHER_CONTENT` | `'page-keys'` |
+| 7 | a page dictionary key outside the accepted ones; `/Rotate` that is not a whole number written in digits, a multiple of 90, from -360 to 360; `/UserUnit` not 1; no usable `/MediaBox`: not four numbers, a number beyond ±14,400, or a width or height under 3 or over 14,400 points | `OTHER_CONTENT` | `'page-keys'` |
 | 7 | `/Annots` that is not an empty array | `OTHER_CONTENT` | `'annotations'` |
-| 8 | `/CropBox` differs from the media box by more than 1 pt on an edge | `NOT_WHOLE_PAGE` | `'crop-box'` |
+| 8 | `/CropBox` that is not four numbers within ±14,400, that lies outside the media box on any edge (even by a hair), that is more than 1 pt inside it on an edge, or whose width or height is under 3 points | `NOT_WHOLE_PAGE` | `'crop-box'` |
 | 9 | `/Contents` absent, empty or without a stream | `NO_IMAGE` | |
 | 9 | a content stream with a filter other than none or one `/FlateDecode`, or with decode parameters | `OTHER_CONTENT` | `'content-filter'` |
 | 9 | more than 16 content streams, 262,144 stored bytes or 65,536 decoded bytes | `OTHER_CONTENT` | `'content-limits'` |
@@ -119,9 +126,9 @@ The checks run in this fixed order and the first that fails gives the answer, so
 | 13 | the image dictionary has a key outside the accepted ones, decode parameters, a bit depth other than 8, a colour space other than `/DeviceGray`, `/DeviceRGB` or `/ICCBased` with `/N` 1 or 3, or a width or height that is not a direct integer | `UNSUPPORTED_IMAGE` | |
 | 14 | a side outside 1 to 20,000 pixels, or more than 40,000,000 pixels | `TOO_LARGE` | |
 | 14 | the image data does not begin as a JPEG whose scan header comes within 64 segments and 65,536 bytes; it has no frame header before the scan, more than one, or one that is not of a baseline or progressive frame; or the frame header does not say 8-bit samples and the width, height and number of components of the image dictionary | `UNSUPPORTED_IMAGE` | |
-| 15 | the image is not placed axis-aligned and unflipped, or is not within 1 pt, on every edge, of what a reader shows (the crop box where the page has one, cut to the media box, else the media box) | `NOT_WHOLE_PAGE` | `'placement'` |
-| 15 | a clip in force does not contain the image rectangle | `NOT_WHOLE_PAGE` | `'clip'` |
-| 16 | the stencil mask is not a 1-bit `/ImageMask` with the accepted keys, has a `/Decode`, has an unknown filter, is a JPEG whose frame header does not say its width and height and one component (read as for the image), or is placed outside the page or not axis-aligned | `OTHER_CONTENT` | `'images'` |
+| 15 | the image is not placed axis-aligned and unflipped, or is not within 1 pt, on every edge, of what a reader shows (the crop box where the page has one, else the media box); or a `cm` on the way is not only a scale and a move, or has a number beyond ±100,000, or leaves a scale outside 1/100,000 to 100,000 or a move beyond ±100,000 | `NOT_WHOLE_PAGE` | `'placement'` |
+| 15 | a clip in force does not contain the image rectangle, or was set under such a `cm`, or by a `re` with a number beyond ±100,000 | `NOT_WHOLE_PAGE` | `'clip'` |
+| 16 | the stencil mask is not a 1-bit `/ImageMask` with the accepted keys, has a `/Decode`, has an unknown filter, has a width or height that is not a direct whole number from 1 to 20,000 or more than 40,000,000 pixels, has `/DecodeParms` other than none or an empty dictionary (with `/CCITTFaxDecode`: direct whole numbers `/K` from -1 to 20,000, `/Columns` from 1 and `/Rows` from 0, each to 20,000, and the switches `/BlackIs1`, `/EndOfLine`, `/EncodedByteAlign`, `/EndOfBlock` as `true` or `false`; with `/JBIG2Decode`: only `/JBIG2Globals` as a reference), is a JPEG whose frame header does not say its width and height and one component (read as for the image), or is placed outside the media box or not axis-aligned | `OTHER_CONTENT` | `'images'` |
 | 17 | the content ends and no image was painted | `NO_IMAGE` | |
 
 The accepted content is made of `q`, `Q`, `cm`, `re` followed by `W n` (a clip), `ri`, `g` (with a value from 0
@@ -136,6 +143,14 @@ cannot be decoded, which `inspect()` reports as `repaired`) is not refused for i
 
 Pages, resources and lengths may be in object streams, and the cross-reference may be a stream: the file is read
 as `open` reads it, and the same rules apply to what is found there.
+
+Numbers, as the checks above state them, are bounded by what both pdf.js and poppler read the same way: the
+boxes' numbers (±14,400) and sides (3 to 14,400 points; ISO 32000-1:2008, Annex C.2 recommends sides of 3 to
+14,400 units, a recommendation, not a rule of the file format), `/Rotate` (a multiple of 90 within ±360), the
+operands of `cm` (only scale and move: `a 0 0 d e f`, each within ±100,000, a scale of at least 1/100,000, and the
+same for the product in force) and of `re` (within ±100,000), the mask's sides and pixels (as the image's), and the
+mask's `/DecodeParms`. A file with a number outside these is refused with the reason of the check it belongs to; it
+is not repaired into the form.
 
 `'text'` says only that the first thing outside the accepted form was a text operator: the call does not look at
 whether the text is visible. The caps (16 content streams, 262,144 and 65,536 bytes, 64 operators, nesting 8, 20,000
