@@ -67,6 +67,13 @@ const LEAST_SIDE = 3;
  * the way, the place of the image differs between them by far less than SLACK.
  */
 const REACH = 100_000;
+/**
+ * The header of the JPEG: its scan header begins within the first FRAME_BYTES bytes of the data, after at most
+ * FRAME_SEGMENTS segments. Nothing of the JPEG beyond that is read. (In real scans it begins within the first
+ * 757 bytes, after 3 to 7 segments.)
+ */
+const FRAME_SEGMENTS = 64;
+const FRAME_BYTES = 65_536;
 /** Content bytes scanned between two checks of the time limit and the abort, each followed by a turn. */
 const SCAN_STEP = 4096;
 
@@ -622,7 +629,41 @@ export class PageReading {
     return refuse('UNSUPPORTED_FILTER', only !== undefined && only !== null && NAMED_FILTERS.has(only) ? (only as PageImageDetail) : 'other');
   }
 
-  /** The image dictionary: its filter, its keys, its bit depth and colour space, then its size. */
+  /**
+   * Whether the header of the JPEG `data` has exactly one frame header, of a baseline or a progressive frame, that
+   * gives 8-bit samples, `width`, `height` and `components`. The data must begin with the start marker, then
+   * segments of tables, application data or comments with the one frame header among them, then the scan header;
+   * fill bytes, any other marker or frame, a second frame header, or a scan header beyond the caps, and it does
+   * not. A reader that decodes the JPEG at its own size and scales the result, and one that reads rows as wide as
+   * the dictionary says from it, show the same picture only when the two say the same. Only these markers are
+   * read: nothing of the image is decoded.
+   */
+  private *frame(data: Uint8Array, width: number, height: number, components: number): Generator<void, boolean, void> {
+    const end = Math.min(data.length, FRAME_BYTES);
+    if (end < 2 || data[0] !== 0xff || data[1] !== 0xd8) return false;
+    let at = 2;
+    let fits: boolean | undefined;
+    for (let segments = 0; segments <= FRAME_SEGMENTS; segments += 1) {
+      if (this.due()) yield;
+      if (at + 4 > end || data[at] !== 0xff) return false;
+      const marker = data[at + 1];
+      const length = data[at + 2] * 256 + data[at + 3];
+      // The scan header: what the one frame header before it said.
+      if (marker === 0xda) return fits === true;
+      if (marker === 0xc0 || marker === 0xc2) {
+        if (fits !== undefined || at + 10 > end || length !== 8 + 3 * data[at + 9]) return false;
+        fits = data[at + 4] === 8 && data[at + 5] * 256 + data[at + 6] === height && data[at + 7] * 256 + data[at + 8] === width && data[at + 9] === components;
+      } else {
+        // Quantisation and Huffman tables, the restart interval, application data, a comment.
+        const known = marker === 0xdb || marker === 0xc4 || marker === 0xdd || (marker >= 0xe0 && marker <= 0xef) || marker === 0xfe;
+        if (!known || length < 2) return false;
+      }
+      at += 2 + length;
+    }
+    return false;
+  }
+
+  /** The image dictionary: its filter, its keys, its bit depth and colour space, its size, then the JPEG's own. */
   *image(dict: PdfDict): Generator<void, ImageFound, void> {
     yield* this.imageFilter(dict);
     for (const [key] of dict.entries) if (!IMAGE_KEYS.has(key)) return refuse('UNSUPPORTED_IMAGE');
@@ -648,7 +689,9 @@ export class PageReading {
     const height = this.directInteger(dict, 'Height');
     if (width === undefined || height === undefined) return refuse('UNSUPPORTED_IMAGE');
     if (width < 1 || height < 1 || width > PAGE_IMAGE_CAPS.side || height > PAGE_IMAGE_CAPS.side || width * height > PAGE_IMAGE_CAPS.pixels) return refuse('TOO_LARGE');
-    return { width, height, components, colorSpace, data: this.extents.get(dict)! };
+    const data = this.extents.get(dict)!;
+    if (!(yield* this.frame(data, width, height, components))) return refuse('UNSUPPORTED_IMAGE');
+    return { width, height, components, colorSpace, data };
   }
 
   /** The dictionary of a stencil mask: described, never decoded. */
@@ -833,6 +876,8 @@ export class PageReading {
               if (!image) return refuse('OTHER_CONTENT', 'images');
               if (mask) return refuse('MORE_THAN_ONE_IMAGE');
               const found = this.mask(dict);
+              // A mask that is a JPEG: its one frame header says the size too, and one component.
+              if (found.filter === 'DCTDecode' && !(yield* this.frame(this.extents.get(dict)!, found.width, found.height, 1))) return refuse('OTHER_CONTENT', 'images');
               if (state.loose) return refuse('OTHER_CONTENT', 'images');
               if (!contains(media, rect(c[4], c[5], c[4] + c[0], c[5] + c[3]))) return refuse('OTHER_CONTENT', 'images');
               mask = found;

@@ -71,7 +71,9 @@ Nothing in a file is executed, no file or network access happens, and nothing is
 - **It reads the page it is asked for**, the objects that page leads to (the page and the nodes it inherits from,
   `/Resources`, its `/XObject` dictionary, the content streams, the image, an ICC profile and one stencil mask), and
   the file's structure as `open` reads it, under the same limits, time check and abort. It does not decode the image
-  or the mask, and it executes nothing.
+  or the mask, and it executes nothing. Of a JPEG it reads the markers before the scan and no more (at most 64
+  segments within the first 65,536 bytes), to see that the one frame header says the size and the number of
+  components the image dictionary says.
 - **It accepts one form and refuses everything else**: a whitelist, not a list of bad cases. The file has one
   revision, is not linearized and not encrypted, and needed no repair; every object it reads has exactly one
   definition and a `/Length` that matches its data (for compressed content, plus at most one end of line before `endstream`); the page has only the accepted keys; the content is made of a
