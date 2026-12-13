@@ -380,6 +380,52 @@ export function fixtures() {
   add('parent-leads-nowhere', 'refusal', 'a /Parent that names an object the file does not have', ed(A, (m) => (m.page.Parent = '99 0 R')), R('NOT_SINGLE_READING'));
   add('parent-on-root', 'refusal', 'the root of the page tree has a /Parent (a node with /Rotate 90)', ed(A, (m) => { m.objs.other = otherNode('/Rotate 90'); m.pagesDict.Parent = '@other'; }), R('NOT_SINGLE_READING'));
 
+  // ===== the page tree: a page must have the same index for every reader ================================
+  const NSR = R('NOT_SINGLE_READING');
+  const mid = (f) => ed(A, (m) => { m.midNode = true; m.page.Parent = '@mid'; f?.(m); });
+  add('ok-tree-two-levels', 'accepted', 'a page tree node between the root and the page', mid(), 'ok');
+  add('tree-count-too-small', 'refusal', 'the root /Count 0 with one page: a reader that counts skips the page', ed(A, (m) => (m.pagesDict.Count = '0')), NSR);
+  add('tree-count-too-large', 'refusal', 'the root /Count 5 with one page', ed(A, (m) => (m.pagesDict.Count = '5')), NSR);
+  add('tree-count-real', 'refusal', 'the root /Count written 1.0', ed(A, (m) => (m.pagesDict.Count = '1.0')), NSR);
+  add('tree-count-by-reference', 'refusal', 'the root /Count as a reference to a number', ed(A, (m) => { m.objs.one = { plain: '1' }; m.pagesDict.Count = '@one'; }), NSR);
+  add('tree-count-of-node-before', 'refusal', 'a node before the page says /Count 0 for its one page: page 1 is another page for a reader that counts', ed(A, (m) => {
+    m.objs.blank = { plain: '<< /Type /Page /Parent @node /MediaBox [0 0 100 100] /Contents [ ] >>' };
+    m.objs.node = { plain: '<< /Type /Pages /Parent 2 0 R /Kids [ @blank ] /Count 0 >>' };
+    m.pagesDict.Kids = '[ @node @page ]';
+    m.pagesDict.Count = '2';
+  }), NSR, { pageIndex: 1 });
+  add('tree-count-of-node-above', 'refusal', 'the node above the page says /Count 3', mid((m) => (m.midDict = { Count: '3' })), NSR);
+  add('tree-count-missing-above', 'refusal', 'the node above the page has no /Count', mid((m) => (m.midDict = { Count: undefined })), NSR);
+  add('tree-page-twice', 'refusal', 'the page listed twice in /Kids (/Count 2)', ed(A, (m) => { m.kidsExtra = '@page'; m.pagesDict.Count = '2'; }), NSR);
+  add('tree-page-twice-second', 'refusal', 'the page listed twice in /Kids, read as page 2', ed(A, (m) => { m.kidsExtra = '@page'; m.pagesDict.Count = '2'; }), NSR, { pageIndex: 1 });
+  add('tree-page-type-missing', 'refusal', 'a page without /Type', ed(A, (m) => dropKey(m.page, 'Type')), NSR);
+  add('tree-page-type-pages', 'refusal', 'a page typed /Pages (it has no /Kids)', ed(A, (m) => (m.page.Type = '/Pages')), NSR);
+  add('tree-page-type-other', 'refusal', 'a page typed /Foo', ed(A, (m) => (m.page.Type = '/Foo')), NSR);
+  add('tree-page-with-kids', 'refusal', 'a page that has /Kids', ed(A, (m) => (m.page.Kids = '[ ]')), NSR);
+  add('tree-root-type-missing', 'refusal', 'the root of the page tree without /Type', ed(A, (m) => (m.pagesDict.Type = undefined)), NSR);
+  add('tree-root-type-page', 'refusal', 'the root of the page tree typed /Page: one page for some readers, a node for others', ed(A, (m) => (m.pagesDict.Type = '/Page')), NSR);
+  add('tree-node-type-other', 'refusal', 'the node above the page typed /Foo', mid((m) => (m.midDict = { Type: '/Foo' })), NSR);
+  add('tree-node-parent-wrong', 'refusal', 'the node above the page names the page as its /Parent', mid((m) => (m.midDict = { Parent: '@page' })), NSR);
+  add('tree-kid-inline', 'refusal', 'a second page written inside /Kids, not as a reference', ed(A, (m) => { m.kidsExtra = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents [ ] >>'; m.pagesDict.Count = '2'; }), NSR);
+  add('tree-kid-number', 'refusal', 'a number among /Kids', ed(A, (m) => (m.kidsExtra = '7')), NSR);
+  add('tree-kid-null', 'refusal', 'a null among /Kids', ed(A, (m) => (m.kidsExtra = 'null')), NSR);
+  add('tree-kid-not-a-node', 'refusal', 'the image listed among /Kids', ed(A, (m) => (m.kidsExtra = '@image')), NSR);
+  add('tree-kid-leads-nowhere', 'refusal', 'a kid that names an object the file does not have', ed(A, (m) => (m.kidsExtra = '99 0 R')), NSR);
+
+  // ===== a key on the page against the one it would inherit: readers differ on a value that is not usable ====
+  add('resources-null-on-page', 'refusal', '/Resources null on the page, usable /Resources on the node above', ed(A, (m) => { m.pagesDict.Resources = m.page.Resources; m.page.Resources = 'null'; }), NSR);
+  add('resources-not-a-dictionary-on-page', 'refusal', '/Resources a number on the page, usable /Resources on the node above', ed(A, (m) => { m.pagesDict.Resources = m.page.Resources; m.page.Resources = '7'; }), NSR);
+  add('mediabox-bad-on-page-good-above', 'refusal', 'a /MediaBox of three numbers on the page, a usable one on the node above', ed(A, (m) => { m.pagesDict.MediaBox = m.page.MediaBox; m.page.MediaBox = '[0 0 595.2]'; }), R('OTHER_CONTENT'));
+  add('mediabox-empty', 'refusal', 'a /MediaBox without width, the image within 1 pt of it', ed(A, (m) => { m.page.MediaBox = '[0 0 0 841.68]'; lastPart(m).text = wrapQ(draw(0.5, 841.68)); }), R('OTHER_CONTENT'));
+  add('rotate-bad-on-page-good-above', 'refusal', '/Rotate a name on the page, /Rotate 90 on the node above', ed(A, (m) => { m.pagesDict.Rotate = '90'; m.page.Rotate = '/Ninety'; }), R('OTHER_CONTENT'));
+  add('cropbox-bad-on-page-good-above', 'refusal', '/CropBox null on the page, a /CropBox equal to the media box above', ed(A, (m) => { m.pagesDict.CropBox = m.page.MediaBox; m.page.CropBox = 'null'; }), R('NOT_WHOLE_PAGE'));
+  add('image-height-abbreviated', 'refusal', '/H 112 beside /Height 56 on the image (a reader of the short keys takes 112)', ed(A, (m) => imgDict(m, { H: '112' })), UI);
+  add('image-imagemask-abbreviated', 'refusal', '/IM true on the image (a reader of the short keys takes it for a mask)', ed(A, (m) => imgDict(m, { IM: 'true' })), UI);
+
+  // ===== compressed content that is not exactly one whole zlib stream ====================================
+  add('content-flate-trailing-bytes', 'error', 'two bytes after the end of the content\'s zlib stream', ed(A, (m) => (m.parts[1].filter = 'FlateTail')), THROWS('DAMAGED'));
+  add('content-flate-cut', 'error', 'the content\'s zlib stream cut off before its end', ed(A, (m) => (m.parts[1].filter = 'FlateCut')), THROWS('DAMAGED'));
+
   // ===== more than one revision =========================================================================
   for (const [id, kind, desc] of [['image', 'image', 'an incremental update that redefines the image'], ['contents', 'contents', 'an incremental update that redefines the content stream'], ['adds-object', 'add', 'an incremental update that only adds an unrelated object']]) {
     add(`update-${id}`, 'refusal', desc, ed(A, (m) => (m.update = kind)), R('NOT_SINGLE_READING'));
@@ -520,7 +566,7 @@ export function fixtures() {
     [/^no-image$|^no-contents|^page-other-page-blank$/, ['NO_IMAGE']],
     [/^two-images-|^mask-not-stencil$|^mask-same-name-twice$|^order-second-image/, ['MORE_THAN_ONE_IMAGE']],
     [/^do-form-/, ['OTHER_CONTENT', 'operators']],
-    [/^parent-|^do-name-not-in-resources$|^do-reference-missing$|^resources-key-twice-by-escape$|^image-icc-missing$|^shadowed-|^length-|^large-string-length$|^repaired-|^order-(shadowed|undefined)/, ['NOT_SINGLE_READING']],
+    [/^parent-|^tree-|^resources-(null|not-a-dictionary)-on-page$|^do-name-not-in-resources$|^do-reference-missing$|^resources-key-twice-by-escape$|^image-icc-missing$|^shadowed-|^length-|^large-string-length$|^repaired-|^order-(shadowed|undefined)/, ['NOT_SINGLE_READING']],
     [/^inline-image$/, ['OTHER_CONTENT', 'images']],
     [/^unknown-operator-(BT|ET|Tj)$|^order-text-before|^text-layer-over-image$/, ['OTHER_CONTENT', 'text']],
     [/^unknown-operator-(f|S|m|l|sh)$|^re-without-w-n$|^w-star$/, ['OTHER_CONTENT', 'paint']],
@@ -532,7 +578,7 @@ export function fixtures() {
     [/^cm-(flipped|rotated|skewed)|^no-cm$|^edge-|^order-(bad-placement|placement)/, ['NOT_WHOLE_PAGE', 'placement']],
     [/^string-|^hex-string$|^array-operand$|^dictionary-operand$|^unknown-operator-|^w-without-re$|^cm-|^do-number-operand$|^ri-|^g-out-of-range$|^number-form-|^name-with-escape$|^empty-name$|^vertical-tab$|^operand-split/, ['OTHER_CONTENT', 'operators']],
     [/^cropbox-/, ['NOT_WHOLE_PAGE', 'crop-box']],
-    [/^mediabox-/, ['OTHER_CONTENT', 'page-keys']],
+    [/^mediabox-|^rotate-bad-on-page/, ['OTHER_CONTENT', 'page-keys']],
     [/^clip-/, ['NOT_WHOLE_PAGE', 'clip']],
     [/^order-placement-and-clip$/, ['NOT_WHOLE_PAGE', 'placement']],
     [/^rotate-(45|real|name)$|^page-key-|^userunit-2$|^order-(page-key|annots-and-rotate|no-page-and-bad)/, ['OTHER_CONTENT', 'page-keys']],

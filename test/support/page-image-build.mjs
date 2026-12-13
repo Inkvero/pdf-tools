@@ -163,6 +163,9 @@ function lzw(data) {
 
 const FILTERS = {
   Flate: ['/FlateDecode', (d) => deflateSync(d)],
+  // one whole zlib stream followed by two more bytes; a zlib stream without its last five bytes
+  FlateTail: ['/FlateDecode', (d) => Buffer.concat([deflateSync(d), Buffer.from('xy')])],
+  FlateCut: ['/FlateDecode', (d) => deflateSync(d).subarray(0, -5)],
   FlAbbrev: ['/Fl', (d) => deflateSync(d)],
   ASCIIHex: ['/ASCIIHexDecode', asciiHex],
   A85: ['/ASCII85Decode', ascii85],
@@ -347,6 +350,7 @@ function serialiser(m) {
   for (let i = 0; i < m.leadingPages; i++) alloc('lead' + i);
   alloc('page');
   for (let i = 0; i < m.trailingPages; i++) alloc('trail' + i);
+  if (m.midNode) alloc('mid');
   if (!m.resourcesInline) alloc('resources');
   for (const k of Object.keys(m.objs)) alloc(k);
   m.parts.forEach((_, i) => alloc('c' + i));
@@ -369,6 +373,7 @@ function serialiser(m) {
     typeof v === 'string'
       ? expand(v)
       : `<< ${Object.entries(v)
+          .filter(([, x]) => x !== undefined)
           .map(([k, x]) => `/${k} ${ser(x)}`)
           .join(' ')} >>`;
   return { num, n, ref, expand, ser };
@@ -401,7 +406,11 @@ export function buildPdf(model) {
   const total = m.leadingPages + 1 + m.trailingPages;
   const kidNames = [...Array.from({ length: m.leadingPages }, (_, i) => 'lead' + i), 'page', ...Array.from({ length: m.trailingPages }, (_, i) => 'trail' + i)];
   plain('catalog', ser({ Type: '/Catalog', Pages: '2 0 R', ...(m.catalogExtra ?? {}) }));
-  plain('pages', ser({ Type: '/Pages', Kids: `[${kidNames.map((k) => `${num[k]} 0 R`).join(' ')}]`, Count: String(total), ...m.pagesDict }));
+  // `midNode`: a node between the root and the page under test (`midDict` changes its entries); `kidsExtra`: text
+  // written after the root's kids (a kid that is no reference, a page listed twice...).
+  const rootKids = kidNames.map((k) => `${num[k === 'page' && m.midNode ? 'mid' : k]} 0 R`).join(' ');
+  plain('pages', ser({ Type: '/Pages', Kids: `[${rootKids}${m.kidsExtra ? ' ' + m.kidsExtra : ''}]`, Count: String(total), ...m.pagesDict }));
+  if (m.midNode) plain('mid', ser({ Type: '/Pages', Parent: '2 0 R', Kids: `[${num.page} 0 R]`, Count: '1', ...(m.midDict ?? {}) }));
   const blank = (name) => `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents ${num[name]} 0 R >>`;
   // blank pages: their own tiny content stream written as part of the page object's neighbour is not needed;
   // an empty /Contents (no stream) is fine for a page that is never read as the image page.

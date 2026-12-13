@@ -12,7 +12,7 @@ import type { OptionsSnapshot } from './options.ts';
 import { pdfaClaim } from './pdfa.ts';
 import { Reader, type Definition } from './reader.ts';
 import type { EmbeddedFiles, InfoField, Inspection, Metadata, PageSize } from './types.ts';
-import { isName, PdfDict, PdfName, PdfString, type PdfValue } from './values.ts';
+import { isName, PdfDict, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import { stringBytes, textOf } from './text.ts';
 import type { Work } from './work.ts';
 import { eInvoiceClaim } from './xmp.ts';
@@ -53,22 +53,32 @@ export interface PageNode {
   up: PageNode | undefined;
   box: number[] | undefined;
   rotate: number;
+  /** The pages found below it so far (for a page: 0). */
+  leaves: number;
 }
 
 /**
  * The size of every page, in the order of the page tree. With `pick`, also the page of that index (counted from
- * 0) as the walk reached it, or undefined when the tree has no such page.
+ * 0) as the walk reached it, or undefined when the tree has no such page; and whether the tree is `regular`:
+ * whether every reader finds the same page under each index. Readers find a page by the /Count of the nodes they
+ * pass, tell pages from nodes by /Type or by /Kids, and some refuse a kid written in the array or a node met
+ * twice. So in a regular tree every node with kids is typed /Pages, has its /Kids as an array of references and a
+ * /Count written in it that is the number of pages below it; every page is typed /Page and has no /Kids; and no
+ * node is reached twice. (Without `pick` nothing of this is looked at.)
  */
-export function* readPages(reader: Reader, catalog: PdfDict, pick?: number): Generator<void, { sizes: PageSize[]; picked: PageNode | undefined }, void> {
+export function* readPages(reader: Reader, catalog: PdfDict, pick?: number): Generator<void, { sizes: PageSize[]; picked: PageNode | undefined; regular: boolean }, void> {
   const { work } = reader;
   const pages = catalog.get('Pages');
   const root = reader.resolve(pages);
   if (!(root instanceof PdfDict)) throw damaged('the page tree is missing');
   const sizes: PageSize[] = [];
   let picked: PageNode | undefined;
-  type Frame = PageNode | { exit: PdfDict };
-  const stack: Frame[] = [{ node: root, via: pages, up: undefined, box: undefined, rotate: 0 }];
+  type Frame = PageNode | { exit: PageNode };
+  const stack: Frame[] = [{ node: root, via: pages, up: undefined, box: undefined, rotate: 0, leaves: 0 }];
   const open = new Set<PdfDict>();
+  const strict = pick !== undefined;
+  let regular = true;
+  const met = strict ? new Set<PdfDict>() : undefined;
   let nodes = 0;
   const boxOf = (v: PdfValue | undefined): number[] | undefined => {
     const a = reader.resolve(v);
@@ -79,7 +89,13 @@ export function* readPages(reader: Reader, catalog: PdfDict, pick?: number): Gen
   while (stack.length > 0) {
     const frame = stack.pop()!;
     if ('exit' in frame) {
-      open.delete(frame.exit);
+      const left = frame.exit;
+      open.delete(left.node);
+      if (strict) {
+        const count = left.node.get('Count');
+        if (typeof count !== 'number' || left.node.reals?.includes('Count') || count !== left.leaves) regular = false;
+      }
+      if (left.up) left.up.leaves += left.leaves;
       continue;
     }
     yield;
@@ -87,27 +103,36 @@ export function* readPages(reader: Reader, catalog: PdfDict, pick?: number): Gen
     if (nodes > work.limits.maxObjects) throw limitError('maxObjects', work.limits.maxObjects, 'the page tree is too large');
     const { node } = frame;
     if (open.has(node)) throw damaged('page tree loop');
+    if (met) {
+      if (met.has(node)) regular = false;
+      met.add(node);
+    }
     const box = boxOf(node.get('MediaBox')) ?? frame.box;
     const r = reader.resolve(node.get('Rotate'));
     const rotate = typeof r === 'number' && Number.isFinite(r) ? r : frame.rotate;
     const kids = reader.resolve(node.get('Kids'));
-    if (!isName(reader.resolve(node.get('Type')), 'Page') && Array.isArray(kids)) {
+    const type = reader.resolve(node.get('Type'));
+    if (!isName(type, 'Page') && Array.isArray(kids)) {
+      if (strict && !isName(type, 'Pages')) regular = false;
       open.add(node);
-      stack.push({ exit: node });
+      stack.push({ exit: frame });
       for (let i = kids.length - 1; i >= 0; i -= 1) {
         const kid = reader.resolve(kids[i]);
-        if (kid instanceof PdfDict) stack.push({ node: kid, via: kids[i], up: frame, box, rotate });
+        if (strict && !(kids[i] instanceof PdfRef)) regular = false;
+        if (kid instanceof PdfDict) stack.push({ node: kid, via: kids[i], up: frame, box, rotate, leaves: 0 });
         else reader.pagesRepaired = true;
       }
       continue;
     }
+    if (strict && (!isName(type, 'Page') || node.has('Kids'))) regular = false;
+    if (frame.up) frame.up.leaves += 1;
     if (sizes.length >= work.limits.maxPages) throw limitError('maxPages', work.limits.maxPages, 'too many pages');
     if (sizes.length === pick) picked = frame;
     const [x1, y1, x2, y2] = box ?? [0, 0, 612, 792];
     const turn = rotate % 90 === 0 ? (((rotate % 360) + 360) % 360) as PageSize['rotate'] : 0;
     sizes.push({ w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), rotate: turn });
   }
-  return { sizes, picked };
+  return { sizes, picked, regular };
 }
 
 // ---- metadata ----

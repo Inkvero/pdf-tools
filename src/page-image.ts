@@ -445,8 +445,9 @@ export class PageReading {
       rotate = (((r % 360) + 360) % 360) as PageSize['rotate'];
     }
     if (page.has('UserUnit') && this.follow(page.get('UserUnit')).value !== 1) return refuse('OTHER_CONTENT', 'page-keys');
+    // (A box without width or height is no box to readers: they fall back to a default page.)
     const media = this.box(nearest.get('MediaBox')?.get('MediaBox'));
-    if (!media) return refuse('OTHER_CONTENT', 'page-keys');
+    if (!media || !(media[2] > media[0]) || !(media[3] > media[1])) return refuse('OTHER_CONTENT', 'page-keys');
     const cropped = nearest.get('CropBox');
     if (cropped) {
       const crop = this.box(cropped.get('CropBox'));
@@ -512,7 +513,7 @@ export class PageReading {
   }
 
   /**
-   * One whole zlib stream, inflated into at most `room` bytes (what the cap on the decoded content leaves), and
+   * Exactly one whole zlib stream (and nothing after it), inflated into at most `room` bytes (what the cap on the decoded content leaves), and
    * within the limits of the call. The input is bounded by the cap on the stored content.
    */
   private inflate(data: Uint8Array, room: number): Uint8Array {
@@ -523,13 +524,19 @@ export class PageReading {
       return refuse('OTHER_CONTENT', 'content-limits');
     };
     let out: Buffer;
+    let read: number;
     try {
-      out = inflateSync(data, { maxOutputLength: Math.max(1, most) });
+      const inflated = inflateSync(data, { maxOutputLength: Math.max(1, most), info: true }) as unknown as { buffer: Buffer; engine: { bytesWritten: number } };
+      out = inflated.buffer;
+      read = inflated.engine.bytesWritten;
     } catch (error) {
       if ((error as { code?: string }).code === 'ERR_BUFFER_TOO_LARGE' || error instanceof RangeError) return over();
       throw damaged('compressed data');
     }
     if (out.length > most) return over();
+    // Exactly one whole zlib stream: bytes after its end are data readers treat differently (some stop there,
+    // some go on, some give up on the stream).
+    if (read !== data.length) throw damaged('compressed data');
     this.work.inflate(out.length);
     return out;
   }
@@ -778,7 +785,7 @@ export function* readImagePage(snapshot: PageImageSnapshot, work: Work): Generat
   if (reader.trailer.Encrypt !== undefined || reader.trailerDicts().some((t) => t.has('Encrypt'))) return refusal(pageIndex, 'ENCRYPTED');
   yield* reader.readObjectStreams();
   const catalog = findCatalog(reader);
-  const { picked } = yield* readPages(reader, catalog, pageIndex);
+  const { picked, regular } = yield* readPages(reader, catalog, pageIndex);
   const active = yield* countActive(reader);
   const shadowed = yield* reader.shadowedCount();
   const { linearized, hidden } = yield* surveyDefinitions(reader);
@@ -787,6 +794,9 @@ export function* readImagePage(snapshot: PageImageSnapshot, work: Work): Generat
   if (linearized) return refusal(pageIndex, 'NOT_SINGLE_READING', 'linearized');
   if (reader.revisions(false) > 1) return refusal(pageIndex, 'NOT_SINGLE_READING', 'revisions');
   if (reader.repaired || reader.pagesRepaired || shadowed > 0 || hidden > 0 || active.unresolved > 0) return refusal(pageIndex, 'NOT_SINGLE_READING');
+  // One reading of which page has which index: readers that count by /Count, or tell pages from nodes otherwise,
+  // or refuse a kid written in place or met twice, must all find the same pages (see readPages).
+  if (!regular) return refusal(pageIndex, 'NOT_SINGLE_READING');
   if (!picked) return refusal(pageIndex, 'NO_PAGE');
   // The lookups from here on only note what they find, as those of the embedded files do.
   reader.quiet = true;

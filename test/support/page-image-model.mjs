@@ -114,8 +114,18 @@ export function oracle(model, options = {}) {
   const eff = (k) => (k in m.page ? m.page[k] : ['Resources', 'MediaBox', 'CropBox', 'Rotate'].includes(k) ? m.pagesDict[k] : undefined);
 
   // the way up: the page names the page tree node by a reference, and that node, the root, names no parent
-  if (m.page.Parent !== '@pages' && m.page.Parent !== '2 0 R') return no('/Parent of the page');
+  if (m.midNode ? m.page.Parent !== '@mid' : m.page.Parent !== '@pages' && m.page.Parent !== '2 0 R') return no('/Parent of the page');
   if ('Parent' in m.pagesDict) return no('/Parent on the root');
+  // the page tree: every node typed, counted and listed as every reader takes it
+  if (m.kidsExtra) return no('a kid that is no reference to a page of its own');
+  if ('Count' in m.pagesDict && m.pagesDict.Count !== String(total)) return no('/Count of the root');
+  if ('Type' in m.pagesDict && m.pagesDict.Type !== '/Pages') return no('/Type of the root');
+  if ('Kids' in m.pagesDict) return no('/Kids of the root');
+  if (m.page.Type !== '/Page') return no('/Type of the page');
+  if (m.midNode && m.midDict) {
+    const d = m.midDict;
+    if (('Parent' in d && d.Parent !== '2 0 R' && d.Parent !== '@pages') || ('Count' in d && d.Count !== '1') || ('Type' in d && d.Type !== '/Pages') || 'Kids' in d) return no('the node above the page');
+  }
 
   // the page dictionary
   for (const k of Object.keys(m.page)) if (!PAGE_KEYS.has(k)) return no('page key ' + k);
@@ -157,7 +167,9 @@ export function oracle(model, options = {}) {
     const p = m.parts[i];
     if (p.dict && Object.keys(p.dict).length) return no('DecodeParms or other keys on a content part');
     const f = p.filter == null ? [] : Array.isArray(p.filter) ? p.filter : [p.filter];
-    if (f.length > 1 || (f.length === 1 && f[0] !== 'Flate')) return no('content filter');
+    if (f.length > 1 || (f.length === 1 && f[0] !== 'Flate')) return no('content filter (or compressed data that is not one whole stream)');
+    // (A /Length that takes in the end of line after the compressed data leaves a byte after the zlib stream.)
+    if (f.length === 1 && p.length === 1) return no('a byte after the compressed data');
     decoded += Buffer.byteLength(p.text, 'latin1');
     encodedBytes += encodePart(p).data.length;
   }

@@ -37,7 +37,7 @@ const OPERATORS = ['q', 'Q', 'cm', 'Do', 're', 'W', 'n', 'ri', 'g', 'BT', 'ET', 
 const JUNK = ['(a)', '(a\\)b)', '<41>', '<<', '>>', '[1', ']', '[1 2 3]', '<< /A 1 >>', 'BI', 'ID', 'EI', '%c', '{', '}', '\x0b', '\xff', '\x00', '#', '1e3', '--1', '.', '+', '5.', '.5', '+3', '-.5'];
 const NAMES = ['Im0', 'Mk0', 'Fm0', 'Zz9', 'Perceptual', 'Saturation', 'Bogus', 'Im#30', 'Im1', 'Thumb', 'x'];
 const NUMS = ['0', '1', '-1', '0.5', '1.5', '2', '1e3', '--1', '.5', '5.', '+3', '1.001', '0.999', '1000000000', '0.' + '0'.repeat(40) + '1', '595.2', '841.68', '600', '840', '64', '88', '-0.0'];
-const FILTERS = [null, 'Flate', 'ASCIIHex', 'A85', 'LZW', 'RunLength', ['A85', 'Flate'], ['Flate', 'Flate'], 'FlAbbrev', ['Flate']];
+const FILTERS = [null, 'Flate', 'ASCIIHex', 'A85', 'LZW', 'RunLength', ['A85', 'Flate'], ['Flate', 'Flate'], 'FlAbbrev', ['Flate'], 'FlateTail', 'FlateCut'];
 
 const splitTok = (text) => text.split(/(\s+)/); // tokens at even indices, separators at odd
 const tokIdx = (parts) => parts.map((_, i) => i).filter((i) => i % 2 === 0 && parts[i] !== '');
@@ -67,6 +67,7 @@ const PAGE_KEYS = {
 const IMAGE_KEYS = {
   OC: ['<< /Type /OCG >>'], Decode: ['[1 0 1 0 1 0]', '[0 1]'], SMask: ['@thumb'], Mask: ['[0 10]', '@thumb'], ImageMask: ['true', 'false'], Interpolate: ['true', 'false'], Intent: ['/Perceptual', '/Foo'], Name: ['/Im0', '(x)'], Alternates: ['[ ]'], SMaskInData: ['1'], OPI: ['<< >>'], ID: ['(x)'],
   DecodeParms: ['<< >>', '<< /ColorTransform 0 >>'],
+  H: ['112', '56'], IM: ['true', 'false'], BPC: ['8', '1'],
   BitsPerComponent: ['8', '4', '1', '16', '8.0', '7'],
   ColorSpace: ['/DeviceRGB', '/DeviceGray', '/DeviceCMYK', '[/ICCBased @icc]', '[/CalRGB << >>]', '/Pattern', '[/Indexed /DeviceRGB 1 <000000ffffff>]'],
   Filter: ['/DCTDecode', '[/DCTDecode]', '/DCT', '/FlateDecode', '[/FlateDecode /DCTDecode]', '/JPXDecode', '/JBIG2Decode', '[/DCTDecode /DCTDecode]', 'null', '/CCITTFaxDecode'],
@@ -107,11 +108,30 @@ const MUTATORS = {
   encrypt: (m) => { m.encrypt = true; return 'encrypt'; },
   toggleLayout: (m, r) => { if (r.chance(0.5)) { m.contentsArray = !m.contentsArray; return `contents array ${m.contentsArray}`; } m.resourcesInline = !m.resourcesInline; return `resources inline ${m.resourcesInline}`; },
   parent: (m, r) => { const v = r.pick(['@pages', '2 0 R', '@resources', '@image', '@page', '99 0 R', '<< /Type /Pages /Rotate 90 >>', 'null', null]); if (r.chance(0.2)) { m.pagesDict.Parent = v ?? '@page'; return `/Parent ${m.pagesDict.Parent} on the root`; } if (v === null) delete m.page.Parent; else m.page.Parent = v; return `page /Parent ${v ?? 'removed'}`; },
+  tree: (m, r) => {
+    const what = r.int(6);
+    if (what === 0) { m.pagesDict.Count = r.pick(['0', '1', '2', '5', '1.0', '-1', '/One', 'null']); return `root /Count ${m.pagesDict.Count}`; }
+    if (what === 1) { m.pagesDict.Type = r.pick(['/Pages', '/Page', '/Foo', 'null', undefined]); return `root /Type ${m.pagesDict.Type}`; }
+    if (what === 2) { const v = r.pick(['/Page', '/Pages', '/Foo', 'null', null]); if (v === null) delete m.page.Type; else m.page.Type = v; return `page /Type ${v}`; }
+    if (what === 3) { m.kidsExtra = r.pick(['@page', '7', 'null', '@image', '99 0 R', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents [ ] >>']); if (r.chance(0.5)) m.pagesDict.Count = String(m.leadingPages + 2 + m.trailingPages); return `kids also ${m.kidsExtra}`; }
+    if (what === 4) { m.page.Kids = r.pick(['[ ]', 'null', '[ @page ]']); return `page /Kids ${m.page.Kids}`; }
+    m.midNode = true; if (m.page.Parent === '@pages') m.page.Parent = '@mid';
+    if (r.chance(0.6)) { const k = r.pick(['Count', 'Type', 'Parent']); m.midDict = { [k]: r.pick({ Count: ['0', '1', '2', '1.0', undefined], Type: ['/Pages', '/Page', '/Foo', undefined], Parent: ['2 0 R', '@page', '@mid', '99 0 R', undefined] }[k]) }; return `a node above the page with /${k} ${m.midDict[k]}`; }
+    return 'a node above the page';
+  },
+  shadowInherited: (m, r) => {
+    const k = r.pick(['Resources', 'MediaBox', 'CropBox', 'Rotate']);
+    const good = k in m.page ? m.page[k] : k === 'CropBox' ? m.page.MediaBox : k === 'Rotate' ? '90' : undefined;
+    if (good === undefined) return 'nothing to shadow';
+    m.pagesDict[k] = good;
+    m.page[k] = r.pick(['null', '7', '/Name', '[ ]', '[0 0 1]', '<< >>']);
+    return `page /${k} ${m.page[k]} over a usable one above`;
+  },
   morePages: (m, r) => { m.leadingPages = r.int(3); m.trailingPages = r.int(3); return `${m.leadingPages} pages before, ${m.trailingPages} after`; },
   version: (m, r) => { m.version = r.pick(['1.0', '1.4', '1.7']); return `version ${m.version}`; },
 };
 // how often each mutator is picked (the big ones are rare)
-const WEIGHTS = { largeString: 0.4, damage: 1, encrypt: 0.3, manyParts: 1.5, swapImage: 1, version: 0.3, morePages: 0.6, parent: 1 };
+const WEIGHTS = { largeString: 0.4, damage: 1, encrypt: 0.3, manyParts: 1.5, swapImage: 1, version: 0.3, morePages: 0.6, parent: 1, tree: 2, shadowInherited: 1 };
 const NAMES_W = Object.keys(MUTATORS).flatMap((k) => Array(Math.round((WEIGHTS[k] ?? 3) * 10)).fill(k));
 
 /** Accepted fixtures that are not bases: the large one, and two added later (so that a seed keeps naming the same mutants). */
