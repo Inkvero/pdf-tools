@@ -78,7 +78,7 @@ Nothing in a file is executed, no file or network access happens, and nothing is
   revision, is not linearized and not encrypted, and needed no repair; every object it reads has exactly one
   definition and a `/Length` that matches its data (for compressed content, plus at most one end of line before `endstream`); the page has only the accepted keys; the content is made of a
   few operators with plain operands (no text, no path painting, no inline image, no form XObject); the image is one
-  8-bit `/DCTDecode` image in a device grey, device RGB or ICC colour space, placed within 1 pt, on every edge, of what a reader
+  8-bit `/DCTDecode` image in a device grey, device RGB or ICC colour space (the ICC profile's dictionary holds only `/N`, `/Length`, no filter or `/FlateDecode`, and no `/Alternate` or the device space of as many components; the page's resources hold no `/ColorSpace` entry, so no default colour space changes what a device space means), placed within 1 pt, on every edge, of what a reader
   shows (the crop box where the page has one, which must lie in the media box, else the media box) with every clip containing it. It reads the page tree strictly: each node below the root names the node above
   it as its `/Parent` and the root names none, every node with kids has a `/Count` equal to the pages below it,
   no node is reached twice, and every kid is a reference to a dictionary typed `/Page` (without kids) or `/Pages`

@@ -80,7 +80,10 @@ An encrypted file is refused (`ENCRYPTED`), not opened; there is no password opt
 `data` is a view of the library's own copy of the input, never of your buffer, so changing your buffer afterwards
 does not change it. The view keeps that whole copy alive (`data.buffer`) while you hold it; copy `data`
 (`data.slice()`) to free the input early. Bytes after the JPEG's end marker that lie inside the stream's `/Length`
-are returned as stored. Of the image data only the markers before the scan are read, and nothing is decoded: the
+are returned as stored. `data` ends where the stream's `/Length` says. A reader that rebuilds a file's
+cross-reference table instead of using it reads a stream up to `endstream`, not to `/Length`: poppler does so for
+some files this call accepts (one with bytes before `%PDF-`, for instance) and then hands out the same image one
+end of line longer than `data`. Of the image data only the markers before the scan are read, and nothing is decoded: the
 data must begin as a JPEG and reach its scan header within 64 segments and its first 65,536 bytes (under the
 call's time limit and abort), with exactly one frame header on the way, of a baseline or a progressive frame, that
 says 8-bit samples and the same width, height and number of components as the image dictionary. Everything after
@@ -89,7 +92,8 @@ a decoder accepts. A scan that is cut off or holds other bytes is returned as it
 
 `mask` is `null`, or describes a stencil mask the page paints over the image: `{ width, height, filter }`, with
 `filter` one of the standard filter names or `null` for none. The mask is described, not applied, and its data is
-not returned.
+not returned. A `/JBIG2Decode` or `/JPXDecode` mask says its size in its own data too; that is not read, so it is not
+compared with the `/Width` and `/Height` reported here (the frame header of a `/DCTDecode` mask is).
 
 A page that is not of this form gives `{ ok: false, pageIndex, reason, detail? }`. `reason` is one of the words
 below; `detail` is present only where the reason has more to say. Both are fixed words, never text from the file.
@@ -123,7 +127,7 @@ The checks run in this fixed order and the first that fails gives the answer, so
 | | more than 64 operators, or `q` nested deeper than 8 | `OTHER_CONTENT` | `'content-limits'` |
 | 11 | a second image, or a second stencil mask, painted | `MORE_THAN_ONE_IMAGE` | |
 | 12 | the image's filter is not exactly `/DCTDecode` | `UNSUPPORTED_FILTER` | `'JBIG2Decode'`, `'JPXDecode'`, `'CCITTFaxDecode'`, `'FlateDecode'`, `'LZWDecode'`, `'RunLengthDecode'`, `'other'`; `'filter-chain'` when `/DCTDecode` is in a chain |
-| 13 | the image dictionary has a key outside the accepted ones, decode parameters, a bit depth other than 8, a colour space other than `/DeviceGray`, `/DeviceRGB` or `/ICCBased` with `/N` 1 or 3, or a width or height that is not a direct integer | `UNSUPPORTED_IMAGE` | |
+| 13 | the image dictionary has a key outside the accepted ones, decode parameters, a bit depth other than 8, a colour space other than `/DeviceGray`, `/DeviceRGB` or `/ICCBased` with `/N` 1 or 3; an ICC profile whose stream dictionary has a key other than `/N`, `/Length`, `/Filter` and `/Alternate`, a `/Filter` other than the name `/FlateDecode`, or an `/Alternate` other than the name `/DeviceGray` with `/N 1` or `/DeviceRGB` with `/N 3` (pdf.js can paint with the alternate where poppler paints with the profile); a `/ColorSpace` entry in the page's `/Resources`, whatever it holds (a `/DefaultGray`, `/DefaultRGB` or `/DefaultCMYK` there replaces the device colour space of the image, and of the grey a mask is filled with, in poppler and not in pdf.js; the form names its colour space in the image dictionary only); or a width or height that is not a direct integer | `UNSUPPORTED_IMAGE` | |
 | 14 | a side outside 1 to 20,000 pixels, or more than 40,000,000 pixels | `TOO_LARGE` | |
 | 14 | the image data does not begin as a JPEG whose scan header comes within 64 segments and 65,536 bytes; it has no frame header before the scan, more than one, or one that is not of a baseline or progressive frame; or the frame header does not say 8-bit samples and the width, height and number of components of the image dictionary | `UNSUPPORTED_IMAGE` | |
 | 15 | the image is not placed axis-aligned and unflipped, or is not within 1 pt, on every edge, of what a reader shows (the crop box where the page has one, else the media box); or a `cm` on the way is not only a scale and a move, or has a number beyond ±100,000, or leaves a scale outside 1/100,000 to 100,000 or a move beyond ±100,000 | `NOT_WHOLE_PAGE` | `'placement'` |
