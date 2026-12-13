@@ -1150,11 +1150,13 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
   for (const r of leaf.path) if (badParent.has(r.num)) stop('NOT_SINGLE_READING', '/Parent does not name the node above');
   const xobjects = (() => {
     const res = inh.resources === undefined ? undefined : doc.dictOf(inh.resources);
-    if (inh.resources !== undefined && !res) unsure('/Resources not a dictionary');
+    // Resources that are there but are no dictionary: pdf.js stops at them and takes them for empty, poppler
+    // goes on to what the node above has. The same for /XObject.
+    if (inh.resources !== undefined && !res) stop('NOT_SINGLE_READING', '/Resources not a dictionary');
     const xo = res?.get('XObject');
     if (xo === undefined) return new Map<string, Value>();
     const d = doc.dictOf(xo);
-    if (!d) return unsure('/XObject not a dictionary');
+    if (!d) return stop('NOT_SINGLE_READING', '/XObject not a dictionary');
     return d;
   })();
 
