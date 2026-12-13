@@ -20,7 +20,8 @@ vi.mock('node:zlib', async (importOriginal) => {
     const record = { room: options?.maxOutputLength, bytes: -1 };
     if (seen.on) seen.calls.push(record);
     const out = actual.inflateSync(data, options);
-    record.bytes = out.length;
+    // (With `info`, zlib returns the data beside what it read.)
+    record.bytes = (Buffer.isBuffer(out) ? out : (out as unknown as { buffer: Buffer }).buffer).length;
     return out;
   };
   return { ...actual, inflateSync, default: { ...actual, inflateSync } };
