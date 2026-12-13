@@ -1168,6 +1168,8 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
   // last rule of step 7.
   const media = box(doc, inh.mediaBox);
   if (!media) return other('page-keys', 'no usable /MediaBox');
+  // A box without width or height: pdf.js calls it empty or invalid and shows a default page instead.
+  if (!(media[2] > media[0]) || !(media[3] > media[1])) return other('page-keys', 'a /MediaBox without width or height');
 
   // Step 8.
   if (inh.cropBox !== undefined) {
