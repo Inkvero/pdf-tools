@@ -404,26 +404,20 @@ export class PageReading {
   // ---- the checks ----
 
   /**
-   * The objects on the way to the page: the catalog, the page tree nodes from the root down to the page, then
-   * what the page inherits. Returns, for each inherited key, the dictionary nearest the page that has it.
+   * The objects on the way to the page: the catalog, then the page tree nodes from the page up to the root.
+   * Returns, for each key a page inherits, the dictionary nearest the page that has it.
    */
   *way(): Generator<void, Map<string, PdfDict>, void> {
     const { reader } = this;
     const root = reader.trailer.Root;
     if (!(root instanceof PdfRef) || !(this.follow(root).value instanceof PdfDict)) return refuse('NOT_SINGLE_READING');
-    const path: PageNode[] = [];
+    const nearest = new Map<string, PdfDict>();
     for (let n: PageNode | undefined = this.leaf; n; n = n.up) {
       if (this.due()) yield;
-      path.push(n);
-    }
-    const nearest = new Map<string, PdfDict>();
-    for (let i = path.length - 1; i >= 0; i -= 1) {
-      if (this.due()) yield;
-      const n = path[i];
       // The reference that led to the node, and the one to its /Kids, are followed again, each object checked.
       if (this.follow(n.via).value !== n.node) return refuse('NOT_SINGLE_READING');
-      if (i > 0) this.follow(n.node.get('Kids'));
-      for (const key of INHERITED) if (n.node.has(key)) nearest.set(key, n.node);
+      if (n !== this.leaf) this.follow(n.node.get('Kids'));
+      for (const key of INHERITED) if (!nearest.has(key) && n.node.has(key)) nearest.set(key, n.node);
     }
     return nearest;
   }
