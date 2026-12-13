@@ -1,10 +1,11 @@
 # API reference
 
 ```ts
-import { open, inspect, defaultLimits, PdfToolsError } from '@inkvero/pdf-tools';
+import { open, inspect, readPageImage, defaultLimits, PdfToolsError } from '@inkvero/pdf-tools';
 import type {
   PdfDoc, Inspection, Metadata, EInvoiceClaim, EmbeddedFiles, EmbeddedFile, XmlCheck, OpenOptions, Limits,
   ActiveKind, ActiveCounts, PageSize, InfoField, PdfToolsErrorCode, PdfToolsErrorDetails,
+  PageImage, PageImageOptions, PageImageRefusal, PageImageDetail, PageImageMaskFilter,
 } from '@inkvero/pdf-tools';
 ```
 
@@ -30,6 +31,101 @@ problem.
 ## `inspect(bytes, options?): Promise<Inspection>`
 
 `open(bytes, options)`, then `doc.inspect()`.
+
+## `readPageImage(bytes, options?): Promise<PageImage>`
+
+Describes the one image a page consists of, and returns that image's stored bytes, when the page is exactly that:
+a single picture, stored as a JPEG, laid over the whole page, and nothing else. This is the form of a scanned page.
+Any other page is not an error: the call resolves to `{ ok: false, reason }`. The image is never decoded.
+
+- `bytes`: as for `open`. It is copied first.
+- `options` (`PageImageOptions`, optional, a plain object; an unknown key, `password` included, is
+  `INVALID_ARGUMENT`):
+  - `pageIndex?: number`: the page, counted from 0; default 0. A value that is not a whole number of at least 0 is
+    `INVALID_ARGUMENT` with `details.path` `'options.pageIndex'`. A whole number the file has no page for is the
+    refusal `NO_PAGE`.
+  - `limits?: Partial<Limits>` and `signal?: AbortSignal`: as for `open`. Damage, limits, the time limit and an
+    abort reject with `PdfToolsError`, with the same codes as `open`.
+
+An encrypted file is refused (`ENCRYPTED`), not opened; there is no password option.
+
+### The result
+
+```ts
+{
+  ok: true,
+  pageIndex: 0,
+  rotate: 0,                    // 0, 90, 180 or 270: the page's /Rotate, reported, not applied to the image
+  image: {
+    width: 2480, height: 3508,  // pixels, as the image dictionary says
+    components: 3,              // 1 or 3
+    colorSpace: 'DeviceRGB',    // 'DeviceGray' | 'DeviceRGB' | 'ICCBased'
+    filter: 'DCTDecode',
+    data: Uint8Array,           // the stored stream bytes: a JPEG file
+  },
+  mask: null,                   // or { width, height, filter }: see below
+}
+```
+
+`data` is a view of the library's own copy of the input, never of your buffer, so changing your buffer afterwards
+does not change it. The view keeps that whole copy alive (`data.buffer`) while you hold it; copy `data`
+(`data.slice()`) to free the input early. Bytes after the JPEG's end marker that lie inside the stream's `/Length`
+are returned as stored.
+
+`mask` is `null`, or describes a stencil mask the page paints over the image: `{ width, height, filter }`, with
+`filter` one of the standard filter names or `null` for none. The mask is described, not applied, and its data is
+not returned.
+
+A page that is not of this form gives `{ ok: false, pageIndex, reason, detail? }`. `reason` is one of the words
+below; `detail` is present only where the reason has more to say. Both are fixed words, never text from the file.
+
+### The checks and their order
+
+The checks run in this fixed order and the first that fails gives the answer, so a file always answers the same.
+
+| Order | Check | `reason` | `detail` |
+| --- | --- | --- | --- |
+| 1 | `pageIndex` is not a whole number of at least 0 | rejects: `INVALID_ARGUMENT` | |
+| 2 | the file cannot be read under the limits | rejects with the codes of `open` | |
+| 3 | `/Encrypt` in a trailer | `ENCRYPTED` | |
+| 4 | the file is linearized | `NOT_SINGLE_READING` | `'linearized'` (linearized files are refused in this version) |
+| 4 | the file has more than one revision | `NOT_SINGLE_READING` | `'revisions'` |
+| 4 | the file needed repair, or has an object defined twice, hidden or unresolved (as `inspect().structure` counts them) | `NOT_SINGLE_READING` | |
+| 5 | the file has no page `pageIndex` | `NO_PAGE` | |
+| 6 | an object read on the way (the page and what it inherits from, `/Resources`, its `/XObject` dictionary, each content stream, each XObject the content names, an ICC stream) has not exactly one definition, repeats a key, or has a `/Length` that is neither its data nor its data plus one end of line; a name in the content that `/Resources` does not define; a reference that leads nowhere | `NOT_SINGLE_READING` | |
+| 7 | a page dictionary key outside the accepted ones; `/Rotate` not a multiple of 90; `/UserUnit` not 1; no usable `/MediaBox` | `OTHER_CONTENT` | `'page-keys'` |
+| 7 | `/Annots` that is not an empty array | `OTHER_CONTENT` | `'annotations'` |
+| 8 | `/CropBox` differs from the media box by more than 1 pt on an edge | `NOT_WHOLE_PAGE` | `'crop-box'` |
+| 9 | `/Contents` absent, empty or without a stream | `NO_IMAGE` | |
+| 9 | a content stream with a filter other than none or one `/FlateDecode`, or with decode parameters | `OTHER_CONTENT` | `'content-filter'` |
+| 9 | more than 16 content streams, 262,144 stored bytes or 65,536 decoded bytes | `OTHER_CONTENT` | `'content-limits'` |
+| 10 | the content holds, at its first token outside the accepted form: a text operator | `OTHER_CONTENT` | `'text'` |
+| | an inline image | `OTHER_CONTENT` | `'images'` |
+| | a path or shading painted | `OTHER_CONTENT` | `'paint'` |
+| | `Do` of a form XObject, or any other operator, operand or syntax; `Q` without `q` | `OTHER_CONTENT` | `'operators'` |
+| | more than 64 operators, `q` nested deeper than 8, a number over 32 or a name over 127 characters | `OTHER_CONTENT` | `'content-limits'` |
+| 11 | a second image, or a second stencil mask, painted | `MORE_THAN_ONE_IMAGE` | |
+| 12 | the image's filter is not exactly `/DCTDecode` | `UNSUPPORTED_FILTER` | `'JBIG2Decode'`, `'JPXDecode'`, `'CCITTFaxDecode'`, `'FlateDecode'`, `'LZWDecode'`, `'RunLengthDecode'`, `'other'`; `'filter-chain'` when `/DCTDecode` is in a chain |
+| 13 | the image dictionary has a key outside the accepted ones, decode parameters, a bit depth other than 8, a colour space other than `/DeviceGray`, `/DeviceRGB` or `/ICCBased` with `/N` 1 or 3, or a width or height that is not a direct integer | `UNSUPPORTED_IMAGE` | |
+| 14 | a side outside 1 to 20,000 pixels, or more than 40,000,000 pixels | `TOO_LARGE` | |
+| 15 | the image is not placed axis-aligned and unflipped with every edge within 1 pt of the media box | `NOT_WHOLE_PAGE` | `'placement'` |
+| 15 | a clip in force does not contain the image rectangle | `NOT_WHOLE_PAGE` | `'clip'` |
+| 16 | the stencil mask is not a 1-bit `/ImageMask` with the accepted keys, has a `/Decode`, has an unknown filter, or is placed outside the page or not axis-aligned | `OTHER_CONTENT` | `'images'` |
+| 17 | the content ends and no image was painted | `NO_IMAGE` | |
+
+The accepted content is made of `q`, `Q`, `cm`, `re` followed by `W n` (a clip), `ri`, `g` (with a value from 0
+to 1) and `Do`. Operands are plain numbers and names, and a name is made of letters, digits, `.`, `_` and `-`.
+The page dictionary may hold `/Type`, `/Parent`, `/Resources`, `/Contents`, `/MediaBox`, `/CropBox`, `/Rotate`,
+`/Thumb`, the other page boxes, `/Group`, `/StructParents`, `/Tabs`, `/Metadata`, `/PieceInfo`, `/LastModified`,
+`/ID`, `/PZ`, `/B`, `/Dur`, `/Trans`, `/Annots` (empty) and `/UserUnit` (1).
+
+Pages, resources and lengths may be in object streams, and the cross-reference may be a stream: the file is read
+as `open` reads it, and the same rules apply to what is found there.
+
+`'text'` says only that the first thing outside the accepted form was a text operator: the call does not look at
+whether the text is visible. The caps (16 content streams, 262,144 and 65,536 bytes, 64 operators, nesting 8, 20,000
+pixels a side, 40,000,000 pixels) are fixed; no option changes them. Each loop over the content checks the time
+limit and the abort signal.
 
 ## `PdfDoc`
 

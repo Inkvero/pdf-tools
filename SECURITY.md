@@ -64,6 +64,38 @@ Nothing in a file is executed, no file or network access happens, and nothing is
 - *Counts are not verdicts.* A `uri` count is often an ordinary link; a `javascript` count may be harmless. A file with no active content can still be unpleasant to read.
 - *Certificate-encrypted files are not read* (`UNSUPPORTED_SECURITY`).
 
+## `readPageImage`
+
+`readPageImage()` reads one page and hands back the stored bytes of one image. What it reads and what it refuses:
+
+- **It reads the page it is asked for**, the objects that page leads to (the page and the nodes it inherits from,
+  `/Resources`, its `/XObject` dictionary, the content streams, the image, an ICC profile and one stencil mask), and
+  the file's structure as `open` reads it, under the same limits, time check and abort. It does not decode the image
+  or the mask, and it executes nothing.
+- **It accepts one form and refuses everything else**: a whitelist, not a list of bad cases. The file has one
+  revision, is not linearized and not encrypted, and needed no repair; every object it reads has exactly one
+  definition and a `/Length` that matches its data; the page has only the accepted keys; the content is made of a
+  few operators with plain operands (no text, no path painting, no inline image, no form XObject); the image is one
+  8-bit `/DCTDecode` image in a device grey, device RGB or ICC colour space, placed over the media box within 1 pt
+  with every clip containing it. A file that two readers could read differently is refused as
+  `NOT_SINGLE_READING`; a file that is in doubt is refused, never accepted.
+- **Fixed caps**, not changed by any option: 16 content streams, 262,144 stored and 65,536 decoded content bytes
+  (decoding stops at the cap), 64 operators, `q` nesting 8, numbers of at most 32 and names of at most 127
+  characters, 20,000 pixels a side and 40,000,000 pixels. Every loop over input-sized data checks the time limit and
+  the abort signal.
+- **What it returns** is a view of the library's own copy of the input, so the caller's buffer is never exposed or
+  kept; the bytes are the image stream as stored, so a JPEG made to attack a decoder is returned as it is. The call
+  says what the page holds; it does not say the image is safe to decode.
+- **How it was checked**: generated files for every reason and `detail`, each read by the library, by a checker of
+  the description the file was built from, and (for classic files) by an independent reader written without the
+  library's code; 10,000 generated variants of each accepted shape, with no false accept; and, on private scanned
+  files, the returned bytes equal to what Poppler's `pdfimages -j` writes. Files with object streams and
+  cross-reference streams are checked against the description, not against the independent reader, which reads
+  classic files only.
+- **Not covered**: whether the JPEG itself is valid or harmless; whether the page looks as it should when drawn;
+  linearized files, which are refused in this version; a page whose picture is split in several images or has text
+  over it, which is refused, not described.
+
 ## Measured worst cases
 
 The hostile files of `test/support/reproducers.ts`, each inspected under the default limits in a fresh Node 26 process on an Apple-silicon laptop (measured with other work running on the machine; on an idle machine the times are somewhat lower). Node itself starts at about 50 MB; "start" is the resident memory after the test file was made in the same process, so the difference to the peak is what the inspection took. "Longest gap" is the longest time the event loop did not run.

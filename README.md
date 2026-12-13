@@ -67,6 +67,29 @@ the methods only return copies of what was read.
 
 The full API is in [docs/api.md](docs/api.md).
 
+## A page that is one scanned image
+
+`readPageImage(bytes, options?)` answers one question about a page: is it exactly one JPEG picture laid over the
+whole page, and nothing else? If so, it resolves to the picture's description and its stored bytes, without decoding
+anything; if not, to `{ ok: false, reason }`, with a fixed word for why.
+
+```ts
+import { readPageImage } from '@inkvero/pdf-tools';
+
+const page = await readPageImage(bytes, { pageIndex: 0 });
+if (page.ok) {
+  const { width, height, components, colorSpace, data } = page.image; // data: the JPEG file, as stored
+} else {
+  console.log(page.reason, page.detail); // for example 'OTHER_CONTENT', 'text'
+}
+```
+
+The form is narrow on purpose: one revision, no encryption, content made only of `q`, `Q`, `cm`, clips, `ri`, `g`
+and `Do`, one 8-bit `/DCTDecode` image in `/DeviceGray`, `/DeviceRGB` or an ICC colour space of one or three
+components, placed over the media box to within 1 pt, and at most one stencil mask. Everything else is refused with a
+reason, and the file is never "repaired" into the form. [docs/api.md](docs/api.md) lists every reason and `detail`
+in the order the checks run.
+
 ## Active content
 
 Each count is the number of dictionaries of that kind found in the file:
