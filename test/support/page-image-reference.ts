@@ -745,7 +745,7 @@ interface Leaf {
  * Step 5. The tree is walked without the step-6 checks (an object only walked over is not one "this call
  * reads"); the catalog and the nodes on the page's path are checked afterwards, in step 6.
  */
-function findPage(doc: Doc, pageIndex: number): { catalog: { num: number; gen: number }; leaf: Leaf | null; badParent: Set<number> } {
+function findPage(doc: Doc, pageIndex: number): { catalog: { num: number; gen: number }; leaf: Leaf | null; badParent: Set<number>; irregular: string[] } {
   const root = doc.trailer.get('Root');
   if (!root || root.t !== 'ref') return unsure('/Root');
   const cat = doc.dictOf(root, false);
@@ -757,10 +757,14 @@ function findPage(doc: Doc, pageIndex: number): { catalog: { num: number; gen: n
 
   const leaves: Leaf[] = [];
   const seen = new Set<number>();
+  const open = new Set<number>();
   const badParent = new Set<number>();
+  // What makes the tree one that readers number differently (see `decide`): each is a rule of its own.
+  const irregular: string[] = [];
   const walk = (ref: { num: number; gen: number }, parent: { num: number; gen: number } | null, inh: Inherited, depth: number,
     path: { num: number; gen: number }[]): number => {
     if (depth > READER.maxTreeDepth) unsure('page tree depth');
+    if (open.has(ref.num)) unsure('page tree loop');
     if (seen.has(ref.num)) unsure('page tree loop');
     seen.add(ref.num);
     const node = doc.dictOf(ref as Value, false);
@@ -789,17 +793,22 @@ function findPage(doc: Doc, pageIndex: number): { catalog: { num: number; gen: n
     if (!t || t.t !== 'name' || t.v !== 'Pages') return unsure('page tree node /Type');
     const kids = doc.resolve(node.get('Kids'), false);
     if (!kids || kids.t !== 'arr') return unsure('/Kids');
+    open.add(ref.num);
     let n = 0;
     for (const k of kids.v) {
       if (k.t !== 'ref') unsure('a kid that is not a reference');
       n += walk(k as { num: number; gen: number }, ref, here, depth + 1, herePath);
     }
-    const cnt = doc.resolve(node.get('Count'), false);
-    if (!cnt || cnt.t !== 'num' || !cnt.int || cnt.v !== n) unsure('/Count disagrees with the leaves');
+    open.delete(ref.num);
+    // pdf.js finds page N by the /Count of the nodes it passes (a subtree whose count ends before N is skipped
+    // unread); poppler takes the number of pages from the root's /Count. A /Count that is not the number of pages
+    // below the node, written in the node as a whole number, gives readers different pages.
+    const cnt = node.get('Count');
+    if (!cnt || cnt.t !== 'num' || !cnt.int || cnt.v !== n) irregular.push('/Count is not the number of pages below');
     return n;
   };
   walk(pagesRef as { num: number; gen: number }, null, {}, 0, []);
-  return { catalog: root as { num: number; gen: number }, leaf: leaves[pageIndex] ?? null, badParent };
+  return { catalog: root as { num: number; gen: number }, leaf: leaves[pageIndex] ?? null, badParent, irregular };
 }
 
 type Rect = [number, number, number, number]; // x0 y0 x1 y1, normalised
@@ -1097,7 +1106,9 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
   doc.readObjects();
 
   // Step 5.
-  const { catalog, leaf, badParent } = findPage(doc, pageIndex);
+  const { catalog, leaf, badParent, irregular } = findPage(doc, pageIndex);
+  // Which page has which index must be the same for every reader, before any page is looked at.
+  if (irregular.length > 0) stop('NOT_SINGLE_READING', `the page tree: ${irregular[0]}`);
   if (!leaf) return stop('NO_PAGE', 'the file has no such page');
   const { page, inh } = leaf;
 
