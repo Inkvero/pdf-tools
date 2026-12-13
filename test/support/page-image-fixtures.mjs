@@ -1,0 +1,479 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Generated fixtures for `readPageImage`: one per accepted shape, and one per refusal reason and per rule.
+// Nothing here comes from a real file. Names are neutral (`/Im0`, `/Mk0`, the comment `% page`).
+//
+// `fixtures()` returns a list of `{ id, group, desc, expect, options, model, bytes() }`. `bytes()` builds the
+// file when called, so the large ones cost nothing until used. `expect` is one of
+//   'ok'                          ok: true, and the result equals `oracle(model, options).expected`
+//   { reasons: [reason], detail? } ok: false with exactly this reason and detail (the documented order of checks)
+//   { throws: [codes] }           a PdfToolsError with one of these codes
+//   'either'                      the rules leave both answers open: ok:true must equal the oracle's result
+//   'any'                         any outcome inside the limits; ok:true only if the oracle says in form
+
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { deflateSync } from 'node:zlib';
+import {
+  buildPdf, draw, fmt, iccObj, imageObj, makeJpeg, maskObj, presetModel, setContent, setImage, wrapQ,
+} from './page-image-build.mjs';
+
+const clone = (m) => structuredClone(m);
+const R = (...reasons) => ({ reasons });
+const THROWS = (...codes) => ({ throws: codes });
+const W = 595.2;
+const H = 841.68;
+
+// ---------------------------------------------------------------------------------------------------------
+// Preset starting points (each returns a fresh model)
+
+/** The page box 600 x 840 (binary-exact, for the 1 pt boundary cases). */
+export function exactBox() {
+  const m = presetModel();
+  m.page.MediaBox = '[0 0 600 840]';
+  m.parts[1].text = wrapQ(draw(600, 840));
+  return m;
+}
+
+/** One part: nested `q`, a clip `re W n`, `ri`, and a page box equal to the image size; ICC N 1; `/Rotate 0`. */
+export function clipRi() {
+  const m = presetModel();
+  m.page = { Type: '/Page', Parent: '@pages', Resources: '@resources', Contents: '@contents', MediaBox: '[0 0 64 88]', Rotate: '0' };
+  setImage(m, 64, 88, 'icc1');
+  delete m.objs.thumb;
+  m.objs.image.dict = { ...m.objs.image.dict, Interpolate: 'true', Intent: '/Perceptual' };
+  setContent(m, 'q Q q 0 0 64 88 re W n /Perceptual ri q 64 0 0 88 0 0 cm /Im0 Do Q Q');
+  return m;
+}
+
+/** One part, `ri`, a fractional Letter-size box that is not the image size; ICC N 3. */
+export function fractional() {
+  const m = presetModel();
+  const bw = 612.1706;
+  const bh = 790.9763;
+  m.page = { Type: '/Page', Parent: '@pages', Resources: '@resources', Contents: '@contents', MediaBox: `[0 0 ${bw} ${bh}]` };
+  setImage(m, 48, 62, 'icc3');
+  delete m.objs.thumb;
+  m.objs.image.dict = { ...m.objs.image.dict, Interpolate: 'true', Intent: '/Perceptual' };
+  setContent(m, `q Q q /Perceptual ri q ${bw} 0 0 ${bh} 0 0 cm /Im0 Do Q Q`);
+  return m;
+}
+
+/** Adds the stencil mask `Mk0` (G4 or none), painted after the image inside the page, with a `g`. */
+export function withMask(m, filter = 'ccitt', w = 64, h = 90) {
+  m.objs.mask = maskObj(w, h, filter);
+  m.resources.XObject.Mk0 = '@mask';
+  m.parts[m.parts.length - 1].text += `q 0.016 g ${draw(200, 300, 50, 60, 'Mk0')}Q\n`;
+  return m;
+}
+
+const lastPart = (m) => m.parts[m.parts.length - 1];
+/** Replace the drawing part's text. */
+const drawText = (m, text) => {
+  lastPart(m).text = text;
+  return m;
+};
+const imgDict = (m, extra) => {
+  Object.assign(m.objs.image.dict, extra);
+  return m;
+};
+const dropKey = (obj, k) => {
+  delete obj[k];
+  return obj;
+};
+const pad = (m, total) => {
+  // pad the first part (a comment) so that all parts together decode to `total` bytes
+  const rest = m.parts.slice(1).reduce((n, p) => n + Buffer.byteLength(p.text, 'latin1'), 0);
+  const need = total - rest - 2; // '%' and the final newline
+  m.parts[0] = { text: '%' + 'x'.repeat(need) + '\n', filter: 'Flate', length: 'direct' };
+  return m;
+};
+
+// ---------------------------------------------------------------------------------------------------------
+
+export function fixtures() {
+  const list = [];
+  const add = (id, group, desc, model, expect, options) => {
+    list.push({
+      id, group, desc, expect, options: options ?? {}, model,
+      bytes: () => new Uint8Array(buildPdf(model).bytes),
+    });
+  };
+  const ed = (base, f) => {
+    const m = base();
+    f(m);
+    return m;
+  };
+  const A = presetModel;
+  const X = exactBox;
+
+  // ===== accepted shapes =================================================================================
+  add('ok-two-part-thumb', 'accepted', 'two-part /Contents: a leading comment and the picture; an undrawn /Thumb', A(), 'ok');
+  add('ok-two-part-mask-g4', 'accepted', 'the same with `g` and a CCITT G4 stencil mask placed inside the page', withMask(A(), 'ccitt'), 'ok');
+  add('ok-two-part-mask-raw', 'accepted', 'the same with a stencil mask that has no filter', withMask(A(), 'raw'), 'ok');
+  add('ok-clip-ri-box-equals-image', 'accepted', 'clip `re W n`, `ri`, nested q, page box equal to the image size, ICC N 1', clipRi(), 'ok');
+  add('ok-fractional-box-ri', 'accepted', '`ri` with a fractional Letter-size box, ICC N 3, /Interpolate and /Intent on the image', fractional(), 'ok');
+  add('ok-icc-n1', 'accepted', 'ICCBased N 1', ed(A, (m) => setImage(m, 40, 56, 'icc1')), 'ok');
+  add('ok-icc-n3', 'accepted', 'ICCBased N 3', ed(A, (m) => setImage(m, 40, 56, 'icc3')), 'ok');
+  add('ok-device-gray', 'accepted', 'DeviceGray', ed(A, (m) => setImage(m, 40, 56, 'gray')), 'ok');
+  add('ok-length-indirect', 'accepted', 'indirect /Length on the image and on the content parts', ed(A, (m) => {
+    m.objs.image.length = 'indirect';
+    for (const p of m.parts) p.length = 'indirect';
+  }), 'ok');
+  for (const r of [90, 180, 270]) add(`ok-rotate-${r}`, 'accepted', `/Rotate ${r}`, ed(A, (m) => (m.page.Rotate = String(r))), 'ok');
+  add('ok-rotate-minus-90', 'accepted', '/Rotate -90 is 270', ed(A, (m) => (m.page.Rotate = '-90')), 'ok');
+  add('ok-rotate-360', 'accepted', '/Rotate 360 is 0', ed(A, (m) => (m.page.Rotate = '360')), 'ok');
+  add('ok-rotate-inherited', 'accepted', '/Rotate, /MediaBox and /Resources only on the /Pages node', ed(A, (m) => {
+    m.pagesDict = { Rotate: '90', MediaBox: m.page.MediaBox, Resources: '@resources' };
+    delete m.page.Rotate;
+    delete m.page.MediaBox;
+    delete m.page.Resources;
+  }), 'ok');
+  add('ok-resources-inline', 'accepted', '/Resources written inside the page dictionary', ed(A, (m) => (m.resourcesInline = true)), 'ok');
+  add('ok-single-part-array', 'accepted', '/Contents an array of one part', ed(A, (m) => { setContent(m, m.parts[1].text); m.contentsArray = true; }), 'ok');
+  add('ok-trailing-bytes-after-eoi', 'accepted', 'two bytes after the JPEG end marker inside /Length are returned as stored', ed(A, (m) => (m.objs.image.data = makeJpeg(40, 56, 3, [0x0a, 0x00]))), 'ok');
+  add('ok-annots-empty', 'accepted', '/Annots an empty array', ed(A, (m) => (m.page.Annots = '[ ]')), 'ok');
+  add('ok-cropbox-equal', 'accepted', '/CropBox equal to the media box', ed(A, (m) => (m.page.CropBox = m.page.MediaBox)), 'ok');
+  add('ok-cropbox-within-1pt', 'accepted', '/CropBox 1 pt inside the media box on every edge', ed(X, (m) => (m.page.CropBox = '[1 1 599 839]')), 'ok');
+  add('ok-page-keys-listed', 'accepted', 'page keys from the whitelist that change nothing shown', ed(A, (m) => Object.assign(m.page, { BleedBox: m.page.MediaBox, TrimBox: m.page.MediaBox, ArtBox: m.page.MediaBox, Group: '<< /S /Transparency /CS /DeviceRGB >>', StructParents: '0', Tabs: '/S', PZ: '1', Dur: '5', LastModified: '(D:20260101000000Z)' })), 'ok');
+  add('ok-userunit-1', 'accepted', '/UserUnit 1', ed(A, (m) => (m.page.UserUnit = '1')), 'ok');
+  add('ok-edge-inset-1pt', 'accepted', 'every edge of the picture exactly 1 pt inside the box', ed(X, (m) => drawText(m, wrapQ(draw(598, 838, 1, 1)))), 'ok');
+  add('ok-edge-outset-1pt', 'accepted', 'every edge of the picture exactly 1 pt outside the box', ed(X, (m) => drawText(m, wrapQ(draw(602, 842, -1, -1)))), 'ok');
+  add('ok-box-origin-offset', 'accepted', 'a media box that does not start at 0 0', ed(A, (m) => { m.page.MediaBox = '[10 20 310 440]'; drawText(m, wrapQ(draw(300, 420, 10, 20))); }), 'ok');
+  add('ok-nested-cm', 'accepted', 'the rectangle built from two `cm` (2 x 0.5 x width)', ed(X, (m) => drawText(m, 'q\n2 0 0 2 0 0 cm\n0.5 0 0 0.5 0 0 cm\n600 0 0 840 0 0 cm\n/Im0 Do\nQ\n')), 'ok');
+  add('ok-clip-larger', 'accepted', 'a clip larger than the picture', ed(X, (m) => drawText(m, 'q\n-10 -10 620 860 re W n\n600 0 0 840 0 0 cm\n/Im0 Do\nQ\n')), 'ok');
+  add('ok-clip-restored-before-do', 'accepted', 'a small clip inside q ... Q that ends before the picture is painted', ed(X, (m) => drawText(m, 'q\n0 0 10 10 re W n\nQ\nq\n600 0 0 840 0 0 cm\n/Im0 Do\nQ\n')), 'ok');
+  add('ok-two-clips', 'accepted', 'two clips in force, each containing the picture', ed(X, (m) => drawText(m, 'q\n0 0 600 840 re W n\n-1 -1 700 900 re W n\n600 0 0 840 0 0 cm\n/Im0 Do\nQ\n')), 'ok');
+  add('ok-second-page', 'accepted', 'the picture is on page 2 (pageIndex 1)', ed(A, (m) => (m.leadingPages = 1)), 'ok', { pageIndex: 1 });
+  add('ok-q-depth-8', 'accepted', 'q nested 8 deep', ed(X, (m) => drawText(m, 'q q q q q q q q\n600 0 0 840 0 0 cm\n/Im0 Do\nQ Q Q Q Q Q Q Q\n')), 'ok');
+  add('ok-64-operators', 'accepted', 'exactly 64 operators', ed(X, (m) => drawText(m, 'q Q '.repeat(30) + 'q\n600 0 0 840 0 0 cm\n/Im0 Do\nQ\n')), 'ok');
+  add('ok-16-parts', 'accepted', '16 content streams (15 comments or blanks, then the picture)', ed(X, (m) => {
+    const draw16 = m.parts[1];
+    m.parts = Array.from({ length: 15 }, (_, i) => ({ text: i % 2 ? '\n' : '% p\n', filter: i % 3 ? null : 'Flate', length: 'direct' }));
+    m.parts.push(draw16);
+  }), 'ok');
+  add('ok-decoded-65536', 'accepted', 'content decoding to exactly 65,536 bytes', ed(A, (m) => pad(m, 65536)), 'ok');
+  add('ok-comment-ends-with-part', 'accepted', 'a comment with no line ending at the end of the first part', ed(A, (m) => (m.parts[0].text = '% page')), 'ok');
+  add('ok-white-space-forms', 'accepted', 'tabs, CR, form feed and NUL between tokens', ed(X, (m) => drawText(m, 'q\t600\r0\f0\x00840\n0\r\n0 cm /Im0\tDo Q')), 'ok');
+  add('ok-all-intents', 'accepted', 'ri with each of the four intents', ed(X, (m) => drawText(m, '/Perceptual ri /AbsoluteColorimetric ri /RelativeColorimetric ri /Saturation ri q 600 0 0 840 0 0 cm /Im0 Do Q')), 'ok');
+  add('ok-dct-array-filter', 'accepted', 'the image /Filter written as a one-element array', ed(A, (m) => imgDict(m, { Filter: '[/DCTDecode]' })), 'ok');
+  add('ok-decodeparms-empty', 'accepted', 'an empty /DecodeParms on the image', ed(A, (m) => imgDict(m, { DecodeParms: '<< >>' })), 'ok');
+  add('ok-size-1x1', 'accepted', 'a 1 x 1 pixel image', ed(A, (m) => setImage(m, 1, 1, 'gray')), 'ok');
+  add('ok-size-40mp', 'accepted', 'a 20,000 x 2,000 pixel image (exactly 40,000,000 pixels)', ed(A, (m) => setImage(m, 20000, 2000, 'gray')), 'ok');
+  add('ok-mask-flate', 'accepted', 'a stencil mask with /FlateDecode', ed(A, (m) => {
+    withMask(m, 'raw');
+    m.objs.mask.dict.Filter = '/FlateDecode';
+    m.objs.mask.data = deflateSync(m.objs.mask.data);
+  }), 'ok');
+  add('ok-unused-xobject', 'accepted', 'a second XObject in /Resources that is never painted', ed(A, (m) => { m.objs.image2 = imageObj(8, 8, 'gray'); m.resources.XObject.Im1 = '@image2'; }), 'either');
+
+  // ===== refusals: the page's content ====================================================================
+  const OC = R('OTHER_CONTENT');
+  add('no-image', 'refusal', 'content without any picture', ed(A, (m) => drawText(m, 'q Q\n')), R('NO_IMAGE'));
+  add('no-contents', 'refusal', '/Contents is an empty array', ed(A, (m) => { m.page.Contents = '[ ]'; }), R('NO_IMAGE', 'OTHER_CONTENT'));
+  add('no-contents-key', 'refusal', 'no /Contents', ed(A, (m) => dropKey(m.page, 'Contents')), R('NO_IMAGE', 'OTHER_CONTENT'));
+  add('two-images-same-twice', 'refusal', 'the same picture painted twice', ed(X, (m) => drawText(m, 'q 600 0 0 840 0 0 cm /Im0 Do Q q 600 0 0 840 0 0 cm /Im0 Do Q')), R('MORE_THAN_ONE_IMAGE'));
+  add('two-images-two-objects', 'refusal', 'two different pictures painted', ed(X, (m) => {
+    m.objs.image2 = imageObj(40, 56, 'rgb');
+    m.resources.XObject.Im1 = '@image2';
+    drawText(m, 'q 600 0 0 840 0 0 cm /Im0 Do Q q 600 0 0 840 0 0 cm /Im1 Do Q');
+  }), R('MORE_THAN_ONE_IMAGE'));
+  add('two-images-three-do', 'refusal', 'three Do operators (picture, mask, another)', ed(A, (m) => { withMask(m, 'ccitt'); lastPart(m).text += draw(10, 10, 5, 5, 'Mk0'); }), R('MORE_THAN_ONE_IMAGE', 'OTHER_CONTENT'));
+  add('do-form-xobject', 'refusal', 'Do of a form XObject', ed(X, (m) => {
+    m.objs.form = { dict: { Type: '/XObject', Subtype: '/Form', BBox: '[0 0 600 840]' }, data: 'q Q', length: 'direct' };
+    m.resources.XObject.Fm0 = '@form';
+    drawText(m, 'q /Fm0 Do Q q 600 0 0 840 0 0 cm /Im0 Do Q');
+  }), R('OTHER_CONTENT', 'MORE_THAN_ONE_IMAGE'));
+  add('do-form-only', 'refusal', 'the only Do is a form XObject', ed(X, (m) => {
+    m.objs.form = { dict: { Type: '/XObject', Subtype: '/Form', BBox: '[0 0 600 840]' }, data: 'q Q', length: 'direct' };
+    m.resources.XObject.Fm0 = '@form';
+    drawText(m, 'q /Fm0 Do Q');
+  }), R('OTHER_CONTENT', 'NO_IMAGE'));
+  add('do-name-not-in-resources', 'refusal', 'Do of a name that is not in /Resources', ed(X, (m) => drawText(m, 'q 600 0 0 840 0 0 cm /Zz9 Do Q')), R('OTHER_CONTENT', 'NO_IMAGE'));
+  add('do-reference-missing', 'refusal', '/Resources lists the picture as a reference to nothing', ed(A, (m) => (m.resources.XObject.Im0 = '99 0 R')), R('NOT_SINGLE_READING', 'OTHER_CONTENT', 'NO_IMAGE'));
+  add('inline-image', 'refusal', 'an inline image BI ID EI', ed(X, (m) => drawText(m, 'q 100 0 0 100 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \x80 EI Q q 600 0 0 840 0 0 cm /Im0 Do Q')), OC);
+  add('string-operand', 'refusal', 'a string in the content', ed(X, (m) => drawText(m, '(text) Tj q 600 0 0 840 0 0 cm /Im0 Do Q')), OC);
+  add('string-only', 'refusal', 'a string where an operand is expected', ed(X, (m) => drawText(m, 'q (x) ri 600 0 0 840 0 0 cm /Im0 Do Q')), OC);
+  add('hex-string', 'refusal', 'a hexadecimal string', ed(X, (m) => drawText(m, 'q <48> ri 600 0 0 840 0 0 cm /Im0 Do Q')), OC);
+  add('array-operand', 'refusal', 'an array in the content', ed(X, (m) => drawText(m, 'q [1 2] 0 d 600 0 0 840 0 0 cm /Im0 Do Q')), OC);
+  add('dictionary-operand', 'refusal', 'a dictionary in the content', ed(X, (m) => drawText(m, 'q << /A 1 >> 600 0 0 840 0 0 cm /Im0 Do Q')), OC);
+  for (const op of ['BT', 'ET', 'Tj', 'gs', 'w', 'f', 'S', 'm', 'l', 'sh', 'BDC', 'EMC', 'MP', 'true', 'null']) {
+    add(`unknown-operator-${op}`, 'refusal', `the operator or word ${op}`, ed(X, (m) => drawText(m, `q ${op} 600 0 0 840 0 0 cm /Im0 Do Q`)), OC);
+  }
+  add('text-layer-over-image', 'refusal', 'the image drawn, then an invisible text layer over it (BT … ET)', ed(X, (m) => drawText(m, 'q 600 0 0 840 0 0 cm /Im0 Do Q BT /F1 12 Tf 3 Tr 10 10 Td (x) Tj ET')), OC);
+  add('re-without-w-n', 'refusal', '`re` that is not followed by `W n`', ed(X, (m) => drawText(m, 'q 0 0 600 840 re 600 0 0 840 0 0 cm /Im0 Do Q')), OC);
+  add('w-star', 'refusal', '`W*` instead of `W`', ed(X, (m) => drawText(m, 'q 0 0 600 840 re W* n 600 0 0 840 0 0 cm /Im0 Do Q')), OC);
+  add('w-without-re', 'refusal', '`W n` with no rectangle', ed(X, (m) => drawText(m, 'q W n 600 0 0 840 0 0 cm /Im0 Do Q')), OC);
+  add('cm-five-operands', 'refusal', '`cm` with 5 operands', ed(X, (m) => drawText(m, 'q 600 0 840 0 0 cm /Im0 Do Q')), OC);
+  add('cm-name-operand', 'refusal', '`cm` with a name among the operands', ed(X, (m) => drawText(m, 'q 600 0 0 840 0 /X cm /Im0 Do Q')), OC);
+  add('do-number-operand', 'refusal', '`Do` with a number', ed(X, (m) => drawText(m, 'q 600 0 0 840 0 0 cm 5 Do Q')), OC);
+  add('ri-bad-intent', 'refusal', '`ri` with a name that is not an intent', ed(X, (m) => drawText(m, '/Bogus ri q 600 0 0 840 0 0 cm /Im0 Do Q')), OC);
+  add('ri-no-operand', 'refusal', '`ri` with no operand', ed(X, (m) => drawText(m, 'ri q 600 0 0 840 0 0 cm /Im0 Do Q')), OC);
+  add('g-out-of-range', 'refusal', '`g` with 1.5', ed(X, (m) => drawText(m, '1.5 g q 600 0 0 840 0 0 cm /Im0 Do Q')), R('OTHER_CONTENT'));
+  for (const [id, tok] of [['double-sign', '--5'], ['two-points', '4.5.6'], ['bare-point', '.'], ['bare-sign', '+'], ['exponent', '1e3'], ['sign-in-middle', '1-2'], ['32plus-chars', '0.' + '0'.repeat(40) + '1']]) {
+    add(`number-form-${id}`, 'refusal', `the number form ${tok.slice(0, 12)}`, ed(X, (m) => drawText(m, `q 600 0 0 840 0 ${tok} cm /Im0 Do Q`)), OC);
+  }
+  add('name-with-escape', 'refusal', 'a name with a #xx escape', ed(X, (m) => { m.resources.XObject['Im#30'] = '@image'; drawText(m, 'q 600 0 0 840 0 0 cm /Im#30 Do Q'); }), OC);
+  add('empty-name', 'refusal', 'an empty name', ed(X, (m) => drawText(m, 'q 600 0 0 840 0 0 cm / Do Q')), OC);
+  add('vertical-tab', 'refusal', 'a vertical tab as white space', ed(X, (m) => drawText(m, 'q\x0b600 0 0 840 0 0 cm /Im0 Do Q')), OC);
+  add('operand-split-across-parts', 'refusal', 'the operands of `cm` in one part and `cm` in the next', ed(X, (m) => {
+    m.parts = [{ text: '% page\nq 600 0 0 840 0 0 ', filter: null, length: 'direct' }, { text: 'cm /Im0 Do Q', filter: 'Flate', length: 'direct' }];
+  }), OC);
+  add('q-depth-9', 'refusal', 'q nested 9 deep', ed(X, (m) => drawText(m, 'q q q q q q q q q 600 0 0 840 0 0 cm /Im0 Do Q Q Q Q Q Q Q Q Q')), R('OTHER_CONTENT', 'TOO_LARGE'));
+  add('65-operators', 'refusal', '65 operators', ed(X, (m) => drawText(m, 'q Q '.repeat(30) + '0.5 g q 600 0 0 840 0 0 cm /Im0 Do Q')), R('OTHER_CONTENT', 'TOO_LARGE'));
+  add('17-parts', 'refusal', '17 content streams', ed(X, (m) => {
+    const d = m.parts[1];
+    m.parts = Array.from({ length: 16 }, () => ({ text: '% p\n', filter: null, length: 'direct' }));
+    m.parts.push(d);
+  }), R('OTHER_CONTENT', 'TOO_LARGE'));
+  add('contents-1000-parts', 'refusal', '/Contents an array of 1,000 parts', ed(X, (m) => {
+    const d = m.parts[1];
+    m.parts = Array.from({ length: 999 }, () => ({ text: '\n', filter: null, length: 'direct' }));
+    m.parts.push(d);
+  }), R('OTHER_CONTENT', 'TOO_LARGE'));
+  add('decoded-65537', 'refusal', 'content decoding to 65,537 bytes', ed(A, (m) => pad(m, 65537)), R('OTHER_CONTENT', 'TOO_LARGE'));
+  add('decoded-8mb', 'refusal', 'content inflating to 8 MB (a comment of one repeated byte)', ed(A, (m) => (m.parts[0] = { text: '%' + 'x'.repeat(8 * 1024 * 1024) + '\n', filter: 'Flate', length: 'direct' })), R('OTHER_CONTENT', 'TOO_LARGE'));
+  add('decoded-64mb', 'refusal', 'content inflating to 64 MB (time and memory must stay small)', ed(A, (m) => (m.parts[0] = { text: '%' + 'x'.repeat(64 * 1024 * 1024) + '\n', filter: 'Flate', length: 'direct' })), { reasons: ['OTHER_CONTENT', 'TOO_LARGE'], orThrows: ['LIMIT_EXCEEDED'] });
+  add('encoded-over-cap', 'refusal', 'a stored content stream of 262,145 bytes', ed(A, (m) => (m.parts[0] = { text: '%' + 'x'.repeat(262144) + '\n', filter: null, length: 'direct' })), R('OTHER_CONTENT', 'TOO_LARGE'));
+  for (const [id, f] of [['asciihex', 'ASCIIHex'], ['ascii85', 'A85'], ['lzw', 'LZW'], ['runlength', 'RunLength'], ['chain-a85-flate', ['A85', 'Flate']], ['chain-flate-flate', ['Flate', 'Flate']]]) {
+    add(`content-filter-${id}`, 'refusal', `content stream with ${JSON.stringify(f)} (only none or one /FlateDecode is read)`, ed(X, (m) => { m.parts[1].filter = f; }), OC);
+  }
+  add('content-filter-abbreviation', 'refusal', 'content stream with the abbreviation /Fl', ed(X, (m) => { m.parts[1].filter = 'FlAbbrev'; }), OC);
+  add('content-decodeparms', 'refusal', 'a /DecodeParms on a content stream', ed(X, (m) => { m.parts[1].dict = { DecodeParms: '<< /Predictor 1 >>' }; }), OC);
+  add('content-filter-array-one-flate', 'either', 'content filter written as the array [/FlateDecode]', ed(X, (m) => { m.parts[1].filter = ['Flate']; }), 'either');
+
+  // ===== refusals: the page ==============================================================================
+  const edgeOff = (id, desc, x, y, w, h) => add(`edge-${id}`, 'refusal', desc, ed(X, (m) => drawText(m, wrapQ(draw(w, h, x, y)))), R('NOT_WHOLE_PAGE'));
+  edgeOff('left-1.5', 'left edge 1.5 pt off', 1.5, 0, 598.5, 840);
+  edgeOff('right-1.5', 'right edge 1.5 pt off', 0, 0, 598.5, 840);
+  edgeOff('bottom-1.5', 'bottom edge 1.5 pt off', 0, 1.5, 600, 838.5);
+  edgeOff('top-1.5', 'top edge 1.5 pt off', 0, 0, 600, 838.5);
+  edgeOff('left-1.001', 'left edge 1.001 pt off', 1.001, 0, 598.999, 840);
+  edgeOff('left-minus-1.5', 'left edge 1.5 pt outside', -1.5, 0, 601.5, 840);
+  edgeOff('top-plus-1.5', 'top edge 1.5 pt outside', 0, 0, 600, 841.5);
+  edgeOff('image-twice-the-page', 'a picture twice the size of the page', 0, 0, 1200, 1680);
+  edgeOff('image-10x-corner', 'a picture 10 times the page with one corner shown', -5400, -7560, 6000, 8400);
+  edgeOff('zero-size', 'a picture of size 0', 0, 0, 0, 0);
+  add('cm-flipped-y', 'refusal', 'a flipped matrix (negative d)', ed(X, (m) => drawText(m, 'q 600 0 0 -840 0 840 cm /Im0 Do Q')), R('NOT_WHOLE_PAGE'));
+  add('cm-flipped-x', 'refusal', 'a mirrored matrix (negative a)', ed(X, (m) => drawText(m, 'q -600 0 0 840 600 0 cm /Im0 Do Q')), R('NOT_WHOLE_PAGE'));
+  add('cm-rotated-90', 'refusal', 'a matrix that turns the picture by 90 degrees', ed(X, (m) => drawText(m, 'q 0 840 -600 0 600 0 cm /Im0 Do Q')), R('NOT_WHOLE_PAGE'));
+  add('cm-skewed', 'refusal', 'a skewed matrix', ed(X, (m) => drawText(m, 'q 600 0 10 840 0 0 cm /Im0 Do Q')), R('NOT_WHOLE_PAGE'));
+  add('no-cm', 'refusal', 'the picture painted with no matrix (1 x 1 pt)', ed(X, (m) => drawText(m, 'q /Im0 Do Q')), R('NOT_WHOLE_PAGE'));
+  add('cropbox-smaller', 'refusal', '/CropBox smaller than the media box', ed(X, (m) => (m.page.CropBox = '[50 50 550 790]')), R('NOT_WHOLE_PAGE'));
+  add('cropbox-1.5-off', 'refusal', '/CropBox 1.5 pt inside on one edge', ed(X, (m) => (m.page.CropBox = '[1.5 0 600 840]')), R('NOT_WHOLE_PAGE'));
+  add('cropbox-inherited-smaller', 'refusal', '/CropBox smaller, written on the /Pages node', ed(X, (m) => (m.pagesDict.CropBox = '[50 50 550 790]')), R('NOT_WHOLE_PAGE'));
+  add('clip-smaller', 'refusal', 'a clip 100 pt narrower than the picture', ed(X, (m) => drawText(m, 'q 0 0 500 840 re W n 600 0 0 840 0 0 cm /Im0 Do Q')), R('NOT_WHOLE_PAGE'));
+  add('clip-0.001-smaller', 'refusal', 'a clip 0.001 pt narrower than the picture (the clip test is exact)', ed(X, (m) => drawText(m, 'q 0 0 599.999 840 re W n 600 0 0 840 0 0 cm /Im0 Do Q')), R('NOT_WHOLE_PAGE'));
+  add('clip-second-smaller', 'refusal', 'the second of two clips excludes part of the picture', ed(X, (m) => drawText(m, 'q 0 0 600 840 re W n 0 0 100 100 re W n 600 0 0 840 0 0 cm /Im0 Do Q')), R('NOT_WHOLE_PAGE'));
+  add('clip-under-rotated-cm', 'refusal', 'a clip set under a rotated matrix', ed(X, (m) => drawText(m, 'q 0 1 -1 0 0 0 cm 0 0 600 840 re W n 0 -1 1 0 0 0 cm 600 0 0 840 0 0 cm /Im0 Do Q')), OC);
+  add('clip-under-skewed-cm', 'refusal', 'a clip set under a skewed matrix', ed(X, (m) => drawText(m, 'q 1 0 0.5 1 0 0 cm 0 0 600 840 re W n 1 0 -0.5 1 0 0 cm 600 0 0 840 0 0 cm /Im0 Do Q')), OC);
+  add('rotate-45', 'refusal', '/Rotate 45', ed(A, (m) => (m.page.Rotate = '45')), OC);
+  add('rotate-real', 'refusal', '/Rotate 90.5', ed(A, (m) => (m.page.Rotate = '90.5')), OC);
+  add('rotate-name', 'refusal', '/Rotate that is a name', ed(A, (m) => (m.page.Rotate = '/Ninety')), OC);
+  add('annots-nonempty', 'refusal', '/Annots with an entry', ed(A, (m) => { m.page.Annots = '[ 99 0 R ]'; }), OC);
+  add('annots-widget', 'refusal', '/Annots with a stamp annotation that has an appearance stream', ed(A, (m) => {
+    m.objs.annot = { plain: '<< /Type /Annot /Subtype /Stamp /Rect [0 0 100 100] /F 4 >>' };
+    m.page.Annots = '[@annot]';
+  }), OC);
+  add('page-key-unknown', 'refusal', 'an unknown page key (/AA)', ed(A, (m) => (m.page.AA = '<< >>')), OC);
+  add('page-key-xyz', 'refusal', 'an unknown page key that is not in the standard at all', ed(A, (m) => (m.page.Xx = '1')), OC);
+  add('userunit-2', 'refusal', '/UserUnit 2', ed(A, (m) => (m.page.UserUnit = '2')), OC);
+  add('mediabox-missing', 'refusal', 'no /MediaBox anywhere', ed(A, (m) => dropKey(m.page, 'MediaBox')), R('NOT_WHOLE_PAGE', 'OTHER_CONTENT'));
+  add('mediabox-not-numbers', 'refusal', '/MediaBox that is not four numbers', ed(A, (m) => (m.page.MediaBox = '[0 0 /A 10]')), R('NOT_WHOLE_PAGE', 'OTHER_CONTENT'));
+  add('page-index-past-last', 'refusal', 'pageIndex 1 of a one-page file', A(), R('NO_PAGE'), { pageIndex: 1 });
+  add('page-index-past-last-2', 'refusal', 'pageIndex 999999', A(), R('NO_PAGE'), { pageIndex: 999999 });
+  add('page-other-page-blank', 'refusal', 'pageIndex 0 where page 1 is blank and the picture is on page 2', ed(A, (m) => (m.leadingPages = 1)), R('NO_IMAGE', 'OTHER_CONTENT'), { pageIndex: 0 });
+  for (const [id, v] of [['negative', -1], ['fraction', 1.5], ['nan', NaN], ['infinity', Infinity], ['string', '0'], ['null', null], ['huge', 2 ** 53]]) {
+    add(`page-index-${id}`, 'error', `pageIndex ${String(v)}`, A(), THROWS('INVALID_ARGUMENT'), { pageIndex: v });
+  }
+  add('option-password', 'error', 'the option `password` is not accepted', A(), THROWS('INVALID_ARGUMENT'), { password: 'x' });
+
+  // ===== refusals: the image =============================================================================
+  const UI = R('UNSUPPORTED_IMAGE');
+  add('image-oc', 'refusal', '/OC on the image', ed(A, (m) => imgDict(m, { OC: '<< /Type /OCG /Name (x) >>' })), UI);
+  add('image-decode', 'refusal', '/Decode on the image', ed(A, (m) => imgDict(m, { Decode: '[1 0 1 0 1 0]' })), UI);
+  add('image-smask', 'refusal', '/SMask on the image', ed(A, (m) => { m.objs.sm = imageObj(40, 56, 'gray'); imgDict(m, { SMask: '@sm' }); }), UI);
+  add('image-mask-key', 'refusal', '/Mask on the image', ed(A, (m) => imgDict(m, { Mask: '[0 10]' })), UI);
+  add('image-imagemask', 'refusal', '/ImageMask on the picture itself', ed(A, (m) => imgDict(m, { ImageMask: 'true' })), UI);
+  add('image-decodeparms-nonempty', 'refusal', 'a non-empty /DecodeParms on the image', ed(A, (m) => imgDict(m, { DecodeParms: '<< /ColorTransform 0 >>' })), UI);
+  add('image-key-unknown', 'refusal', 'an unknown key on the image (/Alternates)', ed(A, (m) => imgDict(m, { Alternates: '[ ]' })), UI);
+  add('image-smaskindata', 'refusal', '/SMaskInData on the image', ed(A, (m) => imgDict(m, { SMaskInData: '1' })), UI);
+  add('image-bpc-4', 'refusal', '/BitsPerComponent 4', ed(A, (m) => imgDict(m, { BitsPerComponent: '4' })), UI);
+  add('image-bpc-16', 'refusal', '/BitsPerComponent 16', ed(A, (m) => imgDict(m, { BitsPerComponent: '16' })), UI);
+  add('image-bpc-missing', 'refusal', 'no /BitsPerComponent', ed(A, (m) => dropKey(m.objs.image.dict, 'BitsPerComponent')), UI);
+  add('image-icc-n4', 'refusal', 'ICCBased with /N 4', ed(A, (m) => { setImage(m, 40, 56, 'icc3'); m.objs.icc = iccObj(4); }), UI);
+  add('image-icc-n2', 'refusal', 'ICCBased with /N 2', ed(A, (m) => { setImage(m, 40, 56, 'icc3'); m.objs.icc.dict.N = '2'; }), UI);
+  add('image-icc-n-indirect', 'refusal', 'ICCBased with /N as a reference', ed(A, (m) => { setImage(m, 40, 56, 'icc3'); m.objs.five = { plain: '3' }; m.objs.icc.dict.N = '@five'; }), UI);
+  add('image-icc-missing', 'refusal', 'ICCBased referring to nothing', ed(A, (m) => imgDict(m, { ColorSpace: '[/ICCBased 99 0 R]' })), R('UNSUPPORTED_IMAGE', 'NOT_SINGLE_READING'));
+  add('image-cmyk', 'refusal', 'DeviceCMYK (N 4)', ed(A, (m) => imgDict(m, { ColorSpace: '/DeviceCMYK' })), UI);
+  add('image-indexed', 'refusal', 'an Indexed colour space', ed(A, (m) => imgDict(m, { ColorSpace: '[/Indexed /DeviceRGB 1 <000000ffffff>]' })), UI);
+  add('image-colorspace-missing', 'refusal', 'no /ColorSpace', ed(A, (m) => dropKey(m.objs.image.dict, 'ColorSpace')), UI);
+  add('image-width-0', 'refusal', '/Width 0', ed(A, (m) => imgDict(m, { Width: '0' })), R('UNSUPPORTED_IMAGE', 'TOO_LARGE'));
+  add('image-height-0', 'refusal', '/Height 0', ed(A, (m) => imgDict(m, { Height: '0' })), R('UNSUPPORTED_IMAGE', 'TOO_LARGE'));
+  add('image-width-20001', 'refusal', '/Width 20001', ed(A, (m) => imgDict(m, { Width: '20001', Height: '10' })), R('TOO_LARGE'));
+  add('image-height-20001', 'refusal', '/Height 20001', ed(A, (m) => imgDict(m, { Width: '10', Height: '20001' })), R('TOO_LARGE'));
+  add('image-pixels-over-40mp', 'refusal', '20,000 x 2,001 pixels (over 40,000,000)', ed(A, (m) => imgDict(m, { Width: '20000', Height: '2001' })), R('TOO_LARGE'));
+  add('image-width-negative', 'refusal', '/Width -5', ed(A, (m) => imgDict(m, { Width: '-5' })), R('UNSUPPORTED_IMAGE', 'TOO_LARGE'));
+  add('image-width-real', 'refusal', '/Width 40.5', ed(A, (m) => imgDict(m, { Width: '40.5' })), R('UNSUPPORTED_IMAGE'));
+  add('image-width-indirect', 'refusal', '/Width as a reference', ed(A, (m) => { m.objs.wd = { plain: '40' }; imgDict(m, { Width: '@wd' }); }), R('UNSUPPORTED_IMAGE'));
+  add('image-subtype-form', 'refusal', 'the picture is a /Subtype /Form', ed(A, (m) => imgDict(m, { Subtype: '/Form' })), R('OTHER_CONTENT', 'UNSUPPORTED_IMAGE'));
+  for (const [id, f] of [['jpx', '/JPXDecode'], ['jbig2', '/JBIG2Decode'], ['flate', '/FlateDecode'], ['ccitt', '/CCITTFaxDecode'], ['lzw', '/LZWDecode'], ['dct-abbreviation', '/DCT'], ['chain-flate-dct', '[/FlateDecode /DCTDecode]'], ['chain-dct-dct', '[/DCTDecode /DCTDecode]'], ['chain-a85-dct', '[/ASCII85Decode /DCTDecode]']]) {
+    add(`image-filter-${id}`, 'refusal', `image /Filter ${f}`, ed(A, (m) => imgDict(m, { Filter: f })), R('UNSUPPORTED_FILTER'));
+  }
+  add('image-filter-none', 'refusal', 'an unfiltered image', ed(A, (m) => dropKey(m.objs.image.dict, 'Filter')), R('UNSUPPORTED_FILTER'));
+  // masks
+  const maskBase = () => withMask(A(), 'ccitt');
+  add('mask-before-image', 'refusal', 'the mask painted before the picture', ed(A, (m) => { withMask(m, 'ccitt'); drawText(m, `q 0.016 g ${draw(200, 300, 50, 60, 'Mk0')}Q\nq\n${draw(W, H)}Q\n`); }), R('OTHER_CONTENT', 'MORE_THAN_ONE_IMAGE', 'UNSUPPORTED_IMAGE'));
+  add('mask-bpc-8', 'refusal', 'a stencil mask with 8 bits', ed(maskBase, (m) => (m.objs.mask.dict.BitsPerComponent = '8')), R('UNSUPPORTED_IMAGE', 'OTHER_CONTENT'));
+  add('mask-decode', 'refusal', 'a stencil mask with /Decode', ed(maskBase, (m) => (m.objs.mask.dict.Decode = '[1 0]')), R('OTHER_CONTENT', 'UNSUPPORTED_IMAGE'));
+  add('mask-outside-page', 'refusal', 'a mask partly outside the page', ed(A, (m) => { withMask(m); lastPart(m).text = lastPart(m).text.replace('200 0 0 300 50 60 cm', '200 0 0 300 500 60 cm'); }), R('NOT_WHOLE_PAGE', 'OTHER_CONTENT'));
+  add('mask-rotated', 'refusal', 'a mask under a rotated matrix', ed(A, (m) => { withMask(m); lastPart(m).text = lastPart(m).text.replace('200 0 0 300 50 60 cm', '0 300 -200 0 250 60 cm'); }), R('OTHER_CONTENT', 'NOT_WHOLE_PAGE'));
+  add('mask-not-stencil', 'refusal', 'the second picture is not a stencil (an image painted over the picture)', ed(A, (m) => { m.objs.mask = imageObj(8, 8, 'gray'); m.resources.XObject.Mk0 = '@mask'; lastPart(m).text += draw(100, 100, 5, 5, 'Mk0'); }), R('MORE_THAN_ONE_IMAGE'));
+  add('mask-key-colorspace', 'refusal', 'a stencil mask carrying /ColorSpace', ed(maskBase, (m) => (m.objs.mask.dict.ColorSpace = '/DeviceGray')), R('OTHER_CONTENT', 'UNSUPPORTED_IMAGE'));
+  add('mask-filter-chain', 'refusal', 'a stencil mask with a filter chain', ed(maskBase, (m) => (m.objs.mask.dict.Filter = '[/ASCII85Decode /CCITTFaxDecode]')), R('OTHER_CONTENT', 'UNSUPPORTED_FILTER'));
+  add('mask-filter-unknown', 'refusal', 'a stencil mask with a filter name outside the list', ed(maskBase, (m) => (m.objs.mask.dict.Filter = '/FooDecode')), R('OTHER_CONTENT', 'UNSUPPORTED_FILTER'));
+  add('mask-same-name-twice', 'refusal', 'the mask painted twice', ed(maskBase, (m) => { lastPart(m).text += draw(200, 300, 50, 60, 'Mk0'); }), R('MORE_THAN_ONE_IMAGE', 'OTHER_CONTENT'));
+
+  // ===== refusals: the file ==============================================================================
+  add('encrypted', 'refusal', 'a file with /Encrypt in the trailer', ed(A, (m) => (m.encrypt = true)), R('ENCRYPTED'));
+  for (const [id, method, user] of [['rc4-40', 'rc4-40', 'secret'], ['rc4-128', 'rc4-128', 'secret'], ['aes-128', 'aes-128', 'secret'], ['aes-128-empty-user-password', 'aes-128', '']]) {
+    add(`encrypted-${id}`, 'refusal', `a properly encrypted file (${method}, ${user ? 'user password set' : 'owner password only'}): streams are encrypted`, ed(A, (m) => (m.encrypt = { method, user, owner: 'owner-secret' })), R('ENCRYPTED'));
+  }
+  add('repaired-startxref', 'refusal', 'startxref points a few bytes into the table (the file is repaired)', ed(A, (m) => (m.damage = 'startxref')), R('NOT_SINGLE_READING'));
+  add('repaired-xref-junk', 'refusal', 'a damaged cross-reference table', ed(A, (m) => (m.damage = 'xref-junk')), R('NOT_SINGLE_READING'));
+  add('repaired-no-xref', 'refusal', 'no cross-reference table, no trailer', ed(A, (m) => (m.damage = 'no-xref')), { reasons: ['NOT_SINGLE_READING'], orThrows: ['DAMAGED'] });
+  add('repaired-bad-offsets', 'refusal', 'every cross-reference offset 7 bytes off', ed(A, (m) => (m.damage = 'bad-offsets')), R('NOT_SINGLE_READING'));
+  for (const name of ['image', 'page', 'c1', 'resources']) {
+    add(`shadowed-${name}`, 'refusal', `the object ${name} defined twice`, ed(A, (m) => (m.shadow = [name])), R('NOT_SINGLE_READING'));
+  }
+  add('length-short-by-2', 'refusal', 'the image /Length two bytes shorter than its data', ed(A, (m) => (m.objs.image.length = -2)), R('NOT_SINGLE_READING'));
+  add('length-long-by-2', 'refusal', 'the image /Length two bytes longer than its data', ed(A, (m) => (m.objs.image.length = 2)), { reasons: ['NOT_SINGLE_READING'], orThrows: ['DAMAGED'] });
+  add('length-content-short-by-2', 'refusal', 'a content part /Length two bytes shorter than its data', ed(A, (m) => (m.parts[1].length = -2)), R('NOT_SINGLE_READING'));
+  add('length-ref-to-string', 'refusal', 'the image /Length refers to an object that is a string', ed(A, (m) => { m.objs.str = { plain: '(abc)' }; m.objs.image.length = { ref: 'str' }; }), { reasons: ['NOT_SINGLE_READING'], orThrows: ['DAMAGED'] });
+
+  // ===== more than one revision =========================================================================
+  for (const [id, kind, desc] of [['image', 'image', 'an incremental update that redefines the image'], ['contents', 'contents', 'an incremental update that redefines the content stream'], ['adds-object', 'add', 'an incremental update that only adds an unrelated object']]) {
+    add(`update-${id}`, 'refusal', desc, ed(A, (m) => (m.update = kind)), R('NOT_SINGLE_READING'));
+  }
+  {
+    // a linearized file made by qpdf from the accepted page (if qpdf is installed): refused by name, 'linearized'
+    const m = A();
+    m.linearized = true;
+    const f = { id: 'linearized-one-image', group: 'refusal', desc: 'the accepted page, written linearized by qpdf (two cross-reference sections)', expect: R('NOT_SINGLE_READING'), options: {}, model: m, needs: 'qpdf' };
+    f.bytes = () => {
+      const cache = join(fileURLToPath(new URL('../..', import.meta.url)), 'node_modules', '.cache', 'pdf-tools-test');
+      mkdirSync(cache, { recursive: true });
+      const dir = mkdtempSync(join(cache, 'linearize-'));
+      try {
+        writeFileSync(join(dir, 'in.pdf'), buildPdf(m).bytes);
+        spawnSync('qpdf', ['--linearize', '--object-streams=disable', join(dir, 'in.pdf'), join(dir, 'out.pdf')]);
+        return new Uint8Array(readFileSync(join(dir, 'out.pdf')));
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    list.push(f);
+  }
+  add('linearized-first-object', 'refusal', 'the accepted page in a file whose first object says it is linearized (one cross-reference section)', ed(A, (m) => (m.linearizedMark = true)), R('NOT_SINGLE_READING'));
+
+  // ===== by-reference large strings ======================================================================
+  const big = (n) => '(' + 'A'.repeat(n) + ')';
+  add('large-string-page-key', 'large-string', 'an allowed page key (/LastModified) that refers to a 4 MB string object', ed(A, (m) => { m.objs.str = { plain: big(4 * 1024 * 1024) }; m.page.LastModified = '@str'; }), 'any');
+  add('large-string-image-name', 'large-string', 'the image /Name refers to a 4 MB string object', ed(A, (m) => { m.objs.str = { plain: big(4 * 1024 * 1024) }; imgDict(m, { Name: '@str' }); }), 'any');
+  add('large-string-hex', 'large-string', 'a 4 MB hexadecimal string object referred to by /Metadata', ed(A, (m) => { m.objs.str = { plain: '<' + '41'.repeat(4 * 1024 * 1024) + '>' }; m.page.Metadata = '@str'; }), 'any');
+  add('large-string-length', 'large-string', 'the image /Length refers to a 4 MB string object', ed(A, (m) => { m.objs.str = { plain: big(4 * 1024 * 1024) }; m.objs.image.length = { ref: 'str' }; }), { reasons: ['NOT_SINGLE_READING'], orThrows: ['DAMAGED', 'LIMIT_EXCEEDED'] });
+  add('large-string-in-content', 'large-string', 'a 4 MB string literal inside the content', ed(X, (m) => drawText(m, `q ${big(4 * 1024 * 1024)} ri 600 0 0 840 0 0 cm /Im0 Do Q`)), { reasons: ['OTHER_CONTENT', 'TOO_LARGE'], orThrows: ['LIMIT_EXCEEDED'] });
+  add('large-string-resources', 'large-string', 'a 4 MB string object referred to by an unused /Resources key', ed(A, (m) => { m.objs.str = { plain: big(4 * 1024 * 1024) }; m.resources.Extra = '@str'; }), 'any');
+
+  // ===== the order of checks (the documented order of checks): files that fail in two ways =========
+  const two = (id, desc, model, expect, options) => add(`order-${id}`, 'order', desc, model, expect, options);
+  const keep = (m) => m;
+  add('image-filter-runlength', 'refusal', 'image /Filter /RunLengthDecode', ed(A, (m) => imgDict(m, { Filter: '/RunLengthDecode' })), R('UNSUPPORTED_FILTER'));
+  add('image-filter-other', 'refusal', 'image /Filter with a name outside the list', ed(A, (m) => imgDict(m, { Filter: '/FooDecode' })), R('UNSUPPORTED_FILTER'));
+  add('image-filter-chain-dct-last', 'refusal', 'a chain of three filters ending in /DCTDecode', ed(A, (m) => imgDict(m, { Filter: '[/ASCIIHexDecode /FlateDecode /DCTDecode]' })), R('UNSUPPORTED_FILTER'));
+  two('encrypted-and-shadowed', 'encrypted and an object defined twice', ed(A, (m) => { m.encrypt = true; m.shadow = ['image']; }), R('ENCRYPTED'));
+  two('encrypted-and-no-page', 'encrypted and a page index the file does not have', ed(A, (m) => (m.encrypt = true)), R('ENCRYPTED'), { pageIndex: 5 });
+  two('shadowed-and-no-page', 'an object defined twice and no such page', ed(A, (m) => (m.shadow = ['image'])), R('NOT_SINGLE_READING'), { pageIndex: 5 });
+  two('no-page-and-bad-page-key', 'no such page and an unknown page key', ed(A, (m) => (m.page.AA = '<< >>')), R('NO_PAGE'), { pageIndex: 5 });
+  two('page-key-and-cropbox', 'an unknown page key and a smaller /CropBox', ed(X, (m) => { m.page.AA = '<< >>'; m.page.CropBox = '[50 50 550 790]'; }), R('OTHER_CONTENT'));
+  two('annots-and-cropbox', 'a non-empty /Annots and a smaller /CropBox', ed(X, (m) => { m.page.Annots = '[ 99 0 R ]'; m.page.CropBox = '[50 50 550 790]'; }), R('OTHER_CONTENT'));
+  two('cropbox-and-content-filter', 'a smaller /CropBox and a content stream with /ASCIIHexDecode', ed(X, (m) => { m.page.CropBox = '[50 50 550 790]'; m.parts[1].filter = 'ASCIIHex'; }), R('NOT_WHOLE_PAGE'));
+  two('content-filter-and-text', 'a content stream with /LZWDecode that holds a text operator', ed(X, (m) => { m.parts[1].filter = 'LZW'; drawText(m, 'BT ET q 600 0 0 840 0 0 cm /Im0 Do Q'); m.parts[1].filter = 'LZW'; }), R('OTHER_CONTENT'));
+  two('content-limits-and-filter', 'one content stream with /ASCII85Decode among 17', ed(X, (m) => { const d = m.parts[1]; d.filter = 'A85'; m.parts = Array.from({ length: 16 }, () => ({ text: '% p\n', filter: null, length: 'direct' })); m.parts.push(d); }), R('OTHER_CONTENT'));
+  two('text-before-bad-placement', 'a text operator, then a picture placed 100 pt off', ed(X, (m) => drawText(m, 'BT ET q 500 0 0 840 0 0 cm /Im0 Do Q')), R('OTHER_CONTENT'));
+  two('bad-placement-before-text', 'a picture placed 100 pt off, then a text operator', ed(X, (m) => drawText(m, 'q 500 0 0 840 0 0 cm /Im0 Do Q BT ET')), R('NOT_WHOLE_PAGE'));
+  two('undefined-name-before-text', 'a name /Resources does not define, then a text operator', ed(X, (m) => drawText(m, 'q /Zz9 Do Q BT ET')), R('NOT_SINGLE_READING'));
+  two('text-before-undefined-name', 'a text operator, then a name /Resources does not define', ed(X, (m) => drawText(m, 'BT ET q /Zz9 Do Q')), R('OTHER_CONTENT'));
+  two('first-bad-filter-then-over-cap', 'stream 1 has /LZWDecode, stream 2 decodes to over 65,536 bytes', ed(X, (m) => { m.parts[1].filter = 'Flate'; m.parts = [{ text: '% p\n', filter: 'LZW', length: 'direct' }, { text: '%' + 'x'.repeat(70000) + '\n', filter: 'Flate', length: 'direct' }, m.parts[1]]; }), R('OTHER_CONTENT'));
+  two('first-over-cap-then-bad-filter', 'stream 1 decodes to over 65,536 bytes, stream 2 has /LZWDecode', ed(X, (m) => { const d = m.parts[1]; m.parts = [{ text: '%' + 'x'.repeat(70000) + '\n', filter: 'Flate', length: 'direct' }, { text: '% p\n', filter: 'LZW', length: 'direct' }, d]; }), R('OTHER_CONTENT'));
+  two('filter-and-image-keys', '/JPXDecode on an image that also has /OC', ed(A, (m) => imgDict(m, { Filter: '/JPXDecode', OC: '<< >>' })), R('UNSUPPORTED_FILTER'));
+  two('image-keys-and-size', '/BitsPerComponent 4 and a width of 30000', ed(A, (m) => imgDict(m, { BitsPerComponent: '4', Width: '30000' })), R('UNSUPPORTED_IMAGE'));
+  two('size-and-placement', 'a width of 20001 and a picture 100 pt off', ed(X, (m) => { imgDict(m, { Width: '20001', Height: '10' }); drawText(m, 'q 500 0 0 840 0 0 cm /Im0 Do Q'); }), R('TOO_LARGE'));
+  two('placement-and-clip', 'a picture 100 pt off under a small clip', ed(X, (m) => drawText(m, 'q 0 0 100 100 re W n 500 0 0 840 0 0 cm /Im0 Do Q')), R('NOT_WHOLE_PAGE'));
+  two('second-image-with-bad-filter', 'a second picture whose filter is /JPXDecode', ed(X, (m) => { m.objs.image2 = imageObj(40, 56, 'rgb'); m.objs.image2.dict.Filter = '/JPXDecode'; m.resources.XObject.Im1 = '@image2'; drawText(m, 'q 600 0 0 840 0 0 cm /Im0 Do Q q 600 0 0 840 0 0 cm /Im1 Do Q'); }), R('MORE_THAN_ONE_IMAGE'));
+  two('mask-bad-and-second-mask', 'a mask with /Decode, then a second mask', ed(A, (m) => { withMask(m, 'ccitt'); m.objs.mask.dict.Decode = '[1 0]'; lastPart(m).text += draw(10, 10, 5, 5, 'Mk0'); }), R('OTHER_CONTENT'));
+  keep(0);
+
+  // ===== reason and detail for every refusal (the documented order of checks) =======================
+  const SPEC = [
+    [/^update-/, ['NOT_SINGLE_READING', 'revisions']],
+    [/^linearized/, ['NOT_SINGLE_READING', 'linearized']],
+    [/^order-no-page/, ['NO_PAGE']],
+    [/^order-annots-and-cropbox$/, ['OTHER_CONTENT', 'annotations']],
+    [/^no-image$|^no-contents|^page-other-page-blank$/, ['NO_IMAGE']],
+    [/^two-images-|^mask-not-stencil$|^mask-same-name-twice$|^order-second-image/, ['MORE_THAN_ONE_IMAGE']],
+    [/^do-form-/, ['OTHER_CONTENT', 'operators']],
+    [/^do-name-not-in-resources$|^do-reference-missing$|^image-icc-missing$|^shadowed-|^length-|^large-string-length$|^repaired-|^order-(shadowed|undefined)/, ['NOT_SINGLE_READING']],
+    [/^inline-image$/, ['OTHER_CONTENT', 'images']],
+    [/^unknown-operator-(BT|ET|Tj)$|^order-text-before|^text-layer-over-image$/, ['OTHER_CONTENT', 'text']],
+    [/^unknown-operator-(f|S|m|l|sh)$|^re-without-w-n$|^w-star$/, ['OTHER_CONTENT', 'paint']],
+    [/^q-depth-9$|^65-operators$|^17-parts$|^contents-1000-parts$|^decoded-|^encoded-over-cap$|^large-string-in-content$/, ['OTHER_CONTENT', 'content-limits']],
+    [/^content-filter-|^content-decodeparms$/, ['OTHER_CONTENT', 'content-filter']],
+    [/^order-(cropbox-and-content-filter)$/, ['NOT_WHOLE_PAGE', 'crop-box']],
+    [/^order-content-filter-and-text$|^order-first-bad-filter/, ['OTHER_CONTENT', 'content-filter']],
+    [/^order-content-limits-and-filter$|^order-first-over-cap/, ['OTHER_CONTENT', 'content-limits']],
+    [/^cm-(flipped|rotated|skewed)|^no-cm$|^edge-|^order-(bad-placement|placement)/, ['NOT_WHOLE_PAGE', 'placement']],
+    [/^string-|^hex-string$|^array-operand$|^dictionary-operand$|^unknown-operator-|^w-without-re$|^cm-|^do-number-operand$|^ri-|^g-out-of-range$|^number-form-|^name-with-escape$|^empty-name$|^vertical-tab$|^operand-split/, ['OTHER_CONTENT', 'operators']],
+    [/^cropbox-/, ['NOT_WHOLE_PAGE', 'crop-box']],
+    [/^mediabox-/, ['OTHER_CONTENT', 'page-keys']],
+    [/^clip-/, ['NOT_WHOLE_PAGE', 'clip']],
+    [/^order-placement-and-clip$/, ['NOT_WHOLE_PAGE', 'placement']],
+    [/^rotate-(45|real|name)$|^page-key-|^userunit-2$|^order-(page-key|annots-and-rotate|no-page-and-bad)/, ['OTHER_CONTENT', 'page-keys']],
+    [/^annots-/, ['OTHER_CONTENT', 'annotations']],
+    [/^page-index-past-last/, ['NO_PAGE']],
+    [/^encrypted|^order-encrypted/, ['ENCRYPTED']],
+    [/^image-filter-(jpx|jbig2|flate|ccitt|lzw)$/, ['UNSUPPORTED_FILTER', null]],
+    [/^image-filter-chain|^image-filter-dct-abbreviation$|^image-filter-none$|^image-filter-other$/, ['UNSUPPORTED_FILTER', null]],
+    [/^image-filter-runlength$|^order-filter-and/, ['UNSUPPORTED_FILTER', null]],
+    [/^image-(width|height)-(0|negative|20001)$|^image-height-20001$|^image-pixels-over-40mp$|^order-size-and-placement$/, ['TOO_LARGE']],
+    [/^image-subtype-form$/, ['OTHER_CONTENT', 'operators']],
+    [/^image-imagemask$|^mask-|^order-mask-/, ['OTHER_CONTENT', 'images']],
+    [/^image-|^order-image-keys-and-size$/, ['UNSUPPORTED_IMAGE']],
+  ];
+  const FILTER_DETAIL = [
+    [/^image-filter-jpx$|^order-filter-and-image-keys$/, 'JPXDecode'], [/^image-filter-jbig2$/, 'JBIG2Decode'], [/^image-filter-flate$/, 'FlateDecode'],
+    [/^image-filter-ccitt$/, 'CCITTFaxDecode'], [/^image-filter-lzw$/, 'LZWDecode'], [/^image-filter-runlength$/, 'RunLengthDecode'],
+    [/^image-filter-(dct-abbreviation|none|other)$/, 'other'], [/^image-filter-chain/, 'filter-chain'],
+  ];
+  // Files outside the shape the oracle reads (damaged or repaired files, a bad /Length object, a # escape in a
+  // resource name): the oracle answers ORACLE_UNSURE; the library must still refuse them, so they are not mutation bases.
+  const UNSURE = new Set(['name-with-escape', 'repaired-startxref', 'repaired-xref-junk', 'repaired-no-xref', 'repaired-bad-offsets', 'length-ref-to-string', 'large-string-length']);
+  for (const f of list) {
+    if (UNSURE.has(f.id)) f.oracleUnsure = true;
+    if (f.expect === 'either' || f.expect === 'any') f.expect = 'ok';
+    if (!(typeof f.expect === 'object' && f.expect.reasons)) continue;
+    const row = SPEC.find(([re]) => re.test(f.id));
+    if (!row) throw new Error(`no reason in the table for fixture ${f.id}`);
+    const [reason, detail] = row[1];
+    const orThrows = f.expect.orThrows;
+    f.expect = { reasons: [reason] };
+    if (orThrows && UNSURE.has(f.id)) f.expect.orThrows = orThrows;
+    let d = detail;
+    if (reason === 'UNSUPPORTED_FILTER') d = FILTER_DETAIL.find(([re]) => re.test(f.id))?.[1];
+    if (d) f.expect.detail = d;
+  }
+  return list;
+}
