@@ -81,6 +81,8 @@ const PAGE_KEYS = new Set([
   'Type', 'Parent', 'Resources', 'Contents', 'MediaBox', 'CropBox', 'Rotate', 'Thumb', 'BleedBox', 'TrimBox', 'ArtBox', 'Group', 'StructParents', 'Tabs',
   'Metadata', 'PieceInfo', 'LastModified', 'ID', 'PZ', 'B', 'Dur', 'Trans', 'Annots', 'UserUnit',
 ]);
+/** The keys of an ICC profile's stream dictionary. */
+const PROFILE_KEYS = new Set(['N', 'Length', 'Filter', 'Alternate']);
 const IMAGE_KEYS = new Set(['Type', 'Subtype', 'Width', 'Height', 'BitsPerComponent', 'ColorSpace', 'Filter', 'DecodeParms', 'Length', 'Interpolate', 'Intent', 'Name', 'Metadata']);
 const MASK_KEYS = new Set(['Type', 'Subtype', 'Width', 'Height', 'BitsPerComponent', 'ImageMask', 'Filter', 'DecodeParms', 'Length', 'Interpolate', 'Intent', 'Name', 'Metadata']);
 const MASK_FILTERS = new Set(['ASCIIHexDecode', 'ASCII85Decode', 'LZWDecode', 'FlateDecode', 'RunLengthDecode', 'CCITTFaxDecode', 'JBIG2Decode', 'DCTDecode', 'JPXDecode']);
@@ -513,6 +515,9 @@ export class PageReading {
     return { rotate, media, view };
   }
 
+  /** The page's resources, once `xobjects` has read them. */
+  private resources: PdfDict | undefined;
+
   /**
    * The XObjects the page's resources name, or undefined for none. Resources, or XObjects, that are there but
    * are no dictionary have no single reading: one reader takes them for empty, another goes on to the node above.
@@ -522,6 +527,7 @@ export class PageReading {
     if (!holder) return undefined;
     const resources = this.follow(holder.get('Resources')).value;
     if (!(resources instanceof PdfDict) || resources.stream) return refuse('NOT_SINGLE_READING');
+    this.resources = resources;
     if (!resources.has('XObject')) return undefined;
     const named = this.follow(resources.get('XObject')).value;
     if (!(named instanceof PdfDict) || named.stream) return refuse('NOT_SINGLE_READING');
@@ -672,17 +678,27 @@ export class PageReading {
       if (!(parms instanceof PdfDict) || parms.stream || parms.entries.length !== 0) return refuse('UNSUPPORTED_IMAGE');
     }
     if (this.integer(dict, 'BitsPerComponent') !== 8) return refuse('UNSUPPORTED_IMAGE');
+    // The image dictionary alone names the colour space, so the resources name none: a /DefaultGray, /DefaultRGB
+    // or /DefaultCMYK there gives a device space (the image's, and the grey a mask is filled with) another
+    // meaning for poppler and none for pdf.js. Nothing in the form uses any other entry of it.
+    if (this.resources?.has('ColorSpace')) return refuse('UNSUPPORTED_IMAGE');
     const space = this.follow(dict.get('ColorSpace')).value;
     let components: 1 | 3;
     let colorSpace: ImageFound['colorSpace'];
     if (isName(space, 'DeviceGray')) [components, colorSpace] = [1, 'DeviceGray'];
     else if (isName(space, 'DeviceRGB')) [components, colorSpace] = [3, 'DeviceRGB'];
     else if (Array.isArray(space) && space.length === 2 && isName(space[0], 'ICCBased') && space[1] instanceof PdfRef) {
-      // The profile is not read: only the number of components its dictionary gives.
+      // The profile is not read: only its dictionary, which is /N, the stream's /Length and /Filter (none, or
+      // /FlateDecode), and an /Alternate that is the device space of as many components. pdf.js without its ICC
+      // engine paints with an /Alternate of that many components, poppler with the profile when it can read it:
+      // any other alternate (an Indexed or Lab space) is a second picture.
       const profile = this.read(space[1]).value;
       if (!isStream(profile)) return refuse('UNSUPPORTED_IMAGE');
       const n = this.directInteger(profile, 'N');
       if (n !== 1 && n !== 3) return refuse('UNSUPPORTED_IMAGE');
+      for (const [key] of profile.entries) if (!PROFILE_KEYS.has(key)) return refuse('UNSUPPORTED_IMAGE');
+      if (profile.has('Filter') && !isName(profile.get('Filter'), 'FlateDecode')) return refuse('UNSUPPORTED_IMAGE');
+      if (profile.has('Alternate') && !isName(profile.get('Alternate'), n === 1 ? 'DeviceGray' : 'DeviceRGB')) return refuse('UNSUPPORTED_IMAGE');
       [components, colorSpace] = [n, 'ICCBased'];
     } else return refuse('UNSUPPORTED_IMAGE');
     const width = this.directInteger(dict, 'Width');
