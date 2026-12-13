@@ -108,7 +108,7 @@ The checks run in this fixed order and the first that fails gives the answer, so
 | 10 | the content holds, at its first token outside the accepted form: a text operator | `OTHER_CONTENT` | `'text'` |
 | | an inline image | `OTHER_CONTENT` | `'images'` |
 | | a path or shading painted | `OTHER_CONTENT` | `'paint'` |
-| | `Do` of a form XObject, or any other operator, operand or syntax; `Q` without `q` | `OTHER_CONTENT` | `'operators'` |
+| | `Do` of a form XObject, or any other operator, operand or syntax; `Q` without `q`; a content stream other than the last (in the order `/Contents` lists them) that ends inside a comment, with no end of line after it in that stream (a comment that ends within its stream, or is left open in the last stream, is accepted) | `OTHER_CONTENT` | `'operators'` |
 | | a number over 32 or a name over 127 characters | `OTHER_CONTENT` | `'operators'` |
 | | more than 64 operators, or `q` nested deeper than 8 | `OTHER_CONTENT` | `'content-limits'` |
 | 11 | a second image, or a second stencil mask, painted | `MORE_THAN_ONE_IMAGE` | |
