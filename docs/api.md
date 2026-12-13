@@ -46,8 +46,8 @@ Any other page is not an error: the call resolves to `{ ok: false, reason }`. Th
     refusal `NO_PAGE`.
   - `limits?: Partial<Limits>` and `signal?: AbortSignal`: as for `open`. Damage, limits, the time limit and an
     abort reject with `PdfToolsError`, with the same codes as `open`. A content stream of the page whose
-    compressed data is damaged (cut off, or not Flate data) is damage like any other: the call rejects with
-    `DAMAGED`.
+    compressed data is damaged (cut off, not Flate data, or not exactly one whole zlib stream, for example
+    followed by other bytes) is damage like any other: the call rejects with `DAMAGED`.
 
 An encrypted file is refused (`ENCRYPTED`), not opened; there is no password option.
 
@@ -95,9 +95,10 @@ The checks run in this fixed order and the first that fails gives the answer, so
 | 4 | the file is linearized | `NOT_SINGLE_READING` | `'linearized'` (linearized files are refused in this version) |
 | 4 | the file has more than one revision | `NOT_SINGLE_READING` | `'revisions'` |
 | 4 | the file needed repair, or has an object defined twice, hidden or unresolved (as `inspect().structure` counts them) | `NOT_SINGLE_READING` | |
+| 4 | the page tree is not one that every reader numbers alike: a node with kids whose `/Count` is not written as a whole number equal to the pages below it, a node reached twice, a page not typed `/Page` or with `/Kids`, a node with kids not typed `/Pages`, or a kid that is not a reference to a dictionary | `NOT_SINGLE_READING` | |
 | 5 | the file has no page `pageIndex` | `NO_PAGE` | |
-| 6 | an object read on the way (the page and what it inherits from, `/Resources`, its `/XObject` dictionary, each content stream, each XObject the content names, an ICC stream) has not exactly one definition, repeats a key, or has a `/Length` that is neither its data nor its data plus one end of line; a name in the content that `/Resources` does not define; a reference that leads nowhere | `NOT_SINGLE_READING` | |
-| 7 | a page dictionary key outside the accepted ones; `/Rotate` not a multiple of 90; `/UserUnit` not 1; no usable `/MediaBox` | `OTHER_CONTENT` | `'page-keys'` |
+| 6 | an object read on the way (the page and what it inherits from, `/Resources`, its `/XObject` dictionary, each content stream, each XObject the content names, an ICC stream) has not exactly one definition, repeats a key, or has a `/Length` that is neither its data nor its data plus one end of line; a node on the page's way below the root whose `/Parent` is not a reference to the node above it, or a root that has a `/Parent`; `/Resources` or its `/XObject` present but not a dictionary; a name in the content that `/Resources` does not define; a reference that leads nowhere | `NOT_SINGLE_READING` | |
+| 7 | a page dictionary key outside the accepted ones; `/Rotate` not a multiple of 90; `/UserUnit` not 1; no usable `/MediaBox` (also one without width or height) | `OTHER_CONTENT` | `'page-keys'` |
 | 7 | `/Annots` that is not an empty array | `OTHER_CONTENT` | `'annotations'` |
 | 8 | `/CropBox` differs from the media box by more than 1 pt on an edge | `NOT_WHOLE_PAGE` | `'crop-box'` |
 | 9 | `/Contents` absent, empty or without a stream | `NO_IMAGE` | |

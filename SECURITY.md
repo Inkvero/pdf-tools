@@ -77,7 +77,10 @@ Nothing in a file is executed, no file or network access happens, and nothing is
   definition and a `/Length` that matches its data; the page has only the accepted keys; the content is made of a
   few operators with plain operands (no text, no path painting, no inline image, no form XObject); the image is one
   8-bit `/DCTDecode` image in a device grey, device RGB or ICC colour space, placed over the media box within 1 pt
-  with every clip containing it. A file that two readers could read differently is refused as
+  with every clip containing it. It reads the page tree strictly: each node below the root names the node above
+  it as its `/Parent` and the root names none, every node with kids has a `/Count` equal to the pages below it,
+  no node is reached twice, and every kid is a reference to a dictionary typed `/Page` (without kids) or `/Pages`
+  (with kids), so that readers that find a page by `/Parent`, by `/Count` or by `/Type` find the same one. A file that two readers could read differently is refused as
   `NOT_SINGLE_READING`; a file that is in doubt is refused, never accepted.
 - **Fixed caps**, not changed by any option: 16 content streams, 262,144 stored and 65,536 decoded content bytes
   (decoding stops at the cap), 64 operators, `q` nesting 8, numbers of at most 32 and names of at most 127
