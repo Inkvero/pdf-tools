@@ -44,8 +44,11 @@ for (const name of ['way', 'content', 'image']) {
 
 // ---- the files ----
 
-/** Any bytes will do for the image: it is never decoded. */
-const IMAGE_DATA = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+/**
+ * The image is never decoded: only its markers up to the scan header are read, with a frame header that says
+ * 4 x 4 samples of 8 bits, one component.
+ */
+const IMAGE_DATA = new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 4, 0, 4, 1, 1, 0x11, 0, 0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 0xff, 0xd9]);
 const image = (num: number, filter = '/DCTDecode'): PdfObject => ({
   num,
   dict: `/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter ${filter}`,

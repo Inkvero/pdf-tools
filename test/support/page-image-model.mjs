@@ -32,6 +32,34 @@ const OPERATORS = new Set(['q', 'Q', 'cm', 'Do', 're', 'W', 'n', 'ri', 'g']);
 
 const no = (why) => ({ inForm: false, why });
 
+/**
+ * What the one frame header of a JPEG says: `{ bits, height, width, components }`, or null when the data is not
+ * SOI, up to 64 segments (tables, application data, comments, and exactly one baseline or progressive frame
+ * header) and then the scan header, within the first 65,536 bytes.
+ */
+function frameOf(data) {
+  const d = Buffer.from(data.subarray(0, 65536));
+  if (d.length < 2 || d.readUInt16BE(0) !== 0xffd8) return null;
+  let i = 2;
+  let found = null;
+  for (let n = 0; n < 65; n++) {
+    if (i + 4 > d.length || d[i] !== 0xff) return null;
+    const marker = d[i + 1];
+    const size = d.readUInt16BE(i + 2);
+    if (marker === 0xda) return found;
+    if (marker === 0xc0 || marker === 0xc2) {
+      if (found || i + 10 > d.length || size !== 8 + 3 * d[i + 9]) return null;
+      found = { bits: d[i + 4], height: d.readUInt16BE(i + 5), width: d.readUInt16BE(i + 7), components: d[i + 9] };
+    } else if (!([0xdb, 0xc4, 0xdd, 0xfe].includes(marker) || (marker & 0xf0) === 0xe0) || size < 2) return null;
+    i += 2 + size;
+  }
+  return null;
+}
+const frameSays = (data, width, height, components) => {
+  const f = frameOf(Buffer.from(data));
+  return f !== null && f.bits === 8 && f.width === width && f.height === height && f.components === components;
+};
+
 /** Strict tokeniser: tokens are {t:'num'|'name'|'op', v}; returns null at the first byte outside the forms. */
 function tokenise(text) {
   const b = Buffer.from(text, 'latin1');
@@ -230,7 +258,8 @@ export function oracle(model, options = {}) {
   const flat = [];
   for (let at = 0; at < partsIn.length; at++) {
     const i = partsIn[at];
-    const toks = tokenise(m.parts[i].text);
+    // (A part without a filter whose /Length takes in the end of line before `endstream` ends with that end of line.)
+    const toks = tokenise(m.parts[i].text + (m.parts[i].length === 1 && !m.parts[i].filter ? '\n' : ''));
     // A part other than the last (in the order /Contents lists them) must end its comments itself: joined with
     // the next part, an open comment takes in the start of that part.
     if (toks && toks.open && at < partsIn.length - 1) return no('a comment left open at the end of a part that is not the last');
@@ -330,6 +359,8 @@ export function oracle(model, options = {}) {
     if (!/^[13]$/.test(icc.dict.N ?? '')) return no('ICC N');
     [components, colorSpace] = [Number(icc.dict.N), 'ICCBased'];
   }
+  // the JPEG's own frame header says what the dictionary says (readers that go by one or the other then agree)
+  if (!frameSays(img.obj.data, w, h, components)) return no('the frame header of the JPEG differs from the dictionary');
   // the rectangle
   const c = img.ctm;
   if (c[1] !== 0 || c[2] !== 0) return no('rotated or skewed');
@@ -363,6 +394,7 @@ export function oracle(model, options = {}) {
       }
       if (!MASK_FILTERS.has(mf)) return no('mask filter name');
     }
+    if (mf === 'DCTDecode' && !frameSays(mk.obj.data, Number(e.Width), Number(e.Height), 1)) return no('the frame header of a JPEG mask differs from its dictionary');
     if (e.DecodeParms !== undefined) {
       // written as `<< /Key value ... >>` with plain values
       const body = /^<<\s*(.*?)\s*>>$/s.exec(e.DecodeParms);

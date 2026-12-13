@@ -127,7 +127,7 @@ describe('the result of readPageImage', () => {
     const result = await readPageImage(f.bytes());
     if (!result.ok) throw new Error('not accepted');
     const { data } = result.image;
-    // The start of a JPEG, and no end marker: half a file.
+    // The start of a JPEG, and no end marker: the scan is cut off.
     expect([data[0], data[1]]).toEqual([0xff, 0xd8]);
     expect([data[data.length - 2], data[data.length - 1]]).not.toEqual([0xff, 0xd9]);
     expect(Buffer.compare(data, modelOracle(f.model, {}).expected!.image.data)).toBe(0);

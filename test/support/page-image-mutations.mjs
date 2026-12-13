@@ -11,7 +11,7 @@
 // a /Contents array of 0 to 1,000 parts, filters, lengths, damage, and a large string by reference.
 
 import { buildPdf, maskObj, setImage } from './page-image-build.mjs';
-import { fixtures } from './page-image-fixtures.mjs';
+import { fixtures, progressive, sofAt } from './page-image-fixtures.mjs';
 import { oracle } from './page-image-model.mjs';
 
 /** mulberry32 */
@@ -148,6 +148,25 @@ const MUTATORS = {
   // the size of the mask and the parameters of its filter, at and past the bounds (the data is left as it is)
   maskSize: (m, r) => { if (!m.objs.mask) return 'no mask'; const [w, h] = r.pick([['20000', '2000'], ['20001', '16'], ['8000', '5001'], ['46341', '46341'], ['3000000000', '64'], ['64', '90'], ['100000', '100000']]); Object.assign(m.objs.mask.dict, { Width: w, Height: h }); return `mask ${w} x ${h}`; },
   maskParms: (m, r) => { if (!m.objs.mask) return 'no mask'; const v = r.pick(['<< /K -1 /Columns 64 >>', '<< /K -1 /Columns 64 /Rows 90 >>', '<< /K 0 /Columns 64 /BlackIs1 true >>', '<< >>', '<< /K -1.0 /Columns 64 >>', '<< /K -1 /Columns 64.0 >>', '<< /K -1 /Columns 4294967360 >>', '<< /K -2 /Columns 64 >>', '<< /Columns 20001 >>', '<< /K -1 /Rows -1 >>', '<< /BlackIs1 1 >>', '<< /Predictor 12 >>', '[ << /K -1 /Columns 64 >> ]', null]); if (v === null) delete m.objs.mask.dict.DecodeParms; else m.objs.mask.dict.DecodeParms = v; return `mask parameters ${v}`; },
+  // the JPEG's own header against the dictionary: a size one off, a second frame header, a scan header past the cap, components that do not fit
+  jpegFrame: (m, r) => {
+    const o = m.objs.image;
+    if (!o || !o.data) return 'no image';
+    const d = Buffer.from(o.data);
+    const at = sofAt(d);
+    if (at < 0) return 'no frame header';
+    const what = r.int(9);
+    const frame = () => Buffer.from(d.subarray(at, at + 2 + d.readUInt16BE(at + 2)));
+    if (what === 0) { d.writeUInt16BE(d.readUInt16BE(at + 7) + r.pick([1, -1]), at + 7); o.data = d; return 'frame width one off'; }
+    if (what === 1) { d.writeUInt16BE(d.readUInt16BE(at + 5) + r.pick([1, -1]), at + 5); o.data = d; return 'frame height one off'; }
+    if (what === 2) { o.dict.Width = String(Number(o.dict.Width) + r.pick([1, -1])); return `image /Width ${o.dict.Width} (JPEG as it was)`; }
+    if (what === 3) { const again = frame(); if (r.chance(0.5)) again.writeUInt16BE(again.readUInt16BE(7) * 2, 7); o.data = Buffer.concat([d.subarray(0, at + again.length), again, d.subarray(at + again.length)]); return 'a second frame header'; }
+    if (what === 4) { const n = r.pick([60000, 65535]); const pad = Buffer.alloc(2 + n, 0x20); pad[0] = 0xff; pad[1] = 0xe1; pad.writeUInt16BE(n, 2); o.data = Buffer.concat([d.subarray(0, 2), pad, d.subarray(2)]); return `application data of ${n} bytes first`; }
+    if (what === 5) { o.dict.ColorSpace = r.pick(['/DeviceGray', '/DeviceRGB']); return `image /ColorSpace ${o.dict.ColorSpace} (JPEG as it was)`; }
+    if (what === 6) { d[at + 1] = r.pick([0xc1, 0xc2, 0xc3, 0xc9]); o.data = d; return `frame marker ${d[at + 1].toString(16)}`; }
+    if (what === 7) { o.data = progressive(d); return 'a progressive JPEG'; }
+    o.data = Buffer.concat([d.subarray(0, at), d.subarray(at + frame().length)]); return 'no frame header';
+  },
   encrypt: (m) => { m.encrypt = true; return 'encrypt'; },
   toggleLayout: (m, r) => { if (r.chance(0.5)) { m.contentsArray = !m.contentsArray; return `contents array ${m.contentsArray}`; } m.resourcesInline = !m.resourcesInline; return `resources inline ${m.resourcesInline}`; },
   parent: (m, r) => { const v = r.pick(['@pages', '2 0 R', '@resources', '@image', '@page', '99 0 R', '<< /Type /Pages /Rotate 90 >>', 'null', null]); if (r.chance(0.2)) { m.pagesDict.Parent = v ?? '@page'; return `/Parent ${m.pagesDict.Parent} on the root`; } if (v === null) delete m.page.Parent; else m.page.Parent = v; return `page /Parent ${v ?? 'removed'}`; },
@@ -178,7 +197,7 @@ const WEIGHTS = { largeString: 0.4, damage: 1, encrypt: 0.3, manyParts: 1.5, swa
 const NAMES_W = Object.keys(MUTATORS).flatMap((k) => Array(Math.round((WEIGHTS[k] ?? 3) * 10)).fill(k));
 
 /** Accepted fixtures that are not bases: the large one, and two added later (so that a seed keeps naming the same mutants). */
-const LEFT_OUT = new Set(['ok-mask-at-the-caps', 'ok-mediabox-side-14400', 'ok-mediabox-from-minus-14400', 'ok-size-40mp', 'ok-image-data-cut', 'ok-metadata-stream-damaged', 'ok-content-flate-then-lf', 'ok-content-flate-then-cr', 'ok-content-flate-then-crlf', 'ok-content-flate-length-takes-line-end']);
+const LEFT_OUT = new Set(['ok-jpeg-application-data-first', 'ok-jpeg-64-segments', 'ok-mask-at-the-caps', 'ok-mediabox-side-14400', 'ok-mediabox-from-minus-14400', 'ok-size-40mp', 'ok-image-data-cut', 'ok-metadata-stream-damaged', 'ok-content-flate-then-lf', 'ok-content-flate-then-cr', 'ok-content-flate-then-crlf', 'ok-content-flate-length-takes-line-end']);
 
 let POOL;
 /** The accepted fixtures the mutants start from (without the 40 MP one). */

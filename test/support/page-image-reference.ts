@@ -1082,6 +1082,39 @@ function checkImageFilter(doc: Doc, dict: Map<string, Value>): void {
   throw new Stop('UNSUPPORTED_FILTER', 'the image is not exactly one /DCTDecode', detail);
 }
 
+/**
+ * The one frame header of JPEG data from `start` to `end`: its sample precision, height, width and number of
+ * components. Null unless the data is SOI, then at most 64 segments before the scan header (SOS), which begins
+ * within the first 65,536 bytes: tables, application data, comments, and exactly one frame header, SOF0 (baseline)
+ * or SOF2 (progressive). pdf.js decodes the JPEG at its own size and scales the result to /Width and /Height;
+ * poppler reads rows of /Width samples from data whose rows are as wide as the JPEG says. They show the same
+ * picture only when the two sizes are equal. A second frame header is an error to libjpeg and replaces the first
+ * in pdf.js.
+ */
+function jpegFrame(b: Uint8Array, start: number, end: number): { bits: number; height: number; width: number; components: number } | null {
+  const limit = Math.min(end, start + 65_536);
+  if (start + 2 > limit || b[start] !== 0xff || b[start + 1] !== 0xd8) return null;
+  let at = start + 2;
+  let frame: { bits: number; height: number; width: number; components: number } | null = null;
+  for (let segments = 0; segments <= 64; segments++) {
+    if (at + 4 > limit || b[at] !== 0xff) return null;
+    const marker = b[at + 1];
+    const length = b[at + 2] * 256 + b[at + 3];
+    if (marker === 0xda) return frame;
+    if (marker === 0xc0 || marker === 0xc2) {
+      if (frame || at + 10 > limit) return null;
+      const components = b[at + 9];
+      if (length !== 8 + 3 * components) return null;
+      frame = { bits: b[at + 4], height: b[at + 5] * 256 + b[at + 6], width: b[at + 7] * 256 + b[at + 8], components };
+    } else {
+      const table = marker === 0xdb || marker === 0xc4 || marker === 0xdd;
+      if (!(table || (marker >= 0xe0 && marker <= 0xef) || marker === 0xfe) || length < 2) return null;
+    }
+    at += 2 + length;
+  }
+  return null;
+}
+
 /** Steps 12 to 14. */
 function checkImage(doc: Doc, dict: Map<string, Value>): { width: number; height: number; components: 1 | 3;
   colorSpace: 'DeviceGray' | 'DeviceRGB' | 'ICCBased' } {
@@ -1376,6 +1409,11 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
             // Step 11, then 12 to 15. Any /ImageMask that is not `true` is a key outside the image list (13).
             if (image) stop('MORE_THAN_ONE_IMAGE', 'a second image painted');
             const info = checkImage(doc, xo.dict);
+            // After the size caps: the JPEG's own frame must say what the dictionary says.
+            const frame = jpegFrame(doc.b, xo.stream.dataStart, xo.stream.dataEnd);
+            if (!frame || frame.bits !== 8 || frame.width !== info.width || frame.height !== info.height || frame.components !== info.components) {
+              stop('UNSUPPORTED_IMAGE', 'the frame header of the JPEG is not what the dictionary says');
+            }
             if (c[1] !== 0 || c[2] !== 0 || !(c[0] > 0) || !(c[3] > 0)) {
               notWhole('placement', 'the image is rotated, skewed or flipped');
             }
@@ -1391,6 +1429,12 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
             if (!image) other('images', 'a mask before the image');
             if (mask) stop('MORE_THAN_ONE_IMAGE', 'a second mask painted');
             const m = checkMask(doc, xo.dict);
+            if (m.filter === 'DCTDecode') {
+              const frame = jpegFrame(doc.b, xo.stream.dataStart, xo.stream.dataEnd);
+              if (!frame || frame.bits !== 8 || frame.width !== m.width || frame.height !== m.height || frame.components !== 1) {
+                other('images', 'the frame header of a JPEG mask is not what its dictionary says');
+              }
+            }
             if (c[1] !== 0 || c[2] !== 0 || c[0] === 0 || c[3] === 0) other('images', 'the mask is not axis-aligned');
             if (!gs.exact) other('images', 'the mask under a CTM that is not exact');
             const xs = [c[4], c[4] + c[0]], ys = [c[5], c[5] + c[3]];

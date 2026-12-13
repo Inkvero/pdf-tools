@@ -91,6 +91,27 @@ const pad = (m, total) => {
   return m;
 };
 
+/** Where the frame header (SOF0) of a JPEG from the test writer begins. */
+export const sofAt = (d) => d.indexOf(Buffer.from([0xff, 0xc0]));
+
+/**
+ * The JPEG `d` of the test writer as a progressive JPEG of the same flat grey: the frame marker SOF2, and one scan
+ * of the DC coefficients alone (spectral selection 0 to 0; one bit a block and component), which leaves every
+ * other coefficient 0.
+ */
+export function progressive(d) {
+  const sof = sofAt(d);
+  const sos = d.indexOf(Buffer.from([0xff, 0xda]));
+  const components = d[sof + 9];
+  const head = Buffer.from(d.subarray(0, sos + 2 + d.readUInt16BE(sos + 2)));
+  head[sof + 1] = 0xc2;
+  head[head.length - 2] = 0; // the last coefficient of the scan: only the DC one
+  const blocks = Math.ceil(d.readUInt16BE(sof + 7) / 8) * Math.ceil(d.readUInt16BE(sof + 5) / 8) * components;
+  const scan = Buffer.alloc(Math.ceil(blocks / 8));
+  if (blocks % 8) scan[scan.length - 1] = (1 << (8 - (blocks % 8))) - 1;
+  return Buffer.concat([head, scan, Buffer.from([0xff, 0xd9])]);
+}
+
 // ---------------------------------------------------------------------------------------------------------
 
 export function fixtures() {
@@ -134,7 +155,7 @@ export function fixtures() {
   add('ok-resources-inline', 'accepted', '/Resources written inside the page dictionary', ed(A, (m) => (m.resourcesInline = true)), 'ok');
   add('ok-single-part-array', 'accepted', '/Contents an array of one part', ed(A, (m) => { setContent(m, m.parts[1].text); m.contentsArray = true; }), 'ok');
   add('ok-trailing-bytes-after-eoi', 'accepted', 'two bytes after the JPEG end marker inside /Length are returned as stored', ed(A, (m) => (m.objs.image.data = makeJpeg(40, 56, 3, [0x0a, 0x00]))), 'ok');
-  add('ok-image-data-cut', 'accepted', 'the JPEG cut off in its middle: the image data is returned as stored, not checked', ed(A, (m) => { const whole = makeJpeg(40, 56, 3); m.objs.image.data = whole.subarray(0, whole.length >> 1); }), 'ok');
+  add('ok-image-data-cut', 'accepted', 'the JPEG cut off in the middle of its scan: the image data is returned as stored, not checked', ed(A, (m) => { const whole = makeJpeg(40, 56, 3); m.objs.image.data = whole.subarray(0, whole.length - 12); }), 'ok');
   add('ok-metadata-stream-damaged', 'accepted', 'a metadata stream whose compressed data cannot be read: the page is read all the same', ed(A, (m) => {
     m.objs.xmp = { dict: { Type: '/Metadata', Subtype: '/XML', Filter: '/FlateDecode' }, data: Buffer.from('this is no compressed data at all'), length: 'direct' };
     m.catalogExtra = { Metadata: '@xmp' };
@@ -673,6 +694,38 @@ export function fixtures() {
   add('mask-parms-on-flate', 'refusal', 'a /FlateDecode stencil mask with /DecodeParms /Predictor 12', ed(A, (m) => { withMask(m, 'raw'); Object.assign(m.objs.mask.dict, { Filter: '/FlateDecode', DecodeParms: '<< /Predictor 12 /Columns 8 >>' }); m.objs.mask.data = deflateSync(m.objs.mask.data); }), R('OTHER_CONTENT'));
   add('mask-parms-without-filter', 'refusal', 'a stencil mask without a filter, with /DecodeParms /K -1', ed(A, (m) => { withMask(m, 'raw'); m.objs.mask.dict.DecodeParms = '<< /K -1 >>'; }), R('OTHER_CONTENT'));
   add('mask-under-matrix-turned-and-back', 'refusal', 'a stencil mask under a matrix turned and turned back', ed(A, (m) => { withMask(m); lastPart(m).text = lastPart(m).text.replace('200 0 0 300 50 60 cm', '0 1 -1 0 0 0 cm 0 -1 1 0 0 0 cm 200 0 0 300 50 60 cm'); }), R('OTHER_CONTENT'));
+
+  // The JPEG's own header: exactly one frame header before the scan header, baseline or progressive, that says the
+  // size and the number of components the dictionary gives; the scan header within 64 segments and 65,536 bytes.
+  const jpegWith = (f) => ed(A, (m) => { m.objs.image.data = f(Buffer.from(m.objs.image.data)); });
+  const before = (d, extra) => Buffer.concat([d.subarray(0, 2), extra, d.subarray(2)]);
+  const segment = (marker, length) => { const s = Buffer.alloc(2 + length, 0x20); s[0] = 0xff; s[1] = marker; s.writeUInt16BE(length, 2); return s; };
+  const many = (n) => Buffer.concat(Array.from({ length: n }, () => segment(0xe0, 4)));
+  add('ok-jpeg-progressive', 'accepted', 'a progressive JPEG (SOF2, one scan of the DC coefficients)', jpegWith(progressive), 'ok');
+  add('ok-jpeg-application-data-first', 'accepted', 'application data of 60,000 bytes and a comment before the frame header', jpegWith((d) => before(d, Buffer.concat([segment(0xe1, 60000), segment(0xfe, 6)]))), 'ok');
+  add('ok-jpeg-64-segments', 'accepted', '64 segments before the scan header (60 of application data, the tables and the frame header)', jpegWith((d) => before(d, many(60))), 'ok');
+  add('image-jpeg-size-larger-in-dictionary', 'refusal', '/Width 80 and /Height 112 on a JPEG of 40 x 56', ed(A, (m) => imgDict(m, { Width: '80', Height: '112' })), UI);
+  add('image-jpeg-size-smaller-in-dictionary', 'refusal', '/Width 20 and /Height 28 on a JPEG of 40 x 56', ed(A, (m) => imgDict(m, { Width: '20', Height: '28' })), UI);
+  add('image-jpeg-width-differs-by-one', 'refusal', '/Width 41 on a JPEG 40 wide', ed(A, (m) => imgDict(m, { Width: '41' })), UI);
+  add('image-jpeg-height-differs-by-one', 'refusal', '/Height 55 on a JPEG 56 high', ed(A, (m) => imgDict(m, { Height: '55' })), UI);
+  add('image-jpeg-components-differ-gray', 'refusal', '/DeviceGray on a JPEG of three components', ed(A, (m) => imgDict(m, { ColorSpace: '/DeviceGray' })), UI);
+  add('image-jpeg-components-differ-rgb', 'refusal', '/DeviceRGB on a JPEG of one component', ed(A, (m) => { setImage(m, 40, 56, 'gray'); imgDict(m, { ColorSpace: '/DeviceRGB' }); }), UI);
+  add('image-jpeg-two-frame-headers', 'refusal', 'the frame header written twice', jpegWith((d) => { const at = sofAt(d); return Buffer.concat([d.subarray(0, at), d.subarray(at, at + 2 + d.readUInt16BE(at + 2)), d.subarray(at)]); }), UI);
+  add('image-jpeg-second-frame-header-differs', 'refusal', 'a second frame header that says 80 x 112 after the one that says 40 x 56', jpegWith((d) => { const at = sofAt(d); const again = Buffer.from(d.subarray(at, at + 2 + d.readUInt16BE(at + 2))); again.writeUInt16BE(112, 5); again.writeUInt16BE(80, 7); return Buffer.concat([d.subarray(0, at + again.length), again, d.subarray(at + again.length)]); }), UI);
+  add('image-jpeg-no-frame-header', 'refusal', 'a scan header with no frame header before it', jpegWith((d) => { const at = sofAt(d); return Buffer.concat([d.subarray(0, at), d.subarray(at + 2 + d.readUInt16BE(at + 2))]); }), UI);
+  add('image-jpeg-no-scan-header', 'refusal', 'the data ends after the tables, before a scan header', jpegWith((d) => d.subarray(0, d.indexOf(Buffer.from([0xff, 0xda])))), UI);
+  add('image-jpeg-frame-height-0', 'refusal', 'a frame header with height 0 (the height given later in the data)', jpegWith((d) => { d.writeUInt16BE(0, sofAt(d) + 5); return d; }), UI);
+  add('image-jpeg-frame-12-bits', 'refusal', 'a frame header of 12-bit samples', jpegWith((d) => { d[sofAt(d) + 4] = 12; return d; }), UI);
+  add('image-jpeg-frame-extended', 'refusal', 'a frame header of an extended sequential JPEG (SOF1)', jpegWith((d) => { d[sofAt(d) + 1] = 0xc1; return d; }), UI);
+  add('image-jpeg-frame-lossless', 'refusal', 'a frame header of a lossless JPEG (SOF3)', jpegWith((d) => { d[sofAt(d) + 1] = 0xc3; return d; }), UI);
+  add('image-jpeg-no-start', 'refusal', 'image data that does not begin as a JPEG', jpegWith((d) => Buffer.concat([Buffer.from([0x0a]), d])), UI);
+  add('image-jpeg-fill-byte', 'refusal', 'a fill byte before the first segment', jpegWith((d) => before(d, Buffer.from([0xff]))), UI);
+  add('image-jpeg-65-segments', 'refusal', '65 segments before the scan header', jpegWith((d) => before(d, many(61))), UI);
+  add('image-jpeg-scan-header-beyond-the-cap', 'refusal', 'application data of 65,535 bytes first: the scan header begins beyond 65,536 bytes', jpegWith((d) => before(d, segment(0xe2, 65535))), UI);
+  add('image-jpeg-frame-cut', 'refusal', 'the data ends inside the frame header', jpegWith((d) => d.subarray(0, sofAt(d) + 6)), UI);
+  add('mask-jpeg-not-a-jpeg', 'refusal', 'a /DCTDecode stencil mask whose data is no JPEG', ed(maskBase, (m) => { m.objs.mask.dict.Filter = '/DCTDecode'; delete m.objs.mask.dict.DecodeParms; }), R('OTHER_CONTENT'));
+  add('mask-jpeg-size-differs', 'refusal', 'a /DCTDecode stencil mask of 64 x 90 on a JPEG of 32 x 45', ed(A, (m) => { withMask(m, 'raw'); m.objs.mask.dict.Filter = '/DCTDecode'; m.objs.mask.data = makeJpeg(32, 45, 1); }), R('OTHER_CONTENT'));
+  add('ok-mask-jpeg', 'accepted', 'a /DCTDecode stencil mask whose JPEG has its size and one component', ed(A, (m) => { withMask(m, 'raw'); m.objs.mask.dict.Filter = '/DCTDecode'; m.objs.mask.data = makeJpeg(64, 90, 1); }), 'ok');
 
   // ===== reason and detail for every refusal (the documented order of checks) =======================
   const SPEC = [
