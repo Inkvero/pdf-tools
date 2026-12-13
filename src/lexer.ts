@@ -1238,8 +1238,9 @@ export class Lexer {
         const value = this.getObj();
         // A name written in more than MAX_NAME bytes is never a key (its object is odd): the entry is left out.
         if (!isLongName(key)) entries.push([key, value]);
-        // A number not written as a whole number is noted with its key (see PdfDict.reals).
-        if (typeof value === 'number' && written.k === NUM && !wholeNumber(this.bytes, written.start, written.end)) (reals ??= []).push(key);
+        // A number not written as a whole number is noted with its key (see PdfDict.reals). (One longer than
+        // MAX_NUMBER bytes is not walked: no whole number a reader holds exactly is that long.)
+        if (typeof value === 'number' && written.k === NUM && (written.end - written.start > MAX_NUMBER || !wholeNumber(this.bytes, written.start, written.end))) (reals ??= []).push(key);
       }
       // A key written twice: readers keep the first or the last. (Or two keys pypdf decodes to one text.)
       if (entries.length > 1 && (wideKeys ? pypdfRepeats(entries) : repeatsKey(entries))) this.irregular = true;
