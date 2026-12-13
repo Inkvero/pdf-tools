@@ -313,7 +313,7 @@ trailing data, so the two may then read such a file differently (nothing in the 
 file is never `complete` in `readEmbeddedFiles()`).
 
 Only the streams the library must read are decompressed: object streams, cross-reference streams, the XMP
-metadata stream, and embedded files (to measure them and check XML). Page contents, images and fonts are never decoded. Nothing is allocated from a count the file
+metadata stream, and embedded files (to measure them and check XML). The one exception is `readPageImage`, which decompresses a page's content streams (Flate only, at most 65,536 bytes of output, 262,144 stored bytes and 16 streams) to check what the page paints; image data, fonts and every other page stream are never decoded. Nothing is allocated from a count the file
 declares (`/Size`, `/Index`, `/N`, `/Count`); what the data holds is counted instead.
 
 The work runs in short steps and gives the event loop a turn every few milliseconds; the time limit is checked
@@ -376,7 +376,7 @@ that has it, so a file whose last trailer drops `/Encrypt` is still read, and re
 
 ## What it does not do
 
-- **It does not render.** It never decodes page contents, images or fonts, so it does not find malformed images or
+- **It does not render.** It reads page contents only in `readPageImage`, within fixed caps, and it never decodes images or fonts, so it does not find malformed images or
   fonts made to attack a viewer's decoders.
 - **It does not validate PDF/A.** `pdfa` is what the file claims in its XMP metadata. Use veraPDF to validate.
 - **It does not check signatures** (planned).

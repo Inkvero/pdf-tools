@@ -107,7 +107,8 @@ The checks run in this fixed order and the first that fails gives the answer, so
 | | an inline image | `OTHER_CONTENT` | `'images'` |
 | | a path or shading painted | `OTHER_CONTENT` | `'paint'` |
 | | `Do` of a form XObject, or any other operator, operand or syntax; `Q` without `q` | `OTHER_CONTENT` | `'operators'` |
-| | more than 64 operators, `q` nested deeper than 8, a number over 32 or a name over 127 characters | `OTHER_CONTENT` | `'content-limits'` |
+| | a number over 32 or a name over 127 characters | `OTHER_CONTENT` | `'operators'` |
+| | more than 64 operators, or `q` nested deeper than 8 | `OTHER_CONTENT` | `'content-limits'` |
 | 11 | a second image, or a second stencil mask, painted | `MORE_THAN_ONE_IMAGE` | |
 | 12 | the image's filter is not exactly `/DCTDecode` | `UNSUPPORTED_FILTER` | `'JBIG2Decode'`, `'JPXDecode'`, `'CCITTFaxDecode'`, `'FlateDecode'`, `'LZWDecode'`, `'RunLengthDecode'`, `'other'`; `'filter-chain'` when `/DCTDecode` is in a chain |
 | 13 | the image dictionary has a key outside the accepted ones, decode parameters, a bit depth other than 8, a colour space other than `/DeviceGray`, `/DeviceRGB` or `/ICCBased` with `/N` 1 or 3, or a width or height that is not a direct integer | `UNSUPPORTED_IMAGE` | |
