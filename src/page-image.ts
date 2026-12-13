@@ -52,6 +52,14 @@ const MAX_NAME = 127;
 const EDGE = 1;
 /** Rounding slack for "the clip contains the image": far below anything a file can mean. */
 const SLACK = 1e-6;
+/**
+ * The page: no number of the media box or the crop box beyond BOX_REACH either way, and no side of the media box
+ * or of what is shown of it shorter than LEAST_SIDE or longer than BOX_REACH (the page sizes of ISO 32000-1,
+ * annex C). Inside them a reader's bitmap of the page at one pixel a point can be made, and an image within 1 pt
+ * of the edges is at least 1 pt wide and high, which no reader drops as empty.
+ */
+const BOX_REACH = 14_400;
+const LEAST_SIDE = 3;
 /** Content bytes scanned between two checks of the time limit and the abort, each followed by a turn. */
 const SCAN_STEP = 4096;
 
@@ -225,6 +233,10 @@ const multiply = (m: Matrix, n: Matrix): Matrix => [
   m[4] * n[1] + m[5] * n[3] + n[5],
 ];
 
+/** Whether `outer` holds `inner` on every edge, as written (no slack). */
+const within = (outer: Rect, inner: Rect): boolean => inner[0] >= outer[0] && inner[1] >= outer[1] && inner[2] <= outer[2] && inner[3] <= outer[3];
+/** Whether the sides of `r` are sides a page may have. */
+const sized = (r: Rect): boolean => r[2] - r[0] >= LEAST_SIDE && r[3] - r[1] >= LEAST_SIDE && r[2] - r[0] <= BOX_REACH && r[3] - r[1] <= BOX_REACH;
 interface GraphicsState {
   ctm: Matrix;
   /** The intersection of every clip in force, in default user space; null for none. */
@@ -393,14 +405,14 @@ export class PageReading {
     return typeof written === 'number' && Number.isSafeInteger(written) && !dict.reals?.includes(key) ? written : undefined;
   }
 
-  /** A box: an array of exactly four numbers, as a rectangle. */
+  /** A box: an array of exactly four numbers, none beyond BOX_REACH, as a rectangle. */
   private box(v: PdfValue | undefined): Rect | null {
     const list = this.follow(v).value;
     if (!Array.isArray(list) || list.length !== 4) return null;
     const n: number[] = [];
     for (const x of list) {
       const number = this.follow(x).value;
-      if (typeof number !== 'number' || !Number.isFinite(number)) return null;
+      if (typeof number !== 'number' || !(Math.abs(number) <= BOX_REACH)) return null;
       n.push(number);
     }
     return rect(n[0], n[1], n[2], n[3]);
@@ -433,7 +445,7 @@ export class PageReading {
 
   /**
    * The page dictionary and its boxes. Returns the rotation, the media box and the view: what a reader shows of
-   * the page, the crop box where the page has one (as far as it lies in the media box), else the media box.
+   * the page, the crop box where the page has one (it lies in the media box), else the media box.
    */
   private page(nearest: Map<string, PdfDict>): { rotate: PageSize['rotate']; media: Rect; view: Rect } {
     const page = this.leaf.node;
@@ -456,14 +468,16 @@ export class PageReading {
     if (page.has('UserUnit') && this.follow(page.get('UserUnit')).value !== 1) return refuse('OTHER_CONTENT', 'page-keys');
     // (A box without width or height is no box to readers: they fall back to a default page.)
     const media = this.box(nearest.get('MediaBox')?.get('MediaBox'));
-    if (!media || !(media[2] > media[0]) || !(media[3] > media[1])) return refuse('OTHER_CONTENT', 'page-keys');
+    if (!media || !sized(media)) return refuse('OTHER_CONTENT', 'page-keys');
     let view = media;
     const cropped = nearest.get('CropBox');
     if (cropped) {
+      // Readers show the crop box where it lies in the media box. For one that reaches beyond it they differ (the
+      // part the two share, or the whole media box on that axis), and for one without width or height (the media
+      // box, or nothing): so it lies within the media box on every edge, no more than 1 pt from it, and is a page.
       const crop = this.box(cropped.get('CropBox'));
-      if (!crop || !near(crop, media)) return refuse('NOT_WHOLE_PAGE', 'crop-box');
-      // Readers show the crop box, cut to the media box. (Within 1 pt of the media box, it cannot miss it.)
-      view = [Math.max(crop[0], media[0]), Math.max(crop[1], media[1]), Math.min(crop[2], media[2]), Math.min(crop[3], media[3])];
+      if (!crop || !within(media, crop) || !near(crop, media) || !sized(crop)) return refuse('NOT_WHOLE_PAGE', 'crop-box');
+      view = crop;
     }
     return { rotate, media, view };
   }
