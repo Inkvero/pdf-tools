@@ -103,6 +103,15 @@ export const CAPS = {
   maxSide: 20_000,
   maxPixels: 40_000_000,
   edgeTolerancePt: 1,
+  // The page: every number of a box within -14,400 to 14,400; the sides of the media box and of the crop box 3 to
+  // 14,400 (ISO 32000-1, annex C). poppler cannot make the bitmap of a much larger page, and drops an image of
+  // almost no area, which a page under 3 pt could hold within the 1 pt of the edges.
+  boxReach: 14_400,
+  leastSide: 3,
+  // The content: no number of a `cm` or a clip rectangle beyond 100,000 either way; after each `cm` both scales
+  // from 1/100,000 to 100,000 in size and the move within 100,000. pdf.js and poppler round a written number
+  // differently in its last places; this keeps what they make of the matrices together.
+  matrixReach: 100_000,
   numberChars: 32,
   nameChars: 127,
 } as const;
@@ -841,10 +850,16 @@ function box(doc: Doc, v: Value | undefined): Rect | null {
   const n: number[] = [];
   for (const x of a.v) {
     const r = doc.resolve(x);
-    if (!r || r.t !== 'num') return null;
+    if (!r || r.t !== 'num' || !(r.v >= -CAPS.boxReach && r.v <= CAPS.boxReach)) return null;
     n.push(r.v);
   }
   return [Math.min(n[0], n[2]), Math.min(n[1], n[3]), Math.max(n[0], n[2]), Math.max(n[1], n[3])];
+}
+
+/** Whether both sides of `r` are from 3 to 14,400 pt long. */
+function pageSized(r: Rect): boolean {
+  const w = r[2] - r[0], h = r[3] - r[1];
+  return w >= CAPS.leastSide && h >= CAPS.leastSide && w <= CAPS.boxReach && h <= CAPS.boxReach;
 }
 
 const near = (a: Rect, c: Rect, tol: number): boolean =>
@@ -1027,10 +1042,19 @@ const mul = (m: M, n: M): M => [
 
 interface GState {
   ctm: M;
+  /**
+   * Every `cm` on the way to this CTM was a scale and a move with numbers inside the bounds, and left a CTM
+   * inside them. False from the first `cm` that was not (a rotation or skew, also one taken back later; a number
+   * too large; a scale too small) until the `Q` that restores an earlier state.
+   */
+  exact: boolean;
   clip: Rect | null; // null: no clip
-  /** A clip in force was set under a rotated or skewed CTM. */
+  /** A clip in force was set under a CTM that is not exact, or from numbers beyond the bound. */
   clipSkewed: boolean;
 }
+
+const inReach = (v: number): boolean => v >= -CAPS.matrixReach && v <= CAPS.matrixReach;
+const scaleInReach = (v: number): boolean => inReach(v) && Math.abs(v) * CAPS.matrixReach >= 1;
 
 // ---------------------------------------------------------------------------------------------------------------
 // The XObjects
@@ -1109,10 +1133,30 @@ function checkMask(doc: Doc, dict: Map<string, Value>): OracleMask {
     if (!nm || nm.t !== 'name' || !MASK_FILTERS.has(nm.v)) return other('images', 'a mask filter');
     filter = nm.v as MaskFilter;
   }
+  // The filter's parameters: none or an empty dictionary; with /CCITTFaxDecode: /K (-1 and up), /Columns (1 and
+  // up), /Rows (0 and up) as direct integers no larger than the side cap, and the four switches as booleans; with
+  // /JBIG2Decode: /JBIG2Globals as a reference. poppler takes a default for a number that is not an integer of
+  // its own size, pdf.js takes the number as written.
+  if (dict.has('DecodeParms')) {
+    const dp = doc.resolve(dict.get('DecodeParms'));
+    if (!dp || dp.t !== 'dict') return other('images', 'mask /DecodeParms not a dictionary');
+    const least: Record<string, number> = { K: -1, Columns: 1, Rows: 0 };
+    for (const [k, v] of dp.v) {
+      if (filter === 'CCITTFaxDecode' && Object.hasOwn(least, k)) {
+        if (v.t !== 'num' || !v.int || v.v < least[k] || v.v > CAPS.maxSide) other('images', `mask /DecodeParms /${k}`);
+      } else if (filter === 'CCITTFaxDecode' && ['BlackIs1', 'EndOfLine', 'EncodedByteAlign', 'EndOfBlock'].includes(k)) {
+        if (v.t !== 'bool') other('images', `mask /DecodeParms /${k} not a boolean`);
+      } else if (!(filter === 'JBIG2Decode' && k === 'JBIG2Globals' && v.t === 'ref')) {
+        other('images', 'a mask /DecodeParms key outside the list');
+      }
+    }
+  }
   const w = dict.get('Width'), h = dict.get('Height');
   if (!w || w.t !== 'num' || !w.int || !h || h.t !== 'num' || !h.int || w.v < 1 || h.v < 1) {
     return other('images', 'mask /Width or /Height');
   }
+  // The mask under the image's caps: poppler drops a stencil of 2^31 pixels or more, pdf.js paints it.
+  if (w.v > CAPS.maxSide || h.v > CAPS.maxSide || w.v * h.v > CAPS.maxPixels) other('images', 'mask over the size caps');
   return { width: w.v, height: h.v, filter };
 }
 
@@ -1182,6 +1226,8 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
   if (inh.rotate !== undefined) {
     const r = doc.resolve(inh.rotate);
     if (!r || r.t !== 'num' || !r.int || r.v % 90 !== 0) other('page-keys', '/Rotate not a multiple of 90');
+    // poppler reads /Rotate only when it fits 32 bits (else it keeps the inherited value); pdf.js takes any.
+    if ((r as { v: number }).v < -360 || (r as { v: number }).v > 360) other('page-keys', '/Rotate beyond one whole turn');
     rotate = ((((r as { v: number }).v % 360) + 360) % 360) as 0 | 90 | 180 | 270;
   }
   if (page.has('UserUnit')) {
@@ -1194,16 +1240,24 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
   if (!media) return other('page-keys', 'no usable /MediaBox');
   // A box without width or height: pdf.js calls it empty or invalid and shows a default page instead.
   if (!(media[2] > media[0]) || !(media[3] > media[1])) return other('page-keys', 'a /MediaBox without width or height');
+  if (!pageSized(media)) return other('page-keys', 'a /MediaBox side outside 3 to 14,400');
 
   // Step 8.
-  // What a reader shows of the page: pdf.js and poppler show the crop box, cut to the media box, where the page
-  // has one, else the media box. The image is measured against that view, so the 1 pt of the crop box and the
-  // 1 pt of the image do not add up.
+  // What a reader shows of the page: the crop box where the page has one, else the media box. The image is
+  // measured against that view, so the 1 pt of the crop box and the 1 pt of the image do not add up.
+  // A crop box that leaves the media box on any edge is refused: pdf.js shows what the two share, poppler shows
+  // the whole media box on an axis where the crop box is the longer one. So is a crop box without width or height
+  // (pdf.js shows the media box instead) and one with a side under 3 pt.
   let view: Rect = media;
   if (inh.cropBox !== undefined) {
     const crop = box(doc, inh.cropBox);
-    if (!crop || !near(crop, media, CAPS.edgeTolerancePt)) return notWhole('crop-box', '/CropBox differs from /MediaBox');
-    view = [Math.max(crop[0], media[0]), Math.max(crop[1], media[1]), Math.min(crop[2], media[2]), Math.min(crop[3], media[3])];
+    if (!crop) return notWhole('crop-box', 'no usable /CropBox');
+    if (crop[0] < media[0] || crop[1] < media[1] || crop[2] > media[2] || crop[3] > media[3]) {
+      return notWhole('crop-box', '/CropBox leaves the /MediaBox');
+    }
+    if (!near(crop, media, CAPS.edgeTolerancePt)) return notWhole('crop-box', '/CropBox differs from /MediaBox');
+    if (!pageSized(crop)) return notWhole('crop-box', 'a /CropBox side under 3 pt');
+    view = crop;
   }
 
   // Step 9.
@@ -1212,7 +1266,7 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
   // Steps 10 and 11: token by token; the first token outside the form is the answer and nothing after it is read.
   let ops = 0;
   const stack: GState[] = [];
-  let gs: GState = { ctm: [1, 0, 0, 1, 0, 0], clip: null, clipSkewed: false };
+  let gs: GState = { ctm: [1, 0, 0, 1, 0, 0], exact: true, clip: null, clipSkewed: false };
   let pending: 'none' | 're' | 'W' = 'none';
   let pendingRect: Rect | null = null;
   let pendingSkewed = false;
@@ -1257,7 +1311,10 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
           break;
         case 'cm': {
           const m = nums(6) as M;
-          gs = { ...gs, ctm: mul(m, gs.ctm) };
+          const ctm = mul(m, gs.ctm);
+          const plain = m[1] === 0 && m[2] === 0 && m.every(inReach);
+          const kept = scaleInReach(ctm[0]) && scaleInReach(ctm[3]) && inReach(ctm[4]) && inReach(ctm[5]);
+          gs = { ...gs, ctm, exact: gs.exact && plain && kept };
           break;
         }
         case 'ri':
@@ -1273,7 +1330,7 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
         case 're': {
           const [x, y, w, h] = nums(4);
           const c = gs.ctm;
-          pendingSkewed = c[1] !== 0 || c[2] !== 0;
+          pendingSkewed = !gs.exact || ![x, y, w, h].every(inReach);
           const xs = [x * c[0] + c[4], (x + w) * c[0] + c[4]];
           const ys = [y * c[3] + c[5], (y + h) * c[3] + c[5]];
           pendingRect = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
@@ -1291,6 +1348,7 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
           const c = gs.clip;
           gs = {
             ctm: gs.ctm,
+            exact: gs.exact,
             clip: c ? [Math.max(c[0], r2[0]), Math.max(c[1], r2[1]), Math.min(c[2], r2[2]), Math.min(c[3], r2[3])] : r2,
             clipSkewed: gs.clipSkewed || pendingSkewed,
           };
@@ -1325,6 +1383,8 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
             if (!near(rect, view, CAPS.edgeTolerancePt)) notWhole('placement', 'an edge more than 1 pt off what a reader shows');
             if (gs.clipSkewed) notWhole('clip', 'a clip in force set under a rotated or skewed CTM');
             if (gs.clip && !contains(gs.clip, rect)) notWhole('clip', 'the clip cuts the image');
+            // Checked last, so that a page already refused for its clip keeps that answer.
+            if (!gs.exact) notWhole('placement', 'the CTM came through a rotation, a skew or a number beyond the bounds');
             image = { ...info, start: xo.stream.dataStart, end: xo.stream.dataEnd, num: xo.num };
           } else {
             // Step 11, then 16.
@@ -1332,6 +1392,7 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
             if (mask) stop('MORE_THAN_ONE_IMAGE', 'a second mask painted');
             const m = checkMask(doc, xo.dict);
             if (c[1] !== 0 || c[2] !== 0 || c[0] === 0 || c[3] === 0) other('images', 'the mask is not axis-aligned');
+            if (!gs.exact) other('images', 'the mask under a CTM that is not exact');
             const xs = [c[4], c[4] + c[0]], ys = [c[5], c[5] + c[3]];
             const rect: Rect = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
             if (!contains(media, rect)) other('images', 'the mask is not inside the media box');
