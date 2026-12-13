@@ -348,6 +348,11 @@ export function spaceOnly(b: Uint8Array, start: number, end: number): boolean {
   return true;
 }
 
+/** Whether `b` from `start` to `end` is a whole number in digits, with an optional sign before them. */
+export function wholeNumber(b: Uint8Array, start: number, end: number): boolean {
+  return digitsOnly(b, b[start] === 0x2b || b[start] === 0x2d ? start + 1 : start, end);
+}
+
 /** Whether `b` from `start` to `end` is digits only. */
 export function digitsOnly(b: Uint8Array, start: number, end: number): boolean {
   for (let i = start; i < end; i += 1) if (!isDigit(b[i])) return false;
@@ -1202,6 +1207,7 @@ export class Lexer {
     try {
       const entries: [string, PdfValue][] = [];
       let wideKeys = false;
+      let reals: string[] | undefined;
       if (this.qpdf) {
         // qpdf pairs the items in order: a key that is not a name takes its value along; a key without a
         // value before `>>` is null.
@@ -1228,13 +1234,17 @@ export class Lexer {
         if ((this.buf1 as Token).k === EOF) break;
         // A key without a value: pdf.js takes `>>` as its value and reads on; qpdf ends the dictionary.
         if (isCmd(this.buf1, '>>')) this.ambiguous = true;
+        const written = this.buf1 as Token;
         const value = this.getObj();
         // A name written in more than MAX_NAME bytes is never a key (its object is odd): the entry is left out.
         if (!isLongName(key)) entries.push([key, value]);
+        // A number not written as a whole number is noted with its key (see PdfDict.reals).
+        if (typeof value === 'number' && written.k === NUM && !wholeNumber(this.bytes, written.start, written.end)) (reals ??= []).push(key);
       }
       // A key written twice: readers keep the first or the last. (Or two keys pypdf decodes to one text.)
       if (entries.length > 1 && (wideKeys ? pypdfRepeats(entries) : repeatsKey(entries))) this.irregular = true;
       const d = new PdfDict(entries);
+      if (reals) d.reals = reals;
       if (this.buf1.k === EOF) {
         this.odd = true;
         return d;

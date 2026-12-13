@@ -125,16 +125,22 @@ function readLimits(value: unknown): Limits {
 
 const OPTION_KEYS = ['limits', 'signal', 'password'];
 
+/** The options as a record, after its keys are checked against `known`; undefined for no options. */
+function readOptions(options: unknown, known: string[]): Record<string, unknown> | undefined {
+  if (options === undefined) return undefined;
+  const keys = read('options', () => (isPlain(options) ? Object.keys(options) : undefined));
+  if (keys === undefined) throw invalid('options', 'must be a plain object');
+  for (const key of keys) if (!known.includes(key)) throw invalid(`options.${key}`, 'unknown option');
+  return options as Record<string, unknown>;
+}
+
 /** Reads and checks the arguments of `open` and `inspect`, and copies the input. */
 export function readArguments(bytes: unknown, options: unknown): OptionsSnapshot {
   let limits: Limits = { ...DEFAULT_LIMITS };
   let signal: AbortSignal | undefined;
   let password: string | undefined;
-  if (options !== undefined) {
-    const keys = read('options', () => (isPlain(options) ? Object.keys(options) : undefined));
-    if (keys === undefined) throw invalid('options', 'must be a plain object');
-    for (const key of keys) if (!OPTION_KEYS.includes(key)) throw invalid(`options.${key}`, 'unknown option');
-    const o = options as Record<string, unknown>;
+  const o = readOptions(options, OPTION_KEYS);
+  if (o !== undefined) {
     limits = readLimits(read('options.limits', () => o.limits));
     signal = readSignal(read('options.signal', () => o.signal));
     const p = read('options.password', () => o.password);
@@ -142,4 +148,36 @@ export function readArguments(bytes: unknown, options: unknown): OptionsSnapshot
     password = p;
   }
   return { bytes: copyBytes(bytes, limits.maxBytes), limits, signal, password };
+}
+
+/** What `readPageImage` takes from its arguments: no password (an encrypted file is refused, not opened). */
+export interface PageImageSnapshot {
+  bytes: Uint8Array;
+  limits: Limits;
+  signal: AbortSignal | undefined;
+  pageIndex: number;
+}
+
+const PAGE_IMAGE_KEYS = ['limits', 'signal', 'pageIndex'];
+
+/**
+ * Reads and checks the arguments of `readPageImage`, and copies the input. The page index is checked before the
+ * signal and the input are looked at.
+ */
+export function readPageImageArguments(bytes: unknown, options: unknown): PageImageSnapshot {
+  let limits: Limits = { ...DEFAULT_LIMITS };
+  let signal: AbortSignal | undefined;
+  let pageIndex = 0;
+  const o = readOptions(options, PAGE_IMAGE_KEYS);
+  if (o !== undefined) {
+    limits = readLimits(read('options.limits', () => o.limits));
+    const p = read('options.pageIndex', () => o.pageIndex);
+    if (p !== undefined) {
+      if (typeof p !== 'number' || !Number.isSafeInteger(p) || p < 0) throw invalid('options.pageIndex', 'must be a whole number of at least 0');
+      // (Adding 0 turns -0 into 0.)
+      pageIndex = p + 0;
+    }
+    signal = readSignal(read('options.signal', () => o.signal));
+  }
+  return { bytes: copyBytes(bytes, limits.maxBytes), limits, signal, pageIndex };
 }

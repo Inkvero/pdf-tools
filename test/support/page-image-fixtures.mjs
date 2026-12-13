@@ -18,10 +18,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 import {
-  buildPdf, draw, fmt, iccObj, imageObj, makeJpeg, maskObj, presetModel, setContent, setImage, wrapQ,
+  buildPdf, draw, iccObj, imageObj, makeJpeg, maskObj, presetModel, setContent, setImage, wrapQ,
 } from './page-image-build.mjs';
 
-const clone = (m) => structuredClone(m);
 const R = (...reasons) => ({ reasons });
 const THROWS = (...codes) => ({ throws: codes });
 const W = 595.2;
@@ -216,7 +215,8 @@ export function fixtures() {
   for (const [id, tok] of [['double-sign', '--5'], ['two-points', '4.5.6'], ['bare-point', '.'], ['bare-sign', '+'], ['exponent', '1e3'], ['sign-in-middle', '1-2'], ['32plus-chars', '0.' + '0'.repeat(40) + '1']]) {
     add(`number-form-${id}`, 'refusal', `the number form ${tok.slice(0, 12)}`, ed(X, (m) => drawText(m, `q 600 0 0 840 0 ${tok} cm /Im0 Do Q`)), OC);
   }
-  add('name-with-escape', 'refusal', 'a name with a #xx escape', ed(X, (m) => { m.resources.XObject['Im#30'] = '@image'; drawText(m, 'q 600 0 0 840 0 0 cm /Im#30 Do Q'); }), OC);
+  add('name-with-escape', 'refusal', 'a name with a #xx escape', ed(X, (m) => { m.resources.XObject = { 'Im#30': '@image' }; drawText(m, 'q 600 0 0 840 0 0 cm /Im#30 Do Q'); }), OC);
+  add('resources-key-twice-by-escape', 'refusal', 'the image named twice in /Resources, once with a #xx escape (one key after decoding)', ed(X, (m) => { m.resources.XObject['Im#30'] = '@image'; }), R('NOT_SINGLE_READING'));
   add('empty-name', 'refusal', 'an empty name', ed(X, (m) => drawText(m, 'q 600 0 0 840 0 0 cm / Do Q')), OC);
   add('vertical-tab', 'refusal', 'a vertical tab as white space', ed(X, (m) => drawText(m, 'q\x0b600 0 0 840 0 0 cm /Im0 Do Q')), OC);
   add('operand-split-across-parts', 'refusal', 'the operands of `cm` in one part and `cm` in the next', ed(X, (m) => {
@@ -426,7 +426,7 @@ export function fixtures() {
     [/^no-image$|^no-contents|^page-other-page-blank$/, ['NO_IMAGE']],
     [/^two-images-|^mask-not-stencil$|^mask-same-name-twice$|^order-second-image/, ['MORE_THAN_ONE_IMAGE']],
     [/^do-form-/, ['OTHER_CONTENT', 'operators']],
-    [/^do-name-not-in-resources$|^do-reference-missing$|^image-icc-missing$|^shadowed-|^length-|^large-string-length$|^repaired-|^order-(shadowed|undefined)/, ['NOT_SINGLE_READING']],
+    [/^do-name-not-in-resources$|^do-reference-missing$|^resources-key-twice-by-escape$|^image-icc-missing$|^shadowed-|^length-|^large-string-length$|^repaired-|^order-(shadowed|undefined)/, ['NOT_SINGLE_READING']],
     [/^inline-image$/, ['OTHER_CONTENT', 'images']],
     [/^unknown-operator-(BT|ET|Tj)$|^order-text-before|^text-layer-over-image$/, ['OTHER_CONTENT', 'text']],
     [/^unknown-operator-(f|S|m|l|sh)$|^re-without-w-n$|^w-star$/, ['OTHER_CONTENT', 'paint']],
@@ -460,7 +460,7 @@ export function fixtures() {
   ];
   // Files outside the shape the oracle reads (damaged or repaired files, a bad /Length object, a # escape in a
   // resource name): the oracle answers ORACLE_UNSURE; the library must still refuse them, so they are not mutation bases.
-  const UNSURE = new Set(['name-with-escape', 'repaired-startxref', 'repaired-xref-junk', 'repaired-no-xref', 'repaired-bad-offsets', 'length-ref-to-string', 'large-string-length']);
+  const UNSURE = new Set(['name-with-escape', 'resources-key-twice-by-escape', 'repaired-startxref', 'repaired-xref-junk', 'repaired-no-xref', 'repaired-bad-offsets', 'length-ref-to-string', 'large-string-length']);
   for (const f of list) {
     if (UNSURE.has(f.id)) f.oracleUnsure = true;
     if (f.expect === 'either' || f.expect === 'any') f.expect = 'ok';

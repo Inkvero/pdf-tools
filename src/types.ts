@@ -231,3 +231,125 @@ export interface PdfDoc {
   /** The embedded files of the document: text from the file. */
   readEmbeddedFiles(): EmbeddedFiles;
 }
+
+/** The options of `readPageImage`: those of `open` without `password` (an encrypted file is refused, not opened), and the page. */
+export interface PageImageOptions {
+  /** Changes to the default limits. */
+  limits?: Partial<Limits>;
+  /** Stops the work, as for `open`. */
+  signal?: AbortSignal;
+  /** The page, counted from 0. Default 0, the first page. */
+  pageIndex?: number;
+}
+
+/**
+ * Why a page is not one full-page image `readPageImage` returns. A fixed word, never text from the file.
+ *
+ * - `ENCRYPTED`: the file is encrypted (with or without a password to open it).
+ * - `NOT_SINGLE_READING`: the file, or an object read on the way to the image, can be read in more than one way:
+ *   more than one revision, a linearized file, a file that needed repair, an object defined twice or found only
+ *   by scanning, a reference that leads nowhere, a repeated key, a stream whose `/Length` does not give its data.
+ * - `NO_PAGE`: the file has no page of that index.
+ * - `NO_IMAGE`: the page has no content, or its content paints no image.
+ * - `MORE_THAN_ONE_IMAGE`: the content paints a second image, or a second stencil mask.
+ * - `OTHER_CONTENT`: something else is on the page or can change what is shown.
+ * - `NOT_WHOLE_PAGE`: the image does not cover the page, edge to edge.
+ * - `UNSUPPORTED_FILTER`: the image is not stored as exactly one `/DCTDecode` stream.
+ * - `UNSUPPORTED_IMAGE`: the image dictionary is outside the accepted form (bit depth, colour space, masks...).
+ * - `TOO_LARGE`: the image has a side outside 1 to 20 000 pixels, or more than 40 000 000 pixels.
+ */
+export type PageImageRefusal =
+  | 'ENCRYPTED'
+  | 'NOT_SINGLE_READING'
+  | 'NO_PAGE'
+  | 'NO_IMAGE'
+  | 'MORE_THAN_ONE_IMAGE'
+  | 'OTHER_CONTENT'
+  | 'NOT_WHOLE_PAGE'
+  | 'UNSUPPORTED_FILTER'
+  | 'UNSUPPORTED_IMAGE'
+  | 'TOO_LARGE';
+
+/**
+ * More about a refusal, where there is more to say: the first rule the page broke, in the fixed order of the
+ * checks. A fixed word, never text from the file.
+ *
+ * - with `NOT_SINGLE_READING`: `'linearized'` (linearized files are refused in this version), `'revisions'`
+ *   (more than one revision);
+ * - with `OTHER_CONTENT`: `'page-keys'` (a page dictionary entry outside the accepted ones, a `/Rotate` that is
+ *   not a multiple of 90, a `/UserUnit` other than 1, no usable `/MediaBox`), `'annotations'`, `'content-filter'`
+ *   (a content stream with a filter other than one `/FlateDecode`, or with decode parameters),
+ *   `'content-limits'` (more content than the fixed caps allow), `'text'` (a text operator), `'images'` (an
+ *   inline image, or a stencil mask outside the accepted form), `'paint'` (a path or a shading is painted),
+ *   `'operators'` (any other operator or operand);
+ * - with `NOT_WHOLE_PAGE`: `'crop-box'`, `'placement'`, `'clip'`;
+ * - with `UNSUPPORTED_FILTER`: the image's filter when it is one of the six named, `'filter-chain'` for
+ *   `/DCTDecode` in a chain, `'other'` for anything else.
+ */
+export type PageImageDetail =
+  | 'linearized'
+  | 'revisions'
+  | 'page-keys'
+  | 'annotations'
+  | 'content-filter'
+  | 'content-limits'
+  | 'text'
+  | 'images'
+  | 'paint'
+  | 'operators'
+  | 'crop-box'
+  | 'placement'
+  | 'clip'
+  | 'JBIG2Decode'
+  | 'JPXDecode'
+  | 'CCITTFaxDecode'
+  | 'FlateDecode'
+  | 'LZWDecode'
+  | 'RunLengthDecode'
+  | 'filter-chain'
+  | 'other';
+
+/** The filter of a stencil mask: one of the standard filter names, or `null` for none. */
+export type PageImageMaskFilter =
+  | 'ASCIIHexDecode'
+  | 'ASCII85Decode'
+  | 'LZWDecode'
+  | 'FlateDecode'
+  | 'RunLengthDecode'
+  | 'CCITTFaxDecode'
+  | 'JBIG2Decode'
+  | 'DCTDecode'
+  | 'JPXDecode'
+  | null;
+
+/** What `readPageImage` found: the page's one full-page image, or why the page is not of that form. */
+export type PageImage =
+  | {
+      ok: true;
+      pageIndex: number;
+      /** The page's clockwise rotation when shown. Reported, not applied to the image. */
+      rotate: PageSize['rotate'];
+      image: {
+        /** Pixels, as the image dictionary says (the image data is not read). */
+        width: number;
+        height: number;
+        /** Colour components: 1 for grey, 3 for RGB. */
+        components: 1 | 3;
+        colorSpace: 'DeviceGray' | 'DeviceRGB' | 'ICCBased';
+        filter: 'DCTDecode';
+        /**
+         * The image stream's bytes as stored, not decoded: a JPEG file. A view of the library's own copy of the
+         * input, never of the caller's buffer; it keeps that whole copy (`data.buffer`) alive while it is held.
+         */
+        data: Uint8Array;
+      };
+      /** A stencil mask painted over the image, when there is one: described, not composited, its data not returned. */
+      mask: null | { width: number; height: number; filter: PageImageMaskFilter };
+    }
+  | {
+      ok: false;
+      pageIndex: number;
+      reason: PageImageRefusal;
+      /** Present only where the reason has more to say. */
+      detail?: PageImageDetail;
+    };

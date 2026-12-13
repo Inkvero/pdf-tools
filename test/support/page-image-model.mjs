@@ -25,7 +25,6 @@ const DELIM = new Set('()<>[]{}/%'.split('').map((c) => c.charCodeAt(0)));
 const OPERATORS = new Set(['q', 'Q', 'cm', 'Do', 're', 'W', 'n', 'ri', 'g']);
 
 const no = (why) => ({ inForm: false, why });
-const maybe = (why) => ({ inForm: null, why });
 
 /** Strict tokeniser: tokens are {t:'num'|'name'|'op', v}; returns null at the first byte outside the forms. */
 function tokenise(text) {
@@ -139,7 +138,7 @@ export function oracle(model, options = {}) {
   if (ct === '@contents') partsIn = m.parts.map((_, i) => i);
   else {
     const refs = typeof ct === 'string' ? [...ct.matchAll(/@([A-Za-z0-9_]+)/g)].map((x) => x[1]) : [];
-    if (!refs.length || ct.replace(/@[A-Za-z0-9_]+|[\s\[\]]/g, '') !== '') return no('Contents form');
+    if (!refs.length || ct.replace(/@[A-Za-z0-9_]+|[\s[\]]/g, '') !== '') return no('Contents form');
     partsIn = refs.map((r) => (/^c\d+$/.test(r) && Number(r.slice(1)) < m.parts.length ? Number(r.slice(1)) : -1));
     if (partsIn.includes(-1)) return no('Contents refers to a non-content object');
   }
