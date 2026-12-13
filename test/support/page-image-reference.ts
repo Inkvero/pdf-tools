@@ -745,7 +745,7 @@ interface Leaf {
  * Step 5. The tree is walked without the step-6 checks (an object only walked over is not one "this call
  * reads"); the catalog and the nodes on the page's path are checked afterwards, in step 6.
  */
-function findPage(doc: Doc, pageIndex: number): { catalog: { num: number; gen: number }; leaf: Leaf | null } {
+function findPage(doc: Doc, pageIndex: number): { catalog: { num: number; gen: number }; leaf: Leaf | null; badParent: Set<number> } {
   const root = doc.trailer.get('Root');
   if (!root || root.t !== 'ref') return unsure('/Root');
   const cat = doc.dictOf(root, false);
@@ -757,7 +757,8 @@ function findPage(doc: Doc, pageIndex: number): { catalog: { num: number; gen: n
 
   const leaves: Leaf[] = [];
   const seen = new Set<number>();
-  const walk = (ref: { num: number; gen: number }, parent: number | null, inh: Inherited, depth: number,
+  const badParent = new Set<number>();
+  const walk = (ref: { num: number; gen: number }, parent: { num: number; gen: number } | null, inh: Inherited, depth: number,
     path: { num: number; gen: number }[]): number => {
     if (depth > READER.maxTreeDepth) unsure('page tree depth');
     if (seen.has(ref.num)) unsure('page tree loop');
@@ -765,8 +766,11 @@ function findPage(doc: Doc, pageIndex: number): { catalog: { num: number; gen: n
     const node = doc.dictOf(ref as Value, false);
     if (!node) return unsure('page tree node is not a dictionary');
     const par = node.get('Parent');
-    if (parent === null ? par !== undefined : !par || par.t !== 'ref' || par.num !== parent) {
-      unsure('/Parent does not point back');
+    // Readers inherit through /Parent; the walk comes through /Kids. A node whose /Parent is not a reference to
+    // the node it was reached from (the root: any /Parent at all) is noted, and judged in step 6 if the page's
+    // way goes through it.
+    if (parent === null ? par !== undefined : !par || par.t !== 'ref' || par.num !== parent.num || par.gen !== parent.gen) {
+      badParent.add(ref.num);
     }
     const here: Inherited = {
       mediaBox: node.get('MediaBox') ?? inh.mediaBox,
@@ -788,14 +792,14 @@ function findPage(doc: Doc, pageIndex: number): { catalog: { num: number; gen: n
     let n = 0;
     for (const k of kids.v) {
       if (k.t !== 'ref') unsure('a kid that is not a reference');
-      n += walk(k as { num: number; gen: number }, ref.num, here, depth + 1, herePath);
+      n += walk(k as { num: number; gen: number }, ref, here, depth + 1, herePath);
     }
     const cnt = doc.resolve(node.get('Count'), false);
     if (!cnt || cnt.t !== 'num' || !cnt.int || cnt.v !== n) unsure('/Count disagrees with the leaves');
     return n;
   };
   walk(pagesRef as { num: number; gen: number }, null, {}, 0, []);
-  return { catalog: root as { num: number; gen: number }, leaf: leaves[pageIndex] ?? null };
+  return { catalog: root as { num: number; gen: number }, leaf: leaves[pageIndex] ?? null, badParent };
 }
 
 type Rect = [number, number, number, number]; // x0 y0 x1 y1, normalised
@@ -1093,7 +1097,7 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
   doc.readObjects();
 
   // Step 5.
-  const { catalog, leaf } = findPage(doc, pageIndex);
+  const { catalog, leaf, badParent } = findPage(doc, pageIndex);
   if (!leaf) return stop('NO_PAGE', 'the file has no such page');
   const { page, inh } = leaf;
 
@@ -1101,6 +1105,8 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
   // its /XObject dictionary. The content streams, the XObjects and an ICC stream are checked as they are read.
   doc.def(catalog);
   for (const r of leaf.path) doc.def(r);
+  // The way up must be the way down: every node on it names, by a reference, the node it was reached from.
+  for (const r of leaf.path) if (badParent.has(r.num)) stop('NOT_SINGLE_READING', '/Parent does not name the node above');
   const xobjects = (() => {
     const res = inh.resources === undefined ? undefined : doc.dictOf(inh.resources);
     if (inh.resources !== undefined && !res) unsure('/Resources not a dictionary');
@@ -1282,6 +1288,7 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
   if (!image) return stop('NO_IMAGE', 'no image painted');
   // An anomaly in an object this call did not read: what the library's file-level analysis makes of it is not
   // something the oracle can say with certainty.
+  if (badParent.size > 0) unsure('a /Parent that does not point back, on another page\'s way');
   for (const d of doc.objs.values()) {
     if (!doc.read.has(d.num) && (d.dupKey || d.badExtent)) unsure('a repeated key or a wrong /Length elsewhere');
   }
