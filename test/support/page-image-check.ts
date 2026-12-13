@@ -35,6 +35,11 @@ export function referenceOf(bytes: Uint8Array, options: Record<string, unknown>)
  * and detail; where the reference is unsure, the library must not accept.
  */
 export function againstReference(outcome: Outcome, answer: OracleAnswer, bytes: Uint8Array): string {
+  // Damage the reference names (compressed content that is not one whole stream) must be the error, not a result.
+  if (!answer.ok && answer.reason === 'DAMAGED') {
+    if ('error' in outcome) return outcome.error.code === 'DAMAGED' ? '' : `the reference says damaged, the library threw ${outcome.error.code}`;
+    return `the reference says damaged (${answer.why}), the library ${outcome.result.ok ? 'accepts' : `refuses: ${outcome.result.reason}`}`;
+  }
   if ('error' in outcome) return answer.ok ? `the reference accepts, the library threw ${outcome.error.code}` : '';
   const r = outcome.result;
   if (answer.ok) {

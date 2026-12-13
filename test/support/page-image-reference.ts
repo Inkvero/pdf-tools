@@ -22,6 +22,8 @@ export type Refusal =
   | 'UNSUPPORTED_FILTER'
   | 'UNSUPPORTED_IMAGE'
   | 'TOO_LARGE'
+  /** Not a refusal: the call must reject with the error code `DAMAGED`. */
+  | 'DAMAGED'
   | 'ORACLE_UNSURE';
 
 /**
@@ -913,14 +915,22 @@ function readContents(doc: Doc, v: Value | undefined): Uint8Array[] {
     if (filter === null) d = raw;
     else {
       const room = CAPS.decodedContentBytes - decoded;
+      // The compressed data must be exactly one whole zlib stream. Readers differ on anything else: zlib's own
+      // tools stop at the end of the stream and ignore what follows, others read on or give up; a stream that is
+      // cut off gives some of its data to one reader and none to another. Both are damage: the call rejects.
+      let used: number;
       try {
-        d = inflateSync(raw, { maxOutputLength: Math.max(1, room) });
+        const got = inflateSync(raw, { maxOutputLength: Math.max(1, room), info: true }) as unknown as { buffer: Buffer; engine: { bytesWritten: number } };
+        d = got.buffer;
+        used = got.engine.bytesWritten;
       } catch (err) {
         if ((err as { code?: string }).code === 'ERR_BUFFER_TOO_LARGE') {
           return other('content-limits', 'decoded content over 65,536 bytes');
         }
-        return unsure('content that does not inflate cleanly');
+        return stop('DAMAGED', 'content that is not one whole zlib stream');
       }
+      if (d.length > room) return other('content-limits', 'decoded content over 65,536 bytes');
+      if (used !== raw.length) stop('DAMAGED', 'bytes after the end of the content\'s zlib stream');
     }
     decoded += d.length;
     if (decoded > CAPS.decodedContentBytes) other('content-limits', 'decoded content over 65,536 bytes');
