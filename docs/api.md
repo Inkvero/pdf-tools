@@ -95,8 +95,11 @@ a decoder accepts. A scan that is cut off or holds other bytes is returned as it
 not returned. A mask's data can say a size of its own, and readers differ on which size they paint, so where the
 data says one it must be the `/Width` and `/Height` reported here: the `/Columns` and `/Rows` of a `/CCITTFaxDecode`
 mask, the page information segment a `/JBIG2Decode` mask begins with (its later segments are not read), the frame
-header of a `/DCTDecode` mask. The header of a `/JPXDecode` mask is not read. Nor is a mask's data decoded: a mask
-whose data ends before its last row is described all the same, and readers paint the missing rows differently.
+header of a `/DCTDecode` mask. The header of a `/JPXDecode` mask is not read. Nor is a mask's data decoded, so
+data that does not match the dictionary is not detected: a `/CCITTFaxDecode` mask of `/Height 90` whose data ends
+after 45 rows is described as 90 rows all the same, and readers paint the missing rows differently; nor is data
+checked against `/K` (one-dimensional or mixed coding when `/K` is 0 or more). As for the image, check the data
+when you decode it.
 
 A page that is not of this form gives `{ ok: false, pageIndex, reason, detail? }`. `reason` is one of the words
 below; `detail` is present only where the reason has more to say. Both are fixed words, never text from the file.
