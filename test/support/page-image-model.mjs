@@ -208,11 +208,12 @@ export function oracle(model, options = {}) {
   const painted = []; // {name, obj, ctm}
   let unsure = null;
   const flat = [];
-  for (const i of partsIn) {
+  for (let at = 0; at < partsIn.length; at++) {
+    const i = partsIn[at];
     const toks = tokenise(m.parts[i].text);
-    // A part other than the last must end its comments itself: joined with the next part, an open comment
-    // takes in the start of that part.
-    if (toks && toks.open && i < m.parts.length - 1) return no('a comment left open at the end of a part that is not the last');
+    // A part other than the last (in the order /Contents lists them) must end its comments itself: joined with
+    // the next part, an open comment takes in the start of that part.
+    if (toks && toks.open && at < partsIn.length - 1) return no('a comment left open at the end of a part that is not the last');
     if (!toks) return no('a token outside the form');
     toks.forEach((t) => flat.push({ t }));
     flat.push({ t: { t: 'end' } });
