@@ -46,8 +46,9 @@ Any other page is not an error: the call resolves to `{ ok: false, reason }`. Th
     refusal `NO_PAGE`.
   - `limits?: Partial<Limits>` and `signal?: AbortSignal`: as for `open`. Damage, limits, the time limit and an
     abort reject with `PdfToolsError`, with the same codes as `open`. A content stream of the page whose
-    compressed data is damaged (cut off, not Flate data, or not exactly one whole zlib stream, for example
-    followed by other bytes) is damage like any other: the call rejects with `DAMAGED`.
+    compressed data is damaged (cut off, not Flate data, or not exactly one whole zlib stream followed by at most
+    one end of line, for example followed by any other bytes) is damage like any other: the call rejects with
+    `DAMAGED`.
 
 An encrypted file is refused (`ENCRYPTED`), not opened; there is no password option.
 
