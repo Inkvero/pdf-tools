@@ -148,6 +148,21 @@ export function fixtures() {
   add('ok-edge-outset-1pt', 'accepted', 'every edge of the picture exactly 1 pt outside the box', ed(X, (m) => drawText(m, wrapQ(draw(602, 842, -1, -1)))), 'ok');
   add('ok-cropbox-larger-than-media', 'accepted', '/CropBox 0.5 pt larger than the media box on the left; the picture on the media box', ed(X, (m) => (m.page.CropBox = '[-0.5 0 600 840]')), 'ok');
 
+  // A stencil mask with a /CropBox 0.25 to 1 pt inside the media box, the picture on the /CropBox.
+  for (const kind of ['ccitt', 'raw']) {
+    for (const inset of [0.25, 0.5, 1]) {
+      for (const where of ['one-edge', 'all-edges']) {
+        const c = where === 'one-edge' ? [inset, 0, 600, 840] : [inset, inset, 600 - inset, 840 - inset];
+        const m = ed(X, (mm) => {
+          mm.page.CropBox = `[${c.join(' ')}]`;
+          drawText(mm, wrapQ(draw(c[2] - c[0], c[3] - c[1], c[0], c[1])));
+          withMask(mm, kind);
+        });
+        add(`ok-mask-${kind}-cropbox-${inset}-${where}`, 'accepted', `a ${kind} stencil mask; /CropBox ${inset} pt inside the media box on ${where === 'one-edge' ? 'one edge' : 'every edge'}, the picture on the /CropBox`, m, 'ok');
+      }
+    }
+  }
+
   // One picture edge at 0.99, 1.00 and 1.01 pt from the view, moved in or out, on each side; the view is the
   // media box, or a /CropBox 1 pt inside it.
   for (const [vname, crop, view] of [['media', null, [0, 0, 600, 840]], ['cropbox', '[1 1 599 839]', [1, 1, 599, 839]]]) {
