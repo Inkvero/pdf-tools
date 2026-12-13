@@ -146,7 +146,6 @@ export function fixtures() {
   add('ok-userunit-1', 'accepted', '/UserUnit 1', ed(A, (m) => (m.page.UserUnit = '1')), 'ok');
   add('ok-edge-inset-1pt', 'accepted', 'every edge of the picture exactly 1 pt inside the box', ed(X, (m) => drawText(m, wrapQ(draw(598, 838, 1, 1)))), 'ok');
   add('ok-edge-outset-1pt', 'accepted', 'every edge of the picture exactly 1 pt outside the box', ed(X, (m) => drawText(m, wrapQ(draw(602, 842, -1, -1)))), 'ok');
-  add('ok-cropbox-larger-than-media', 'accepted', '/CropBox 0.5 pt larger than the media box on the left; the picture on the media box', ed(X, (m) => (m.page.CropBox = '[-0.5 0 600 840]')), 'ok');
 
   // A stencil mask with a /CropBox 0.25 to 1 pt inside the media box, the picture on the /CropBox.
   for (const kind of ['ccitt', 'raw']) {
@@ -607,6 +606,74 @@ export function fixtures() {
   two('mask-bad-and-second-mask', 'a mask with /Decode, then a second mask', ed(A, (m) => { withMask(m, 'ccitt'); m.objs.mask.dict.Decode = '[1 0]'; lastPart(m).text += draw(10, 10, 5, 5, 'Mk0'); }), R('OTHER_CONTENT'));
   keep(0);
 
+  // ===== the bounds on numbers: one file on each side of every bound =====================================
+  // /Rotate: quarter turns within one whole turn either way.
+  add('ok-rotate-minus-360', 'accepted', '/Rotate -360 is 0', ed(A, (m) => (m.page.Rotate = '-360')), 'ok');
+  add('ok-rotate-minus-270', 'accepted', '/Rotate -270 is 90', ed(A, (m) => (m.page.Rotate = '-270')), 'ok');
+  for (const r of ['450', '-450', '720', '2147483970', '-2147483790']) add(`rotate-beyond-a-turn-${r}`, 'refusal', `/Rotate ${r}`, ed(A, (m) => (m.page.Rotate = r)), OC);
+  add('rotate-beyond-a-turn-over-inherited', 'refusal', '/Rotate 2147484060 on the page, /Rotate 90 on the node above', ed(A, (m) => { m.pagesDict.Rotate = '90'; m.page.Rotate = '2147484060'; }), OC);
+
+  // The media box: every number within 14,400 either way, both sides from 3 to 14,400.
+  const sizedPage = (media, crop, picture) => ed(X, (m) => { m.page.MediaBox = media; if (crop) m.page.CropBox = crop; drawText(m, `q ${picture} cm /Im0 Do Q`); });
+  add('ok-mediabox-side-3', 'accepted', 'a page 3 pt wide and high', sizedPage('[0 0 3 3]', null, '3 0 0 3 0 0'), 'ok');
+  add('ok-mediabox-side-14400', 'accepted', 'a page 14,400 pt wide and high', sizedPage('[0 0 14400 14400]', null, '14400 0 0 14400 0 0'), 'ok');
+  add('ok-mediabox-from-minus-14400', 'accepted', 'a media box from -14,400 to 0', sizedPage('[-14400 -14400 0 0]', null, '14400 0 0 14400 -14400 -14400'), 'ok');
+  add('mediabox-side-under-3', 'refusal', 'a page 2.99 pt wide', sizedPage('[0 0 2.99 3]', null, '2.99 0 0 3 0 0'), OC);
+  add('mediabox-side-under-3-sliver', 'refusal', 'a page 2 pt wide and high, the picture a sliver in its middle', sizedPage('[0 0 2 2]', null, '0.000000001 0 0 0.000000001 1 1'), OC);
+  add('mediabox-side-over-14400', 'refusal', 'a page 14,400.01 pt wide', sizedPage('[0 0 14400.01 14400]', null, '14400.01 0 0 14400 0 0'), OC);
+  add('mediabox-number-over-14400', 'refusal', 'a media box of 600 x 840 pt that begins at 14,000', sizedPage('[14000 0 14600 840]', null, '600 0 0 840 14000 0'), OC);
+  add('mediabox-number-beyond-32-bits', 'refusal', 'a media box of 600 x 840 pt that begins at 4,294,967,296', sizedPage('[4294967296 0 4294967896 840]', null, '600 0 0 840 4294967296 0'), OC);
+
+  // The crop box: within the media box on every edge, and itself at least 3 pt wide and high.
+  add('ok-cropbox-corners-swapped', 'accepted', '/CropBox equal to the media box, written from the upper right corner', ed(X, (m) => (m.page.CropBox = '[600 840 0 0]')), 'ok');
+  add('ok-cropbox-side-3', 'accepted', 'a page of 5 pt with a /CropBox of 3 pt', sizedPage('[0 0 5 5]', '[1 1 4 4]', '3 0 0 3 1 1'), 'ok');
+  add('cropbox-larger-than-media', 'refusal', '/CropBox 0.5 pt beyond the media box on the left', ed(X, (m) => (m.page.CropBox = '[-0.5 0 600 840]')), R('NOT_WHOLE_PAGE'));
+  add('cropbox-beyond-media-by-0.001', 'refusal', '/CropBox 0.001 pt beyond the media box on the right', ed(X, (m) => (m.page.CropBox = '[0 0 600.001 840]')), R('NOT_WHOLE_PAGE'));
+  for (const [id, crop, picture] of [['x', '[-1 0 599.02 840]', '599.03 0 0 840 0 0'], ['y', '[0 -1 600 839.02]', '600 0 0 839.03 0 0'], ['xy', '[-1 -1 599.02 839.02]', '599.03 0 0 839.03 0 0']]) {
+    add(`cropbox-longer-than-media-${id}`, 'refusal', `/CropBox ${crop}: beyond the media box on one side, inside on the other, the picture on what the two share`, sizedPage('[0 0 600 840]', crop, picture), R('NOT_WHOLE_PAGE'));
+  }
+  add('cropbox-without-width', 'refusal', 'a /CropBox without width', ed(X, (m) => (m.page.CropBox = '[0.5 0 0.5 840]')), R('NOT_WHOLE_PAGE'));
+  add('cropbox-side-under-3', 'refusal', 'a page of 4 pt with a /CropBox of 2 pt', sizedPage('[0 0 4 4]', '[1 1 3 3]', '2 0 0 2 1 1'), R('NOT_WHOLE_PAGE'));
+
+  // The matrices of the content: scales and moves within 100,000, no turn or skew on the way, also one undone.
+  const painted = (text) => ed(X, (m) => drawText(m, text));
+  add('ok-cm-scale-100000', 'accepted', 'a scale of 100,000, then the picture at 0.006 x 0.0084', painted('q 100000 0 0 100000 0 0 cm 0.006 0 0 0.0084 0 0 cm /Im0 Do Q'), 'ok');
+  add('ok-cm-scale-0.00001', 'accepted', 'a scale of 0.00001, one of 100,000, then the picture', painted('q 0.00001 0 0 0.00001 0 0 cm 100000 0 0 100000 0 0 cm 600 0 0 840 0 0 cm /Im0 Do Q'), 'ok');
+  add('ok-cm-move-100000', 'accepted', 'a move of 100,000 and back', painted('q 1 0 0 1 100000 -100000 cm 1 0 0 1 -100000 100000 cm 600 0 0 840 0 0 cm /Im0 Do Q'), 'ok');
+  add('ok-cm-mirrored-twice', 'accepted', 'a mirror and a mirror back', painted('q -1 0 0 1 600 0 cm -1 0 0 1 600 0 cm 600 0 0 840 0 0 cm /Im0 Do Q'), 'ok');
+  add('ok-cm-rotated-then-restored', 'accepted', 'a turned matrix inside q and Q, then the picture', painted('q 0 1 -1 0 0 0 cm Q q 600 0 0 840 0 0 cm /Im0 Do Q'), 'ok');
+  add('ok-clip-numbers-100000', 'accepted', 'a clip rectangle with numbers of 100,000', painted('q -50000 -50000 100000 100000 re W n 600 0 0 840 0 0 cm /Im0 Do Q'), 'ok');
+  add('matrix-scale-100001', 'refusal', 'a scale of 100,001, then the picture scaled back', painted('q 100001 0 0 100000 0 0 cm 0.006 0 0 0.0084 0 0 cm /Im0 Do Q'), R('NOT_WHOLE_PAGE'));
+  add('matrix-scale-0.000009', 'refusal', 'a scale of 0.000009 on the way', painted('q 0.000009 0 0 0.00001 0 0 cm 100000 0 0 100000 0 0 cm 600 0 0 840 0 0 cm /Im0 Do Q'), R('NOT_WHOLE_PAGE'));
+  add('matrix-scale-product-over-bound', 'refusal', 'two scales of 1,000 on the way (1,000,000 together)', painted('q 1000 0 0 1000 0 0 cm 1000 0 0 1000 0 0 cm 0.0006 0 0 0.00084 0 0 cm /Im0 Do Q'), R('NOT_WHOLE_PAGE'));
+  add('matrix-move-100001', 'refusal', 'a move of 100,001 and back', painted('q 1 0 0 1 100001 0 cm 1 0 0 1 -100001 0 cm 600 0 0 840 0 0 cm /Im0 Do Q'), R('NOT_WHOLE_PAGE'));
+  add('matrix-cancelling-far-out', 'refusal', 'a scale of 10^31, two moves that cancel, written differently, and the scale back', painted('q 10000000000000000000000000000000 0 0 10000000000000000000000000000000 0 0 cm 1 0 0 1 0.3 0 cm 1 0 0 1 -0.2999999999999999999 0 cm 0.00000000000000000000000000006 0 0 0.000000000000000000000000000084 0 0 cm /Im0 Do Q'), R('NOT_WHOLE_PAGE'));
+  add('matrix-turned-and-back', 'refusal', 'a quarter turn and the turn back, then the picture', painted('q 0 1 -1 0 0 0 cm 0 -1 1 0 0 0 cm 600 0 0 840 0 0 cm /Im0 Do Q'), R('NOT_WHOLE_PAGE'));
+  add('matrix-skewed-and-back', 'refusal', 'a skew and the skew back, then the picture', painted('q 1 0 0.5 1 0 0 cm 1 0 -0.5 1 0 0 cm 600 0 0 840 0 0 cm /Im0 Do Q'), R('NOT_WHOLE_PAGE'));
+  add('clip-number-100001', 'refusal', 'a clip rectangle with a number of 100,001', painted('q -50000 -50000 100001 100000 re W n 600 0 0 840 0 0 cm /Im0 Do Q'), R('NOT_WHOLE_PAGE'));
+  add('clip-under-matrix-over-bound', 'refusal', 'a clip set under a scale of 100,001, the picture after the scale back', painted('q 100001 0 0 100001 0 0 cm 0 0 1 1 re W n 0.00001 0 0 0.00001 0 0 cm 599.994 0 0 839.9916 0 0 cm /Im0 Do Q'), R('NOT_WHOLE_PAGE'));
+
+  // The stencil mask: under the caps of the image; the parameters of its filter in a closed form.
+  add('ok-mask-at-the-caps', 'accepted', 'a G4 stencil mask of 20,000 x 2,000 (the side cap and 40,000,000 pixels)', withMask(A(), 'ccitt', 20000, 2000), 'ok');
+  add('ok-mask-g4-rows-and-switches', 'accepted', 'a G4 stencil mask with /K, /Columns, /Rows and switches', ed(maskBase, (m) => (m.objs.mask.dict.DecodeParms = '<< /K -1 /Columns 64 /Rows 90 /BlackIs1 false /EndOfBlock true >>')), 'ok');
+  add('ok-mask-flate-empty-parms', 'accepted', 'a /FlateDecode stencil mask with an empty /DecodeParms', ed(A, (m) => { withMask(m, 'raw'); m.objs.mask.dict.Filter = '/FlateDecode'; m.objs.mask.dict.DecodeParms = '<< >>'; m.objs.mask.data = deflateSync(m.objs.mask.data); }), 'ok');
+  const maskSized = (w, h) => ed(A, (m) => { withMask(m, 'raw'); Object.assign(m.objs.mask.dict, { Width: w, Height: h }); });
+  add('mask-side-20001', 'refusal', 'a stencil mask 20,001 wide', maskSized('20001', '16'), R('OTHER_CONTENT'));
+  add('mask-height-20001', 'refusal', 'a stencil mask 20,001 high', maskSized('16', '20001'), R('OTHER_CONTENT'));
+  add('mask-pixels-over-40mp', 'refusal', 'a stencil mask of 8,000 x 5,001', maskSized('8000', '5001'), R('OTHER_CONTENT'));
+  add('mask-pixels-beyond-31-bits', 'refusal', 'a stencil mask of 46,341 x 46,341 (2^31 pixels and more)', maskSized('46341', '46341'), R('OTHER_CONTENT'));
+  add('mask-width-beyond-32-bits', 'refusal', 'a stencil mask 3,000,000,000 wide', maskSized('3000000000', '64'), R('OTHER_CONTENT'));
+  const maskParms = (parms, f) => ed(maskBase, (m) => { m.objs.mask.dict.DecodeParms = parms; f?.(m); });
+  for (const [id, desc, parms] of [
+    ['k-real', '/K -1.0', '<< /K -1.0 /Columns 64 >>'], ['k-minus-2', '/K -2', '<< /K -2 /Columns 64 >>'], ['k-20001', '/K 20001', '<< /K 20001 /Columns 64 >>'],
+    ['columns-real', '/Columns 64.0', '<< /K -1 /Columns 64.0 >>'], ['columns-0', '/Columns 0', '<< /K -1 /Columns 0 >>'], ['columns-20001', '/Columns 20001', '<< /K -1 /Columns 20001 >>'],
+    ['columns-beyond-32-bits', '/Columns 4294967360', '<< /K -1 /Columns 4294967360 >>'], ['rows-negative', '/Rows -1', '<< /K -1 /Columns 64 /Rows -1 >>'], ['rows-20001', '/Rows 20001', '<< /K -1 /Columns 64 /Rows 20001 >>'],
+    ['switch-number', '/BlackIs1 1', '<< /K -1 /Columns 64 /BlackIs1 1 >>'], ['other-key', '/DamagedRowsBeforeError 1', '<< /K -1 /Columns 64 /DamagedRowsBeforeError 1 >>'], ['array', 'an array', '[ << /K -1 /Columns 64 >> ]'],
+  ]) add(`mask-parms-${id}`, 'refusal', `a G4 stencil mask with /DecodeParms ${desc}`, maskParms(parms), R('OTHER_CONTENT'));
+  add('mask-parms-on-flate', 'refusal', 'a /FlateDecode stencil mask with /DecodeParms /Predictor 12', ed(A, (m) => { withMask(m, 'raw'); Object.assign(m.objs.mask.dict, { Filter: '/FlateDecode', DecodeParms: '<< /Predictor 12 /Columns 8 >>' }); m.objs.mask.data = deflateSync(m.objs.mask.data); }), R('OTHER_CONTENT'));
+  add('mask-parms-without-filter', 'refusal', 'a stencil mask without a filter, with /DecodeParms /K -1', ed(A, (m) => { withMask(m, 'raw'); m.objs.mask.dict.DecodeParms = '<< /K -1 >>'; }), R('OTHER_CONTENT'));
+  add('mask-under-matrix-turned-and-back', 'refusal', 'a stencil mask under a matrix turned and turned back', ed(A, (m) => { withMask(m); lastPart(m).text = lastPart(m).text.replace('200 0 0 300 50 60 cm', '0 1 -1 0 0 0 cm 0 -1 1 0 0 0 cm 200 0 0 300 50 60 cm'); }), R('OTHER_CONTENT'));
+
   // ===== reason and detail for every refusal (the documented order of checks) =======================
   const SPEC = [
     [/^objstm-text-operator$/, ['OTHER_CONTENT', 'text']],
@@ -637,13 +704,13 @@ export function fixtures() {
     [/^order-(cropbox-and-content-filter)$/, ['NOT_WHOLE_PAGE', 'crop-box']],
     [/^order-content-filter-and-text$|^order-first-bad-filter/, ['OTHER_CONTENT', 'content-filter']],
     [/^order-content-limits-and-filter$|^order-first-over-cap/, ['OTHER_CONTENT', 'content-limits']],
-    [/^cm-(flipped|rotated|skewed)|^no-cm$|^edge-|^order-(bad-placement|placement)/, ['NOT_WHOLE_PAGE', 'placement']],
+    [/^cm-(flipped|rotated|skewed)|^no-cm$|^edge-|^matrix-|^order-(bad-placement|placement)/, ['NOT_WHOLE_PAGE', 'placement']],
     [/^string-|^hex-string$|^array-operand$|^dictionary-operand$|^unknown-operator-|^comment-open-|^w-without-re$|^cm-|^do-number-operand$|^ri-|^g-out-of-range$|^number-form-|^name-with-escape$|^empty-name$|^vertical-tab$|^operand-split/, ['OTHER_CONTENT', 'operators']],
     [/^cropbox-/, ['NOT_WHOLE_PAGE', 'crop-box']],
     [/^mediabox-|^rotate-bad-on-page/, ['OTHER_CONTENT', 'page-keys']],
     [/^clip-/, ['NOT_WHOLE_PAGE', 'clip']],
     [/^order-placement-and-clip$/, ['NOT_WHOLE_PAGE', 'placement']],
-    [/^rotate-(45|real|name)$|^page-key-|^userunit-2$|^order-(page-key|annots-and-rotate|no-page-and-bad)/, ['OTHER_CONTENT', 'page-keys']],
+    [/^rotate-(45|real|name)$|^rotate-beyond-a-turn-|^page-key-|^userunit-2$|^order-(page-key|annots-and-rotate|no-page-and-bad)/, ['OTHER_CONTENT', 'page-keys']],
     [/^annots-/, ['OTHER_CONTENT', 'annotations']],
     [/^page-index-past-last/, ['NO_PAGE']],
     [/^encrypted|^order-encrypted/, ['ENCRYPTED']],

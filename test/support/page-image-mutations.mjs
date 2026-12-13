@@ -56,13 +56,13 @@ const insertAt = (parts, idx, r, text) => {
   parts[at] = text + ' ' + parts[at];
   return at;
 };
-const MATRICES = ['1 0 0 1 0 0', '2 0 0 2 0 0', '0.5 0 0 0.5 0 0', '1 0 0 -1 0 0', '-1 0 0 1 0 0', '0 1 -1 0 0 0', '0 1 1 0 0 0', '1 0 0.5 1 0 0', '1 0.5 0 1 0 0', '1 0 0 1 1 1', '1 0 0 1 1.5 0', '1 0 0 1 -1 -1', '1 0 0 1 0 1.001', '0 0 0 0 0 0', '1 0 0 1 100 100', '600 0 0 840 0 0'];
+const MATRICES = ['1 0 0 1 0 0', '2 0 0 2 0 0', '0.5 0 0 0.5 0 0', '1 0 0 -1 0 0', '-1 0 0 1 0 0', '0 1 -1 0 0 0', '0 1 1 0 0 0', '1 0 0.5 1 0 0', '1 0.5 0 1 0 0', '1 0 0 1 1 1', '1 0 0 1 1.5 0', '1 0 0 1 -1 -1', '1 0 0 1 0 1.001', '0 0 0 0 0 0', '1 0 0 1 100 100', '600 0 0 840 0 0', '0 -1 1 0 0 0', '1 0 -0.5 1 0 0', '100000 0 0 100000 0 0', '0.00001 0 0 0.00001 0 0', '100001 0 0 100001 0 0', '0.000009 0 0 0.000009 0 0', '1 0 0 1 100000 0', '1 0 0 1 -100001 0'];
 const PAGE_KEYS = {
   Annots: ['[ ]', '[]', '[@thumb]'],
-  CropBox: ['[0 0 600 840]', '[10 10 590 830]', '[0 0 595.2 841.68]', '[1 1 599 839]', '[1.5 0 600 840]', '[0 0 0 0]'],
+  CropBox: ['[0 0 600 840]', '[10 10 590 830]', '[0 0 595.2 841.68]', '[1 1 599 839]', '[1.5 0 600 840]', '[0 0 0 0]', '[-0.5 0 600 840]', '[-1 0 599.02 840]', '[0 -1 600 839.02]', '[0.5 0 0.5 840]', '[600 840 0 0]'],
   UserUnit: ['1', '2', '1.0', '0.5'],
-  Rotate: ['0', '90', '180', '270', '45', '360', '-90', '90.0', '/R', '450'],
-  AA: ['<< >>'], OC: ['<< >>'], Group: ['<< /S /Transparency >>'], Trans: ['<< /S /Wipe >>'], Metadata: ['@thumb'], PieceInfo: ['<< >>'], LastModified: ['(D:2026)'], B: ['[ ]'], Dur: ['3'], ID: ['(x)'], PZ: ['1'], Tabs: ['/S'], StructParents: ['0'], BleedBox: ['[0 0 1 1]'], TrimBox: ['[0 0 1 1]'], ArtBox: ['[0 0 1 1]'], Foo: ['1'], Contents2: ['1'], Thumb: ['@image', '@thumb'], MediaBox: ['[0 0 600 840]', '[0 0 595.2 841.68]', '[0 0 1 1]', '[600 840 0 0]', '[0 0 600 840 1]', '[0 0]', '[0 0 0 840]'],
+  Rotate: ['0', '90', '180', '270', '45', '360', '-90', '90.0', '/R', '450', '-360', '-450', '720', '2147483970', '-2147483790', '4294967386'],
+  AA: ['<< >>'], OC: ['<< >>'], Group: ['<< /S /Transparency >>'], Trans: ['<< /S /Wipe >>'], Metadata: ['@thumb'], PieceInfo: ['<< >>'], LastModified: ['(D:2026)'], B: ['[ ]'], Dur: ['3'], ID: ['(x)'], PZ: ['1'], Tabs: ['/S'], StructParents: ['0'], BleedBox: ['[0 0 1 1]'], TrimBox: ['[0 0 1 1]'], ArtBox: ['[0 0 1 1]'], Foo: ['1'], Contents2: ['1'], Thumb: ['@image', '@thumb'], MediaBox: ['[0 0 600 840]', '[0 0 595.2 841.68]', '[0 0 1 1]', '[600 840 0 0]', '[0 0 600 840 1]', '[0 0]', '[0 0 0 840]', '[0 0 3 3]', '[0 0 2 2]', '[0 0 14400 14400]', '[0 0 14401 840]', '[14000 0 14600 840]', '[4294967296 0 4294967896 840]'],
 };
 const IMAGE_KEYS = {
   OC: ['<< /Type /OCG >>'], Decode: ['[1 0 1 0 1 0]', '[0 1]'], SMask: ['@thumb'], Mask: ['[0 10]', '@thumb'], ImageMask: ['true', 'false'], Interpolate: ['true', 'false'], Intent: ['/Perceptual', '/Foo'], Name: ['/Im0', '(x)'], Alternates: ['[ ]'], SMaskInData: ['1'], OPI: ['<< >>'], ID: ['(x)'],
@@ -145,6 +145,9 @@ const MUTATORS = {
   swapImage: (m, r) => { const [w, h] = r.pick([[40, 56], [1, 1], [64, 88], [8, 8], [20000, 2000]]); const cs = r.pick(['gray', 'rgb', 'icc1', 'icc3']); const small = w * h < 100000; if (small) setImage(m, w, h, cs); else { m.objs.image.dict.Width = String(w); m.objs.image.dict.Height = String(h); } if (!small) return `image dictionary ${w} x ${h} (JPEG left small)`; return `image ${w} x ${h} ${cs}`; },
   addMask: (m, r) => { const kind = r.pick(['ccitt', 'raw']); m.objs.mask = maskObj(64, 90, kind); const [x, y, w, h] = r.pick([[50, 60, 200, 300], [0, 0, 600, 840], [-5, 0, 50, 50], [500, 700, 200, 200], [10, 10, 1, 1]]); const g = r.pick(['', '0.016 g ', '2 g ']); m.resources.XObject.Mk0 = '@mask'; const t = `q ${g}${w} 0 0 ${h} ${x} ${y} cm /Mk0 Do Q`; if (r.chance(0.2)) { m.parts[m.parts.length - 1].text = t + ' ' + m.parts[m.parts.length - 1].text; return 'mask painted first'; } m.parts[m.parts.length - 1].text += ' ' + t; if (r.chance(0.3)) m.objs.mask.dict = { ...m.objs.mask.dict, ...r.pick([{ Decode: '[1 0]' }, { BitsPerComponent: '8' }, { Filter: '/FooDecode' }, { Filter: '[/CCITTFaxDecode]' }, { ColorSpace: '/DeviceGray' }, { Interpolate: 'true' }, { SMask: '@thumb' }]) }; return `mask ${kind} at ${x} ${y} ${w} ${h}`; },
   maskFilter: (m, r) => { if (!m.objs.mask) return 'no mask'; m.objs.mask.dict.Filter = r.pick(['/CCITTFaxDecode', '/FlateDecode', '/JBIG2Decode', '/RunLengthDecode', '/LZWDecode', '/DCTDecode', '/FooDecode', '[/FlateDecode /CCITTFaxDecode]']); return `mask filter ${m.objs.mask.dict.Filter}`; },
+  // the size of the mask and the parameters of its filter, at and past the bounds (the data is left as it is)
+  maskSize: (m, r) => { if (!m.objs.mask) return 'no mask'; const [w, h] = r.pick([['20000', '2000'], ['20001', '16'], ['8000', '5001'], ['46341', '46341'], ['3000000000', '64'], ['64', '90'], ['100000', '100000']]); Object.assign(m.objs.mask.dict, { Width: w, Height: h }); return `mask ${w} x ${h}`; },
+  maskParms: (m, r) => { if (!m.objs.mask) return 'no mask'; const v = r.pick(['<< /K -1 /Columns 64 >>', '<< /K -1 /Columns 64 /Rows 90 >>', '<< /K 0 /Columns 64 /BlackIs1 true >>', '<< >>', '<< /K -1.0 /Columns 64 >>', '<< /K -1 /Columns 64.0 >>', '<< /K -1 /Columns 4294967360 >>', '<< /K -2 /Columns 64 >>', '<< /Columns 20001 >>', '<< /K -1 /Rows -1 >>', '<< /BlackIs1 1 >>', '<< /Predictor 12 >>', '[ << /K -1 /Columns 64 >> ]', null]); if (v === null) delete m.objs.mask.dict.DecodeParms; else m.objs.mask.dict.DecodeParms = v; return `mask parameters ${v}`; },
   encrypt: (m) => { m.encrypt = true; return 'encrypt'; },
   toggleLayout: (m, r) => { if (r.chance(0.5)) { m.contentsArray = !m.contentsArray; return `contents array ${m.contentsArray}`; } m.resourcesInline = !m.resourcesInline; return `resources inline ${m.resourcesInline}`; },
   parent: (m, r) => { const v = r.pick(['@pages', '2 0 R', '@resources', '@image', '@page', '99 0 R', '<< /Type /Pages /Rotate 90 >>', 'null', null]); if (r.chance(0.2)) { m.pagesDict.Parent = v ?? '@page'; return `/Parent ${m.pagesDict.Parent} on the root`; } if (v === null) delete m.page.Parent; else m.page.Parent = v; return `page /Parent ${v ?? 'removed'}`; },
@@ -175,7 +178,7 @@ const WEIGHTS = { largeString: 0.4, damage: 1, encrypt: 0.3, manyParts: 1.5, swa
 const NAMES_W = Object.keys(MUTATORS).flatMap((k) => Array(Math.round((WEIGHTS[k] ?? 3) * 10)).fill(k));
 
 /** Accepted fixtures that are not bases: the large one, and two added later (so that a seed keeps naming the same mutants). */
-const LEFT_OUT = new Set(['ok-size-40mp', 'ok-image-data-cut', 'ok-metadata-stream-damaged', 'ok-content-flate-then-lf', 'ok-content-flate-then-cr', 'ok-content-flate-then-crlf', 'ok-content-flate-length-takes-line-end']);
+const LEFT_OUT = new Set(['ok-mask-at-the-caps', 'ok-mediabox-side-14400', 'ok-mediabox-from-minus-14400', 'ok-size-40mp', 'ok-image-data-cut', 'ok-metadata-stream-damaged', 'ok-content-flate-then-lf', 'ok-content-flate-then-cr', 'ok-content-flate-then-crlf', 'ok-content-flate-length-takes-line-end']);
 
 let POOL;
 /** The accepted fixtures the mutants start from (without the 40 MP one). */
