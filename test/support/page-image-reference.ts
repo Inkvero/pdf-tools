@@ -930,7 +930,10 @@ function readContents(doc: Doc, v: Value | undefined): Uint8Array[] {
         return stop('DAMAGED', 'content that is not one whole zlib stream');
       }
       if (d.length > room) return other('content-limits', 'decoded content over 65,536 bytes');
-      if (used !== raw.length) stop('DAMAGED', 'bytes after the end of the content\'s zlib stream');
+      // After the stream, at most the one end of line a /Length takes in when it counts the line end before
+      // `endstream` (writers do that; every reader stops at the end of the zlib stream or skips white space).
+      const tail = latin1(raw, used, raw.length);
+      if (tail !== '' && tail !== '\n' && tail !== '\r' && tail !== '\r\n') stop('DAMAGED', 'bytes after the end of the content\'s zlib stream');
     }
     decoded += d.length;
     if (decoded > CAPS.decodedContentBytes) other('content-limits', 'decoded content over 65,536 bytes');
