@@ -115,7 +115,7 @@ The checks run in this fixed order and the first that fails gives the answer, so
 | 12 | the image's filter is not exactly `/DCTDecode` | `UNSUPPORTED_FILTER` | `'JBIG2Decode'`, `'JPXDecode'`, `'CCITTFaxDecode'`, `'FlateDecode'`, `'LZWDecode'`, `'RunLengthDecode'`, `'other'`; `'filter-chain'` when `/DCTDecode` is in a chain |
 | 13 | the image dictionary has a key outside the accepted ones, decode parameters, a bit depth other than 8, a colour space other than `/DeviceGray`, `/DeviceRGB` or `/ICCBased` with `/N` 1 or 3, or a width or height that is not a direct integer | `UNSUPPORTED_IMAGE` | |
 | 14 | a side outside 1 to 20,000 pixels, or more than 40,000,000 pixels | `TOO_LARGE` | |
-| 15 | the image is not placed axis-aligned and unflipped with every edge within 1 pt of the media box | `NOT_WHOLE_PAGE` | `'placement'` |
+| 15 | the image is not placed axis-aligned and unflipped, or is not within 1 pt, on every edge, of what a reader shows (the crop box where the page has one, cut to the media box, else the media box) | `NOT_WHOLE_PAGE` | `'placement'` |
 | 15 | a clip in force does not contain the image rectangle | `NOT_WHOLE_PAGE` | `'clip'` |
 | 16 | the stencil mask is not a 1-bit `/ImageMask` with the accepted keys, has a `/Decode`, has an unknown filter, or is placed outside the page or not axis-aligned | `OTHER_CONTENT` | `'images'` |
 | 17 | the content ends and no image was painted | `NO_IMAGE` | |

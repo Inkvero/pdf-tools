@@ -86,7 +86,7 @@ if (page.ok) {
 
 The form is narrow on purpose: one revision, no encryption, content made only of `q`, `Q`, `cm`, clips, `ri`, `g`
 and `Do`, one 8-bit `/DCTDecode` image in `/DeviceGray`, `/DeviceRGB` or an ICC colour space of one or three
-components, placed over the media box to within 1 pt, and at most one stencil mask. Everything else is refused with a
+components, placed to within 1 pt of what a reader shows of the page (the crop box, cut to the media box, else the media box), and at most one stencil mask. Everything else is refused with a
 reason, and the file is never "repaired" into the form. [docs/api.md](docs/api.md) lists every reason and `detail`
 in the order the checks run.
 
