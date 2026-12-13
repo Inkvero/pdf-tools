@@ -520,7 +520,7 @@ export class PageReading {
   }
 
   /**
-   * Exactly one whole zlib stream (and nothing after it), inflated into at most `room` bytes (what the cap on the decoded content leaves), and
+   * Exactly one whole zlib stream (and at most one end of line after it), inflated into at most `room` bytes (what the cap on the decoded content leaves), and
    * within the limits of the call. The input is bounded by the cap on the stored content.
    */
   private inflate(data: Uint8Array, room: number): Uint8Array {
@@ -541,9 +541,12 @@ export class PageReading {
       throw damaged('compressed data');
     }
     if (out.length > most) return over();
-    // Exactly one whole zlib stream: bytes after its end are data readers treat differently (some stop there,
-    // some go on, some give up on the stream).
-    if (read !== data.length) throw damaged('compressed data');
+    // Exactly one whole zlib stream, and after it at most the one end of line (CR, LF or CR LF) a /Length takes
+    // in when it counts the line end before `endstream`. Any other byte after the stream is data readers treat
+    // differently (some stop at the end of the stream, some go on, some give up on it).
+    const rest = data.length - read;
+    const endOfLine = (rest === 1 && (data[read] === 0x0a || data[read] === 0x0d)) || (rest === 2 && data[read] === 0x0d && data[read + 1] === 0x0a);
+    if (rest !== 0 && !endOfLine) throw damaged('compressed data');
     this.work.inflate(out.length);
     return out;
   }

@@ -426,6 +426,13 @@ export function fixtures() {
 
   // ===== compressed content that is not exactly one whole zlib stream ====================================
   add('content-flate-trailing-bytes', 'error', 'two bytes after the end of the content\'s zlib stream', ed(A, (m) => (m.parts[1].filter = 'FlateTail')), THROWS('DAMAGED'));
+  for (const [id, key, what] of [['lf', 'FlateLF', 'LF'], ['cr', 'FlateCR', 'CR'], ['crlf', 'FlateCRLF', 'CR LF']]) {
+    add(`ok-content-flate-then-${id}`, 'accepted', `one end of line (${what}) after the content's zlib stream, inside /Length`, ed(A, (m) => (m.parts[1].filter = key)), 'ok');
+  }
+  add('ok-content-flate-length-takes-line-end', 'accepted', 'a /Length one longer than the compressed content: it takes in the line end before endstream', ed(A, (m) => (m.parts[1].length = 1)), 'ok');
+  add('content-flate-then-two-line-ends', 'error', 'two ends of line after the content\'s zlib stream', ed(A, (m) => (m.parts[1].filter = 'FlateLFLF')), THROWS('DAMAGED'));
+  add('content-flate-then-space', 'error', 'a space after the content\'s zlib stream', ed(A, (m) => (m.parts[1].filter = 'FlateSP')), THROWS('DAMAGED'));
+  add('content-flate-then-lf-and-length-takes-line-end', 'error', 'an end of line after the zlib stream and a /Length that takes in one more', ed(A, (m) => { m.parts[1].filter = 'FlateLF'; m.parts[1].length = 1; }), THROWS('DAMAGED'));
   add('content-flate-cut', 'error', 'the content\'s zlib stream cut off before its end', ed(A, (m) => (m.parts[1].filter = 'FlateCut')), THROWS('DAMAGED'));
 
   // ===== more than one revision =========================================================================

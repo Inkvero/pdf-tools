@@ -37,7 +37,7 @@ const OPERATORS = ['q', 'Q', 'cm', 'Do', 're', 'W', 'n', 'ri', 'g', 'BT', 'ET', 
 const JUNK = ['(a)', '(a\\)b)', '<41>', '<<', '>>', '[1', ']', '[1 2 3]', '<< /A 1 >>', 'BI', 'ID', 'EI', '%c', '{', '}', '\x0b', '\xff', '\x00', '#', '1e3', '--1', '.', '+', '5.', '.5', '+3', '-.5'];
 const NAMES = ['Im0', 'Mk0', 'Fm0', 'Zz9', 'Perceptual', 'Saturation', 'Bogus', 'Im#30', 'Im1', 'Thumb', 'x'];
 const NUMS = ['0', '1', '-1', '0.5', '1.5', '2', '1e3', '--1', '.5', '5.', '+3', '1.001', '0.999', '1000000000', '0.' + '0'.repeat(40) + '1', '595.2', '841.68', '600', '840', '64', '88', '-0.0'];
-const FILTERS = [null, 'Flate', 'ASCIIHex', 'A85', 'LZW', 'RunLength', ['A85', 'Flate'], ['Flate', 'Flate'], 'FlAbbrev', ['Flate'], 'FlateTail', 'FlateCut'];
+const FILTERS = [null, 'Flate', 'ASCIIHex', 'A85', 'LZW', 'RunLength', ['A85', 'Flate'], ['Flate', 'Flate'], 'FlAbbrev', ['Flate'], 'FlateTail', 'FlateCut', 'FlateLF', 'FlateCR', 'FlateCRLF', 'FlateLFLF', 'FlateSP'];
 
 const splitTok = (text) => text.split(/(\s+)/); // tokens at even indices, separators at odd
 const tokIdx = (parts) => parts.map((_, i) => i).filter((i) => i % 2 === 0 && parts[i] !== '');
@@ -135,7 +135,7 @@ const WEIGHTS = { largeString: 0.4, damage: 1, encrypt: 0.3, manyParts: 1.5, swa
 const NAMES_W = Object.keys(MUTATORS).flatMap((k) => Array(Math.round((WEIGHTS[k] ?? 3) * 10)).fill(k));
 
 /** Accepted fixtures that are not bases: the large one, and two added later (so that a seed keeps naming the same mutants). */
-const LEFT_OUT = new Set(['ok-size-40mp', 'ok-image-data-cut', 'ok-metadata-stream-damaged']);
+const LEFT_OUT = new Set(['ok-size-40mp', 'ok-image-data-cut', 'ok-metadata-stream-damaged', 'ok-content-flate-then-lf', 'ok-content-flate-then-cr', 'ok-content-flate-then-crlf', 'ok-content-flate-length-takes-line-end']);
 
 let POOL;
 /** The accepted fixtures the mutants start from (without the 40 MP one). */

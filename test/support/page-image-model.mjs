@@ -167,9 +167,11 @@ export function oracle(model, options = {}) {
     const p = m.parts[i];
     if (p.dict && Object.keys(p.dict).length) return no('DecodeParms or other keys on a content part');
     const f = p.filter == null ? [] : Array.isArray(p.filter) ? p.filter : [p.filter];
-    if (f.length > 1 || (f.length === 1 && f[0] !== 'Flate')) return no('content filter (or compressed data that is not one whole stream)');
-    // (A /Length that takes in the end of line after the compressed data leaves a byte after the zlib stream.)
-    if (f.length === 1 && p.length === 1) return no('a byte after the compressed data');
+    // One /FlateDecode, its data one whole zlib stream, and after it at most one end of line: what the writer's
+    // filter adds, and the line end a /Length one longer takes in.
+    const TAILS = { Flate: '', FlateLF: '\n', FlateCR: '\r', FlateCRLF: '\r\n' };
+    if (f.length > 1 || (f.length === 1 && !(f[0] in TAILS))) return no('content filter (or compressed data that is not one whole stream)');
+    if (f.length === 1 && !['', '\n', '\r', '\r\n'].includes(TAILS[f[0]] + (p.length === 1 ? '\n' : ''))) return no('more than one end of line after the compressed data');
     decoded += Buffer.byteLength(p.text, 'latin1');
     encodedBytes += encodePart(p).data.length;
   }

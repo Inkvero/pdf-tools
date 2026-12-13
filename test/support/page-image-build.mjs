@@ -166,6 +166,12 @@ const FILTERS = {
   // one whole zlib stream followed by two more bytes; a zlib stream without its last five bytes
   FlateTail: ['/FlateDecode', (d) => Buffer.concat([deflateSync(d), Buffer.from('xy')])],
   FlateCut: ['/FlateDecode', (d) => deflateSync(d).subarray(0, -5)],
+  // one whole zlib stream followed by an end of line, by two, by a space
+  FlateLF: ['/FlateDecode', (d) => Buffer.concat([deflateSync(d), Buffer.from('\n')])],
+  FlateCR: ['/FlateDecode', (d) => Buffer.concat([deflateSync(d), Buffer.from('\r')])],
+  FlateCRLF: ['/FlateDecode', (d) => Buffer.concat([deflateSync(d), Buffer.from('\r\n')])],
+  FlateLFLF: ['/FlateDecode', (d) => Buffer.concat([deflateSync(d), Buffer.from('\n\n')])],
+  FlateSP: ['/FlateDecode', (d) => Buffer.concat([deflateSync(d), Buffer.from(' ')])],
   FlAbbrev: ['/Fl', (d) => deflateSync(d)],
   ASCIIHex: ['/ASCIIHexDecode', asciiHex],
   A85: ['/ASCII85Decode', ascii85],
