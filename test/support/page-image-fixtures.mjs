@@ -138,6 +138,9 @@ export function fixtures() {
   add('ok-fractional-box-ri', 'accepted', '`ri` with a fractional Letter-size box, ICC N 3, /Interpolate and /Intent on the image', fractional(), 'ok');
   add('ok-icc-n1', 'accepted', 'ICCBased N 1', ed(A, (m) => setImage(m, 40, 56, 'icc1')), 'ok');
   add('ok-icc-n3', 'accepted', 'ICCBased N 3', ed(A, (m) => setImage(m, 40, 56, 'icc3')), 'ok');
+  add('ok-icc-n1-no-alternate', 'accepted', 'ICCBased N 1, the profile without /Alternate', ed(A, (m) => { setImage(m, 40, 56, 'icc1'); delete m.objs.icc.dict.Alternate; }), 'ok');
+  add('ok-icc-n3-no-alternate', 'accepted', 'ICCBased N 3, the profile without /Alternate', ed(A, (m) => { setImage(m, 40, 56, 'icc3'); delete m.objs.icc.dict.Alternate; }), 'ok');
+  add('ok-icc-profile-not-compressed', 'accepted', 'ICCBased N 3, the profile stream without a filter', ed(A, (m) => { setImage(m, 40, 56, 'icc3'); m.objs.icc.flate = false; }), 'ok');
   add('ok-device-gray', 'accepted', 'DeviceGray', ed(A, (m) => setImage(m, 40, 56, 'gray')), 'ok');
   add('ok-length-indirect', 'accepted', 'indirect /Length on the image and on the content parts', ed(A, (m) => {
     m.objs.image.length = 'indirect';
@@ -379,6 +382,50 @@ export function fixtures() {
   add('image-icc-n2', 'refusal', 'ICCBased with /N 2', ed(A, (m) => { setImage(m, 40, 56, 'icc3'); m.objs.icc.dict.N = '2'; }), UI);
   add('image-icc-n-indirect', 'refusal', 'ICCBased with /N as a reference', ed(A, (m) => { setImage(m, 40, 56, 'icc3'); m.objs.five = { plain: '3' }; m.objs.icc.dict.N = '@five'; }), UI);
   add('image-icc-missing', 'refusal', 'ICCBased referring to nothing', ed(A, (m) => imgDict(m, { ColorSpace: '[/ICCBased 99 0 R]' })), R('UNSUPPORTED_IMAGE', 'NOT_SINGLE_READING'));
+  // The profile's dictionary in a closed form: /N, /Length, /Filter (none or /FlateDecode), and /Alternate only as
+  // the device space of as many components. A reader without the profile paints with the alternate.
+  const icc = (cs, f) => ed(A, (m) => { setImage(m, 40, 56, cs); f(m.objs.icc, m); });
+  add('image-icc-n4-alternate-cmyk', 'refusal', 'ICCBased with /N 4 and /Alternate /DeviceCMYK', ed(A, (m) => { setImage(m, 40, 56, 'icc3'); m.objs.icc = iccObj(4); m.objs.icc.dict.Alternate = '/DeviceCMYK'; }), UI);
+  add('image-icc-alternate-indexed', 'refusal', 'ICCBased N 1 whose /Alternate is an Indexed space of one white entry', icc('icc1', (o) => { o.dict.Alternate = '[/Indexed /DeviceGray 0 <ff>]'; }), UI);
+  add('image-icc-alternate-lab', 'refusal', 'ICCBased N 3 whose /Alternate is a Lab space', icc('icc3', (o) => { o.dict.Alternate = '[/Lab << /WhitePoint [0.9505 1 1.089] >>]'; }), UI);
+  add('image-icc-alternate-calgray', 'refusal', 'ICCBased N 1 whose /Alternate is a CalGray space', icc('icc1', (o) => { o.dict.Alternate = '[/CalGray << /WhitePoint [0.9505 1 1.089] /Gamma 4 >>]'; }), UI);
+  add('image-icc-alternate-rgb-for-n1', 'refusal', 'ICCBased N 1 with /Alternate /DeviceRGB', icc('icc1', (o) => { o.dict.Alternate = '/DeviceRGB'; }), UI);
+  add('image-icc-alternate-gray-for-n3', 'refusal', 'ICCBased N 3 with /Alternate /DeviceGray', icc('icc3', (o) => { o.dict.Alternate = '/DeviceGray'; }), UI);
+  add('image-icc-alternate-cmyk-for-n3', 'refusal', 'ICCBased N 3 with /Alternate /DeviceCMYK', icc('icc3', (o) => { o.dict.Alternate = '/DeviceCMYK'; }), UI);
+  add('image-icc-alternate-by-reference', 'refusal', 'ICCBased N 3 with /Alternate as a reference to /DeviceRGB', icc('icc3', (o, m) => { m.objs.alt = { plain: '/DeviceRGB' }; o.dict.Alternate = '@alt'; }), UI);
+  add('image-icc-alternate-in-array', 'refusal', 'ICCBased N 3 with /Alternate [/DeviceRGB]', icc('icc3', (o) => { o.dict.Alternate = '[/DeviceRGB]'; }), UI);
+  add('image-icc-alternate-null', 'refusal', 'ICCBased N 3 with /Alternate null', icc('icc3', (o) => { o.dict.Alternate = 'null'; }), UI);
+  add('image-icc-alternate-icc', 'refusal', 'ICCBased N 3 whose /Alternate is the ICCBased space itself', icc('icc3', (o) => { o.dict.Alternate = '[/ICCBased @icc]'; }), UI);
+  add('image-icc-range', 'refusal', 'ICCBased N 3 with /Range', icc('icc3', (o) => { o.dict.Range = '[0 1 0 1 0 1]'; }), UI);
+  add('image-icc-metadata', 'refusal', 'ICCBased N 3 with /Metadata on the profile', icc('icc3', (o) => { o.dict.Metadata = '@thumb'; }), UI);
+  add('image-icc-decodeparms', 'refusal', 'ICCBased N 3 with an empty /DecodeParms on the profile', icc('icc3', (o) => { o.dict.DecodeParms = '<< >>'; }), UI);
+  add('image-icc-key-unknown', 'refusal', 'ICCBased N 3 with an unknown key on the profile', icc('icc3', (o) => { o.dict.Name = '/P'; }), UI);
+  add('image-icc-filter-in-array', 'refusal', 'ICCBased N 3, the profile with /Filter [/FlateDecode]', icc('icc3', (o) => { o.data = deflateSync(o.data); o.flate = false; o.dict.Filter = '[/FlateDecode]'; }), UI);
+  add('image-icc-filter-abbreviation', 'refusal', 'ICCBased N 3, the profile with /Filter /Fl', icc('icc3', (o) => { o.data = deflateSync(o.data); o.flate = false; o.dict.Filter = '/Fl'; }), UI);
+  add('image-icc-filter-other', 'refusal', 'ICCBased N 3, the profile with /Filter /ASCIIHexDecode', icc('icc3', (o) => { o.data = Buffer.from(Buffer.from(o.data).toString('hex') + '>', 'latin1'); o.flate = false; o.dict.Filter = '/ASCIIHexDecode'; }), UI);
+  add('image-icc-filter-by-reference', 'refusal', 'ICCBased N 3, the profile with /Filter as a reference to /FlateDecode', icc('icc3', (o, m) => { m.objs.fl = { plain: '/FlateDecode' }; o.data = deflateSync(o.data); o.flate = false; o.dict.Filter = '@fl'; }), UI);
+  // The page's resources hold no /ColorSpace: an entry there can give a device space another meaning
+  // (/DefaultGray, /DefaultRGB, /DefaultCMYK), which one reader applies and another does not.
+  const spaces = (base, value, f) => ed(base, (m) => { m.resources.ColorSpace = value; if (f) f(m); });
+  add('image-resources-default-rgb', 'refusal', '/DefaultRGB /DeviceGray in the resources, the image in /DeviceRGB', spaces(A, { DefaultRGB: '/DeviceGray' }), UI);
+  add('image-resources-default-rgb-cmyk', 'refusal', '/DefaultRGB /DeviceCMYK in the resources', spaces(A, { DefaultRGB: '/DeviceCMYK' }), UI);
+  add('image-resources-default-rgb-indexed', 'refusal', '/DefaultRGB an Indexed space in the resources', spaces(A, { DefaultRGB: '[/Indexed /DeviceRGB 0 <ff0000>]' }), UI);
+  add('image-resources-default-rgb-same', 'refusal', '/DefaultRGB /DeviceRGB in the resources', spaces(A, { DefaultRGB: '/DeviceRGB' }), UI);
+  add('image-resources-default-gray', 'refusal', '/DefaultGray in the resources, the image in /DeviceGray', spaces(A, { DefaultGray: '[/Indexed /DeviceRGB 0 <ff0000>]' }, (m) => setImage(m, 40, 56, 'gray')), UI);
+  add('image-resources-default-gray-mask-fill', 'refusal', '/DefaultGray in the resources of a page with `g` and a stencil mask', spaces(() => withMask(A(), 'raw'), { DefaultGray: '[/Indexed /DeviceRGB 0 <ff0000>]' }), UI);
+  add('image-resources-default-cmyk', 'refusal', '/DefaultCMYK in the resources', spaces(A, { DefaultCMYK: '/DeviceGray' }), UI);
+  add('image-resources-default-rgb-icc-image', 'refusal', '/DefaultRGB in the resources, the image in an ICC space', spaces(A, { DefaultRGB: '/DeviceGray' }, (m) => setImage(m, 40, 56, 'icc3')), UI);
+  add('image-resources-default-rgb-inherited', 'refusal', '/DefaultRGB in resources the page inherits', spaces(A, { DefaultRGB: '/DeviceGray' }, (m) => { m.pagesDict.Resources = m.page.Resources; delete m.page.Resources; }), UI);
+  add('image-resources-default-rgb-inline', 'refusal', '/DefaultRGB in resources written inside the page dictionary', spaces(A, { DefaultRGB: '/DeviceGray' }, (m) => (m.resourcesInline = true)), UI);
+  add('image-resources-colorspace-by-reference', 'refusal', 'the resources /ColorSpace a reference to a dictionary with /DefaultRGB', spaces(A, '@spaces', (m) => { m.objs.spaces = { plain: '<< /DefaultRGB /DeviceGray >>' }; }), UI);
+  add('image-resources-colorspace-by-escape', 'refusal', 'the resources /ColorSpace written with a #xx escape', ed(A, (m) => { m.resources['Color#53pace'] = { DefaultRGB: '/DeviceGray' }; }), UI);
+  add('image-resources-colorspace-other-name', 'refusal', 'a resources /ColorSpace with a named space the content never uses', spaces(A, { Cs1: '/DeviceRGB' }), UI);
+  add('image-resources-colorspace-empty', 'refusal', 'an empty resources /ColorSpace', spaces(A, '<< >>'), UI);
+  add('image-resources-colorspace-null', 'refusal', 'a resources /ColorSpace that is null', spaces(A, 'null'), UI);
+  add('image-resources-colorspace-not-a-dictionary', 'refusal', 'a resources /ColorSpace that is a number', spaces(A, '7'), UI);
+  add('order-filter-and-resources-colorspace', 'refusal', 'an image filter outside the form and /DefaultRGB in the resources: the filter is the answer', spaces(A, { DefaultRGB: '/DeviceGray' }, (m) => imgDict(m, { Filter: '/JPXDecode' })), R('UNSUPPORTED_FILTER'));
+  add('order-image-resources-colorspace-and-size', 'refusal', '/DefaultRGB in the resources and an image over the size cap: the resources are the answer', spaces(A, { DefaultRGB: '/DeviceGray' }, (m) => imgDict(m, { Width: '20001' })), UI);
+  add('order-image-resources-colorspace-and-icc-missing', 'refusal', '/DefaultRGB in the resources and an ICC profile that is not there: the resources are the answer', spaces(A, { DefaultRGB: '/DeviceGray' }, (m) => imgDict(m, { ColorSpace: '[/ICCBased 99 0 R]' })), UI);
   add('image-cmyk', 'refusal', 'DeviceCMYK (N 4)', ed(A, (m) => imgDict(m, { ColorSpace: '/DeviceCMYK' })), UI);
   add('image-indexed', 'refusal', 'an Indexed colour space', ed(A, (m) => imgDict(m, { ColorSpace: '[/Indexed /DeviceRGB 1 <000000ffffff>]' })), UI);
   add('image-colorspace-missing', 'refusal', 'no /ColorSpace', ed(A, (m) => dropKey(m.objs.image.dict, 'ColorSpace')), UI);
@@ -773,16 +820,16 @@ export function fixtures() {
     [/^image-(width|height)-(0|negative|20001)$|^image-height-20001$|^image-pixels-over-40mp$|^order-size-and-placement$/, ['TOO_LARGE']],
     [/^image-subtype-form$/, ['OTHER_CONTENT', 'operators']],
     [/^image-imagemask$|^mask-|^order-mask-/, ['OTHER_CONTENT', 'images']],
-    [/^image-|^order-image-keys-and-size$/, ['UNSUPPORTED_IMAGE']],
+    [/^image-|^order-image-keys-and-size$|^order-image-resources-/, ['UNSUPPORTED_IMAGE']],
   ];
   const FILTER_DETAIL = [
-    [/^image-filter-jpx$|^objstm-image-filter-jpx$|^order-filter-and-image-keys$/, 'JPXDecode'], [/^image-filter-jbig2$/, 'JBIG2Decode'], [/^image-filter-flate(-cut)?$/, 'FlateDecode'],
+    [/^image-filter-jpx$|^objstm-image-filter-jpx$|^order-filter-and-(image-keys|resources-colorspace)$/, 'JPXDecode'], [/^image-filter-jbig2$/, 'JBIG2Decode'], [/^image-filter-flate(-cut)?$/, 'FlateDecode'],
     [/^image-filter-ccitt$/, 'CCITTFaxDecode'], [/^image-filter-lzw$/, 'LZWDecode'], [/^image-filter-runlength$/, 'RunLengthDecode'],
     [/^image-filter-(dct-abbreviation|none|other)$/, 'other'], [/^image-filter-chain/, 'filter-chain'],
   ];
   // Files outside the shape the oracle reads (damaged or repaired files, a bad /Length object, a # escape in a
   // resource name): the oracle answers ORACLE_UNSURE; the library must still refuse them, so they are not mutation bases.
-  const UNSURE = new Set(['name-with-escape', 'resources-key-twice-by-escape', 'repaired-startxref', 'repaired-xref-junk', 'repaired-no-xref', 'repaired-bad-offsets', 'length-ref-to-string', 'large-string-length']);
+  const UNSURE = new Set(['name-with-escape', 'image-resources-colorspace-by-escape', 'resources-key-twice-by-escape', 'repaired-startxref', 'repaired-xref-junk', 'repaired-no-xref', 'repaired-bad-offsets', 'length-ref-to-string', 'large-string-length']);
   for (const f of list) {
     if (UNSURE.has(f.id)) f.oracleUnsure = true;
     if (f.group === 'objstm') f.noByteOracle = true;

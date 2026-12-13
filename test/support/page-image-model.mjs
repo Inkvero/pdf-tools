@@ -23,6 +23,9 @@ export const CAPS = { decoded: 65536, encoded: 262144, operators: 64, depth: 8, 
 // 100,000 and a move up to 100,000. /Rotate: one whole turn either way.
 export const BOUNDS = { box: 14400, side: 3, matrix: 100000, turn: 360 };
 const FAX_NUMBERS = { K: -1, Columns: 1, Rows: 0 };
+const PROFILE_KEYS = new Set(['N', 'Filter', 'Alternate']);
+/** A name as readers take it: `#xx` is the character with that code. */
+const unescaped = (name) => name.replace(/#([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
 const FAX_SWITCHES = new Set(['BlackIs1', 'EndOfLine', 'EncodedByteAlign', 'EndOfBlock']);
 
 const NUM = /^[+-]?(\d+(\.\d*)?|\.\d+)$/;
@@ -348,6 +351,8 @@ export function oracle(model, options = {}) {
   const w = Number(d.Width);
   const h = Number(d.Height);
   if (w < 1 || h < 1 || w > CAPS.maxDim || h > CAPS.maxDim || w * h > CAPS.pixels) return no('size caps');
+  // the resources name no colour space: a default one there changes what a device space means to some readers
+  if (res && typeof res === 'object' && Object.keys(res).some((k) => unescaped(k) === 'ColorSpace')) return no('a /ColorSpace in the resources');
   let components;
   let colorSpace;
   if (d.ColorSpace === '/DeviceGray') [components, colorSpace] = [1, 'DeviceGray'];
@@ -357,6 +362,11 @@ export function oracle(model, options = {}) {
     const icc = c && m.objs[c[1]];
     if (!icc || icc.data === undefined) return no('colour space');
     if (!/^[13]$/.test(icc.dict.N ?? '')) return no('ICC N');
+    // the profile's dictionary: /N, the filter (none, or /FlateDecode) and the alternate (none, or the device
+    // space of as many components); the writer adds /Length, and /Filter /FlateDecode when it compresses
+    for (const k of Object.keys(icc.dict)) if (!PROFILE_KEYS.has(k)) return no('ICC profile key ' + k);
+    if (!icc.flate && icc.dict.Filter !== undefined && icc.dict.Filter !== '/FlateDecode') return no('ICC profile filter');
+    if (icc.dict.Alternate !== undefined && icc.dict.Alternate !== (icc.dict.N === '1' ? '/DeviceGray' : '/DeviceRGB')) return no('ICC alternate');
     [components, colorSpace] = [Number(icc.dict.N), 'ICCBased'];
   }
   // the JPEG's own frame header says what the dictionary says (readers that go by one or the other then agree)

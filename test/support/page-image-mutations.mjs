@@ -10,6 +10,7 @@
 // The classes: operators, operands, nesting, clip, CTM, an extra `Do`, references, page keys, image keys, boxes,
 // a /Contents array of 0 to 1,000 parts, filters, lengths, damage, and a large string by reference.
 
+import { deflateSync } from 'node:zlib';
 import { buildPdf, maskObj, setImage } from './page-image-build.mjs';
 import { fixtures, progressive, sofAt } from './page-image-fixtures.mjs';
 import { oracle } from './page-image-model.mjs';
@@ -166,6 +167,38 @@ const MUTATORS = {
     if (what === 6) { d[at + 1] = r.pick([0xc1, 0xc2, 0xc3, 0xc9]); o.data = d; return `frame marker ${d[at + 1].toString(16)}`; }
     if (what === 7) { o.data = progressive(d); return 'a progressive JPEG'; }
     o.data = Buffer.concat([d.subarray(0, at), d.subarray(at + frame().length)]); return 'no frame header';
+  },
+  // a /ColorSpace entry in the page's resources: default colour spaces, a named space, an empty dictionary
+  resourceSpaces: (m, r) => {
+    if (typeof m.resources !== 'object') return 'resources not a dictionary of the model';
+    if ('ColorSpace' in m.resources && r.chance(0.3)) { delete m.resources.ColorSpace; return 'drop the resources /ColorSpace'; }
+    const space = r.pick(['/DeviceGray', '/DeviceRGB', '/DeviceCMYK', '[/Indexed /DeviceRGB 0 <ff0000>]', '[/CalRGB << /WhitePoint [0.9505 1 1.089] >>]', '[/ICCBased @icc]']);
+    const v = r.pick([{ DefaultRGB: space }, { DefaultGray: space }, { DefaultCMYK: space }, { DefaultRGB: space, DefaultGray: space }, { Cs1: space }, '<< >>', 'null', '7']);
+    m.resources.ColorSpace = v;
+    return `resources /ColorSpace ${typeof v === 'string' ? v : `<< ${Object.entries(v).map(([k, x]) => `/${k} ${x}`).join(' ')} >>`}`;
+  },
+  // the dictionary of the ICC profile: its alternate, its filter, other keys
+  iccProfile: (m, r) => {
+    if (!m.objs.icc || m.objs.icc.data === undefined) { const d = m.objs.image && m.objs.image.dict; if (!d || !/^\d+$/.test(d.Width ?? '') || !/^\d+$/.test(d.Height ?? '') || Number(d.Width) * Number(d.Height) > 100000) return 'no image to give a profile'; setImage(m, Number(d.Width), Number(d.Height), r.pick(['icc1', 'icc3'])); }
+    const o = m.objs.icc;
+    const what = r.int(4);
+    if (what === 0) {
+      const v = r.pick(['/DeviceGray', '/DeviceRGB', '/DeviceCMYK', '[/Indexed /DeviceGray 0 <ff>]', '[/Indexed /DeviceRGB 0 <ffffff>]', '[/Lab << /WhitePoint [0.9505 1 1.089] >>]', '[/CalGray << /WhitePoint [0.9505 1 1.089] /Gamma 4 >>]', '[/DeviceRGB]', '[/ICCBased @icc]', 'null', '/Pattern', null]);
+      if (v === null) delete o.dict.Alternate; else o.dict.Alternate = v;
+      return `profile /Alternate ${v ?? 'removed'}`;
+    }
+    if (what === 1) {
+      const f = r.pick(['none', '/FlateDecode', '[/FlateDecode]', '/Fl', '/ASCIIHexDecode', '/LZWDecode', 'null']);
+      o.flate = false;
+      delete o.dict.Filter;
+      if (f === 'none') return 'profile without a filter';
+      o.data = f === '/ASCIIHexDecode' ? Buffer.from(Buffer.from(o.data).toString('hex') + '>', 'latin1') : f === '/LZWDecode' || f === 'null' ? Buffer.from(o.data) : deflateSync(Buffer.from(o.data));
+      o.dict.Filter = f;
+      return `profile /Filter ${f}`;
+    }
+    if (what === 2) { const [k, v] = r.pick([['Range', '[0 1 0 1 0 1]'], ['Range', '[0 1]'], ['Metadata', '@thumb'], ['DecodeParms', '<< >>'], ['DecodeParms', '<< /Predictor 12 /Columns 4 >>'], ['Name', '/P'], ['Type', '/ICC'], ['Intent', '/Perceptual'], ['DL', '132']]); o.dict[k] = v; return `profile /${k} ${v}`; }
+    o.dict.N = r.pick(['1', '3', '4', '2', '0', '3.0']);
+    return `profile /N ${o.dict.N}`;
   },
   encrypt: (m) => { m.encrypt = true; return 'encrypt'; },
   toggleLayout: (m, r) => { if (r.chance(0.5)) { m.contentsArray = !m.contentsArray; return `contents array ${m.contentsArray}`; } m.resourcesInline = !m.resourcesInline; return `resources inline ${m.resourcesInline}`; },

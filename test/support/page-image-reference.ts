@@ -1116,7 +1116,7 @@ function jpegFrame(b: Uint8Array, start: number, end: number): { bits: number; h
 }
 
 /** Steps 12 to 14. */
-function checkImage(doc: Doc, dict: Map<string, Value>): { width: number; height: number; components: 1 | 3;
+function checkImage(doc: Doc, dict: Map<string, Value>, resources: Map<string, Value> | undefined): { width: number; height: number; components: 1 | 3;
   colorSpace: 'DeviceGray' | 'DeviceRGB' | 'ICCBased' } {
   checkImageFilter(doc, dict);
   for (const k of dict.keys()) if (!IMAGE_KEYS.has(k)) stop('UNSUPPORTED_IMAGE', 'an image key outside the list');
@@ -1126,6 +1126,9 @@ function checkImage(doc: Doc, dict: Map<string, Value>): { width: number; height
   }
   const bpc = doc.resolve(dict.get('BitsPerComponent'));
   if (!bpc || bpc.t !== 'num' || !bpc.int || bpc.v !== 8) stop('UNSUPPORTED_IMAGE', 'bits per component not 8');
+  // The resources name no colour space at all: /DefaultGray, /DefaultRGB or /DefaultCMYK there replace a device
+  // space for poppler (GfxState.cc, GfxColorSpace::parse) and for no part of pdf.js.
+  if (resources?.has('ColorSpace')) stop('UNSUPPORTED_IMAGE', 'a /ColorSpace entry in the resources');
   const cs = doc.resolve(dict.get('ColorSpace'));
   let components: 1 | 3;
   let colorSpace: 'DeviceGray' | 'DeviceRGB' | 'ICCBased';
@@ -1137,6 +1140,17 @@ function checkImage(doc: Doc, dict: Map<string, Value>): { width: number; height
     const n = icc.dict.get('N');
     if (!n || n.t !== 'num' || !n.int || (n.v !== 1 && n.v !== 3)) {
       return stop('UNSUPPORTED_IMAGE', 'ICCBased /N not a direct 1 or 3');
+    }
+    // The profile's own dictionary, closed: pdf.js without its ICC engine paints with a fitting /Alternate, poppler
+    // with the profile when it reads it. Only the device space of as many components is an alternate that says nothing new.
+    for (const k of icc.dict.keys()) {
+      if (k !== 'N' && k !== 'Length' && k !== 'Filter' && k !== 'Alternate') stop('UNSUPPORTED_IMAGE', 'a key of the ICC profile outside the list');
+    }
+    const pf = icc.dict.get('Filter');
+    if (pf !== undefined && !(pf.t === 'name' && pf.v === 'FlateDecode')) stop('UNSUPPORTED_IMAGE', 'a filter of the ICC profile other than /FlateDecode');
+    const alt = icc.dict.get('Alternate');
+    if (alt !== undefined && !(alt.t === 'name' && alt.v === (n.v === 1 ? 'DeviceGray' : 'DeviceRGB'))) {
+      stop('UNSUPPORTED_IMAGE', 'an /Alternate of the ICC profile that is not its device space');
     }
     [components, colorSpace] = [n.v as 1 | 3, 'ICCBased'];
   } else return stop('UNSUPPORTED_IMAGE', 'a colour space outside the list');
@@ -1237,8 +1251,10 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
   for (const r of leaf.path) doc.def(r);
   // The way up must be the way down: every node on it names, by a reference, the node it was reached from.
   for (const r of leaf.path) if (badParent.has(r.num)) stop('NOT_SINGLE_READING', '/Parent does not name the node above');
+  let resources: Map<string, Value> | undefined;
   const xobjects = (() => {
     const res = inh.resources === undefined ? undefined : doc.dictOf(inh.resources);
+    resources = res;
     // Resources that are there but are no dictionary: pdf.js stops at them and takes them for empty, poppler
     // goes on to what the node above has. The same for /XObject.
     if (inh.resources !== undefined && !res) stop('NOT_SINGLE_READING', '/Resources not a dictionary');
@@ -1408,7 +1424,7 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
           if (!isMask) {
             // Step 11, then 12 to 15. Any /ImageMask that is not `true` is a key outside the image list (13).
             if (image) stop('MORE_THAN_ONE_IMAGE', 'a second image painted');
-            const info = checkImage(doc, xo.dict);
+            const info = checkImage(doc, xo.dict, resources);
             // After the size caps: the JPEG's own frame must say what the dictionary says.
             const frame = jpegFrame(doc.b, xo.stream.dataStart, xo.stream.dataEnd);
             if (!frame || frame.bits !== 8 || frame.width !== info.width || frame.height !== info.height || frame.components !== info.components) {
