@@ -431,8 +431,11 @@ export class PageReading {
     return nearest;
   }
 
-  /** The page dictionary and its boxes. Returns the rotation and the media box. */
-  private page(nearest: Map<string, PdfDict>): { rotate: PageSize['rotate']; media: Rect } {
+  /**
+   * The page dictionary and its boxes. Returns the rotation, the media box and the view: what a reader shows of
+   * the page, the crop box where the page has one (as far as it lies in the media box), else the media box.
+   */
+  private page(nearest: Map<string, PdfDict>): { rotate: PageSize['rotate']; media: Rect; view: Rect } {
     const page = this.leaf.node;
     // (A short loop whatever the file holds: a key outside the list ends it, and a dictionary that repeats a key
     // was refused when it was read, so it runs no further than the list is long. The same for the keys of the
@@ -453,12 +456,15 @@ export class PageReading {
     // (A box without width or height is no box to readers: they fall back to a default page.)
     const media = this.box(nearest.get('MediaBox')?.get('MediaBox'));
     if (!media || !(media[2] > media[0]) || !(media[3] > media[1])) return refuse('OTHER_CONTENT', 'page-keys');
+    let view = media;
     const cropped = nearest.get('CropBox');
     if (cropped) {
       const crop = this.box(cropped.get('CropBox'));
       if (!crop || !near(crop, media)) return refuse('NOT_WHOLE_PAGE', 'crop-box');
+      // Readers show the crop box, cut to the media box. (Within 1 pt of the media box, it cannot miss it.)
+      view = [Math.max(crop[0], media[0]), Math.max(crop[1], media[1]), Math.min(crop[2], media[2]), Math.min(crop[3], media[3])];
     }
-    return { rotate, media };
+    return { rotate, media, view };
   }
 
   /**
@@ -630,7 +636,7 @@ export class PageReading {
    * The content, token by token: a small machine over the matrix, the clip and the images painted. The first
    * token outside the form is the answer, and nothing after it is read.
    */
-  *content(parts: Uint8Array[], xobjects: PdfDict | undefined, media: Rect): Generator<void, { image: ImageFound; mask: { width: number; height: number; filter: PageImageMaskFilter } | null }, void> {
+  *content(parts: Uint8Array[], xobjects: PdfDict | undefined, media: Rect, view: Rect): Generator<void, { image: ImageFound; mask: { width: number; height: number; filter: PageImageMaskFilter } | null }, void> {
     let operators = 0;
     const stack: GraphicsState[] = [];
     let state: GraphicsState = { ctm: [1, 0, 0, 1, 0, 0], clip: null, clipTurned: false };
@@ -742,10 +748,11 @@ export class PageReading {
             if (this.follow(dict.get('ImageMask')).value !== true) {
               if (image) return refuse('MORE_THAN_ONE_IMAGE');
               const found = yield* this.image(dict);
-              // Upright, not mirrored, and every edge within 1 pt of the media box's.
+              // Upright, not mirrored, and every edge within 1 pt of the edge of what a reader shows: the crop box
+              // where there is one, not the media box it may itself be 1 pt away from.
               if (c[1] !== 0 || c[2] !== 0 || !(c[0] > 0) || !(c[3] > 0)) return refuse('NOT_WHOLE_PAGE', 'placement');
               const placed: Rect = [c[4], c[5], c[4] + c[0], c[5] + c[3]];
-              if (!near(placed, media)) return refuse('NOT_WHOLE_PAGE', 'placement');
+              if (!near(placed, view)) return refuse('NOT_WHOLE_PAGE', 'placement');
               if (state.clipTurned || (state.clip && !contains(state.clip, placed))) return refuse('NOT_WHOLE_PAGE', 'clip');
               image = found;
             } else {
@@ -778,9 +785,9 @@ export class PageReading {
     try {
       const nearest = yield* this.way();
       const xobjects = this.xobjects(nearest);
-      const { rotate, media } = this.page(nearest);
+      const { rotate, media, view } = this.page(nearest);
       const parts = this.contents();
-      const { image, mask } = yield* this.content(parts, xobjects, media);
+      const { image, mask } = yield* this.content(parts, xobjects, media, view);
       return { ok: true, pageIndex, rotate, image: { width: image.width, height: image.height, components: image.components, colorSpace: image.colorSpace, filter: 'DCTDecode', data: image.data }, mask };
     } catch (error) {
       if (error instanceof Refused) return refusal(pageIndex, error.reason, error.detail);

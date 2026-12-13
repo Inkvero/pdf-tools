@@ -112,6 +112,29 @@ const MUTATORS = {
   pageKey: (m, r) => { const k = r.pick(Object.keys(PAGE_KEYS)); if (r.chance(0.2) && k in m.page) { delete m.page[k]; return `drop page key ${k}`; } const v = r.pick(PAGE_KEYS[k]); m.page[k] = v; return `page /${k} ${v}`; },
   imgKey: (m, r) => { const d = m.objs.image && m.objs.image.dict; if (!d) return 'no image'; const k = r.pick(Object.keys(IMAGE_KEYS)); if (r.chance(0.2) && k in d) { delete d[k]; return `drop image key ${k}`; } const v = r.pick(IMAGE_KEYS[k]); d[k] = v; return `image /${k} ${v}`; },
   box: (m, r) => { const key = r.pick(['MediaBox', 'CropBox']); const holder = key in m.page ? m.page : key in m.pagesDict ? m.pagesDict : m.page; const cur = (holder[key] ?? m.page.MediaBox ?? '[0 0 600 840]').replace(/[[\]]/g, '').trim().split(/\s+/).map(Number); if (cur.length !== 4 || cur.some(Number.isNaN)) return 'box not numbers'; const i = r.int(4); const delta = r.pick([0.5, -0.5, 1, -1, 1.001, -1.001, 2, -2, 100, -100]); cur[i] += delta; holder[key] = `[${cur.map((v) => +v.toFixed(4)).join(' ')}]`; return `${key} edge ${i} ${delta > 0 ? '+' : ''}${delta}`; },
+  cropFraction: (m, r) => {
+    // a crop box a fraction of a point off the media box on one to four edges; sometimes the image moved with it
+    const mb = (m.page.MediaBox ?? m.pagesDict.MediaBox ?? '').replace(/[[\]]/g, '').trim().split(/\s+/).map(Number);
+    if (mb.length !== 4 || mb.some(Number.isNaN)) return 'no media box of numbers';
+    const steps = [0.25, 0.5, 0.75, 0.99, 1, 1.01, 1.5, -0.25, -0.5, -0.99, -1, -1.01];
+    const d = [0, 0, 0, 0];
+    const edges = 1 + r.int(4);
+    for (let k = 0; k < edges; k++) d[r.int(4)] = r.pick(steps);
+    // positive: inwards
+    const crop = [mb[0] + d[0], mb[1] + d[1], mb[2] - d[2], mb[3] - d[3]].map((v) => +v.toFixed(4));
+    m.page.CropBox = `[${crop.join(' ')}]`;
+    let moved = '';
+    const dm = m.parts.length ? m.parts[m.parts.length - 1] : null;
+    const cm = dm && /(-?[\d.]+) 0 0 (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) cm/.exec(dm.text);
+    if (cm && r.chance(0.5)) {
+      const how = r.pick(['onto the crop box', 'past the crop box']);
+      const e = how === 'onto the crop box' ? 0 : r.pick([0.5, 0.99, 1, 1.01]);
+      const t = [crop[0] + e, crop[1] + e, crop[2] - e, crop[3] - e];
+      dm.text = dm.text.replace(cm[0], `${+(t[2] - t[0]).toFixed(4)} 0 0 ${+(t[3] - t[1]).toFixed(4)} ${+t[0].toFixed(4)} ${+t[1].toFixed(4)} cm`);
+      moved = `, the image ${how}${e ? ` by ${e}` : ''}`;
+    }
+    return `CropBox ${m.page.CropBox}${moved}`;
+  },
   ctmJitter: (m, r) => { const dm = m.parts.length ? m.parts[m.parts.length - 1] : null; if (!dm) return 'no part'; const parts = splitTok(dm.text); const ci = parts.findIndex((t, i) => i % 2 === 0 && t === 'cm'); if (ci < 0) return 'no cm'; let j = ci; const idx = []; while (j > 0 && idx.length < 6) { j -= 1; if (j % 2 === 0 && parts[j] !== '') idx.push(j); } const target = idx[r.int(idx.length)]; if (target === undefined || !/^[-+.\d]/.test(parts[target])) return 'cm operand not numeric'; const delta = r.pick([0.5, -0.5, 1, -1, 1.001, -1.001, 2, -2, 0.0001]); const old = parts[target]; parts[target] = String(+(Number(old) + delta).toFixed(4)); dm.text = parts.join(''); return `cm operand ${old} ${delta > 0 ? '+' : ''}${delta}`; },
   refs: (m, r) => { const which = r.int(5); if (which === 0) { m.page.Contents = r.pick(['99999 0 R', '[@c0 99999 0 R]', '@c0', '[@c1 @c0]', '[@c0 @c0]']); return `/Contents ${m.page.Contents}`; } if (which === 1) { const v = r.pick(['@thumb', '99999 0 R', '@c0']); m.resources.XObject.Im0 = v; return `/Im0 -> ${v}`; } if (which === 2) { m.page.Resources = r.pick(['99999 0 R', '<< >>', '<< /XObject << /Im0 @image >> >>']); return `page /Resources ${m.page.Resources}`; } if (which === 3) { m.resources.XObject = '<< >>'; return '/XObject empty'; } m.objs.image.dict.ColorSpace = r.pick(['[/ICCBased @thumb]', '[/ICCBased 99999 0 R]']); return `image colour space ${m.objs.image.dict.ColorSpace}`; },
   rotate: (m, r) => { m.page.Rotate = r.pick(PAGE_KEYS.Rotate); return `Rotate ${m.page.Rotate}`; },
@@ -148,7 +171,7 @@ const MUTATORS = {
   version: (m, r) => { m.version = r.pick(['1.0', '1.4', '1.7']); return `version ${m.version}`; },
 };
 // how often each mutator is picked (the big ones are rare)
-const WEIGHTS = { largeString: 0.4, damage: 1, encrypt: 0.3, manyParts: 1.5, swapImage: 1, version: 0.3, morePages: 0.6, parent: 1, tree: 2, shadowInherited: 1, comment: 3 };
+const WEIGHTS = { largeString: 0.4, damage: 1, encrypt: 0.3, manyParts: 1.5, swapImage: 1, version: 0.3, morePages: 0.6, parent: 1, tree: 2, shadowInherited: 1, comment: 3, cropFraction: 2 };
 const NAMES_W = Object.keys(MUTATORS).flatMap((k) => Array(Math.round((WEIGHTS[k] ?? 3) * 10)).fill(k));
 
 /** Accepted fixtures that are not bases: the large one, and two added later (so that a seed keeps naming the same mutants). */

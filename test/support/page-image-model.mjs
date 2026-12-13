@@ -137,12 +137,15 @@ export function oracle(model, options = {}) {
   if (!mb || mb.length !== 4) return no('MediaBox');
   const media = [Math.min(mb[0], mb[2]), Math.min(mb[1], mb[3]), Math.max(mb[0], mb[2]), Math.max(mb[1], mb[3])];
   if (!(media[2] > media[0] && media[3] > media[1])) return no('empty MediaBox');
+  let view = media;
   const cb = eff('CropBox');
   if (cb !== undefined) {
     const c = nums(cb);
     if (!c || c.length !== 4) return no('CropBox');
     const cc = [Math.min(c[0], c[2]), Math.min(c[1], c[3]), Math.max(c[0], c[2]), Math.max(c[1], c[3])];
     if (cc.some((v, i) => Math.abs(v - media[i]) > 1)) return no('CropBox differs');
+    // what a reader shows: the crop box, as far as it lies in the media box
+    view = [Math.max(cc[0], media[0]), Math.max(cc[1], media[1]), Math.min(cc[2], media[2]), Math.min(cc[3], media[3])];
   }
   let rotate = 0;
   const rt = eff('Rotate');
@@ -314,7 +317,7 @@ export function oracle(model, options = {}) {
   if (c[1] !== 0 || c[2] !== 0) return no('rotated or skewed');
   if (!(c[0] > 0 && c[3] > 0)) return no('flipped');
   const rect = [c[4], c[5], c[4] + c[0], c[5] + c[3]];
-  if (rect.some((v, i) => Math.abs(v - media[i]) > 1)) return no('edges off the page');
+  if (rect.some((v, i) => Math.abs(v - view[i]) > 1)) return no('edges more than 1 pt off what a reader shows');
   if (img.turned) return no('a clip in force set under a rotated or skewed matrix');
   if (img.clip && (img.clip[0] > rect[0] || img.clip[1] > rect[1] || img.clip[2] < rect[2] || img.clip[3] < rect[3])) return no('clip smaller than the image');
 
