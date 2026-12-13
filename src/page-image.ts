@@ -448,8 +448,9 @@ export class PageReading {
     let rotate: PageSize['rotate'] = 0;
     const turned = nearest.get('Rotate');
     if (turned) {
+      // Quarter turns, at most one whole turn either way: a number every reader holds, whatever it holds numbers in.
       const r = this.integer(turned, 'Rotate');
-      if (r === undefined || r % 90 !== 0) return refuse('OTHER_CONTENT', 'page-keys');
+      if (r === undefined || r % 90 !== 0 || r < -360 || r > 360) return refuse('OTHER_CONTENT', 'page-keys');
       rotate = (((r % 360) + 360) % 360) as PageSize['rotate'];
     }
     if (page.has('UserUnit') && this.follow(page.get('UserUnit')).value !== 1) return refuse('OTHER_CONTENT', 'page-keys');
