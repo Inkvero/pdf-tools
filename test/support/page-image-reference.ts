@@ -772,8 +772,13 @@ function findPage(doc: Doc, pageIndex: number): { catalog: { num: number; gen: n
       return 1;
     }
     seen.add(ref.num);
-    const node = doc.dictOf(ref as Value, false);
-    if (!node) return unsure('page tree node is not a dictionary');
+    // A kid that is a stream or no dictionary at all is no node: readers skip it, take it for a page, or give up.
+    const def = doc.def(ref, false);
+    if (def.stream || def.value.t !== 'dict') {
+      irregular.push('a kid that is no dictionary');
+      return 0;
+    }
+    const node = def.value.v;
     const par = node.get('Parent');
     // Readers inherit through /Parent; the walk comes through /Kids. A node whose /Parent is not a reference to
     // the node it was reached from (the root: any /Parent at all) is noted, and judged in step 6 if the page's
@@ -807,7 +812,11 @@ function findPage(doc: Doc, pageIndex: number): { catalog: { num: number; gen: n
     open.add(ref.num);
     let n = 0;
     for (const k of kids.v) {
-      if (k.t !== 'ref') unsure('a kid that is not a reference');
+      // A kid written in the array: pdf.js reads a page written there, poppler wants a reference.
+      if (k.t !== 'ref') {
+        irregular.push('a kid that is not a reference');
+        continue;
+      }
       n += walk(k as { num: number; gen: number }, ref, here, depth + 1, herePath);
     }
     open.delete(ref.num);
