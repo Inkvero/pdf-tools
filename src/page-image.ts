@@ -133,16 +133,21 @@ const text = (d: Uint8Array, from: number, to: number): string => Buffer.from(d.
  * The tokens of one content stream, one at a time. Strict: comments, white space, numbers written as
  * `[+-]digits[.digits]`, names of plain characters and words; a string, an array, a dictionary or any other byte
  * is a token outside the form. No call looks at more than `SCAN_STEP` bytes of white space and comments, and
- * none reads past the token it returns; a comment ends with its stream.
+ * none reads past the token it returns. A comment must end, with an end of line, in the stream it began in,
+ * unless that is the last stream: a reader that joins the streams reads on in the next as part of the comment,
+ * one that reads them apart does not, so a comment left open there is a token outside the form.
  */
 export class ContentScanner {
   private readonly data: Uint8Array;
   /** Where the next token is looked for. */
   at = 0;
   private comment = false;
+  /** Whether this is the last content stream of the page. */
+  private readonly last: boolean;
 
-  constructor(data: Uint8Array) {
+  constructor(data: Uint8Array, last: boolean) {
     this.data = data;
+    this.last = last;
   }
 
   next(): Token {
@@ -152,7 +157,7 @@ export class ContentScanner {
     for (;;) {
       if (i >= d.length) {
         this.at = i;
-        return END;
+        return this.comment && !this.last ? OUTSIDE : END;
       }
       if (i >= stop) {
         this.at = i;
@@ -643,8 +648,8 @@ export class PageReading {
     let scanned = 0;
     const numeric = (count: number): number[] => (operands === count && plain ? numbers : refuse('OTHER_CONTENT', 'operators'));
 
-    for (const part of parts) {
-      const scanner = new ContentScanner(part);
+    for (let index = 0; index < parts.length; index += 1) {
+      const scanner = new ContentScanner(parts[index], index === parts.length - 1);
       for (;;) {
         const from = scanner.at;
         const token = scanner.next();

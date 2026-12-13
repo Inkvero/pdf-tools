@@ -160,7 +160,14 @@ export function fixtures() {
     m.parts.push(draw16);
   }), 'ok');
   add('ok-decoded-65536', 'accepted', 'content decoding to exactly 65,536 bytes', ed(A, (m) => pad(m, 65536)), 'ok');
-  add('ok-comment-ends-with-part', 'accepted', 'a comment with no line ending at the end of the first part', ed(A, (m) => (m.parts[0].text = '% page')), 'ok');
+  // comments: one must end, with an end of line, in the part it began in, unless that part is the last
+  for (const [id, end, what] of [['lf', '\n', 'LF'], ['cr', '\r', 'CR'], ['crlf', '\r\n', 'CR LF']]) {
+    add(`ok-comment-part-ended-by-${id}`, 'accepted', `a first part that is only a comment, ended by ${what}`, ed(A, (m) => (m.parts[0].text = `% page${end}`)), 'ok');
+  }
+  add('ok-comment-part-flate', 'accepted', 'a first part that is only a comment ended by LF, Flate-coded', ed(A, (m) => (m.parts[0] = { text: '% page\n', filter: 'Flate', length: 'direct' })), 'ok');
+  add('ok-comments-inside-one-part', 'accepted', 'comments at the start, between operands and before Do, each ended in its part', ed(X, (m) => drawText(m, '% start\nq 600 0 % between\n0 840 0 0 cm\n% before\r/Im0 Do Q\n')), 'ok');
+  add('ok-comment-open-in-last-part', 'accepted', 'the last part ends inside a comment', ed(A, (m) => (lastPart(m).text += '% end')), 'ok');
+  add('ok-comment-open-in-only-part', 'accepted', 'one part, which ends inside a comment', ed(X, (m) => drawText(m, 'q 600 0 0 840 0 0 cm /Im0 Do Q % end')), 'ok');
   add('ok-white-space-forms', 'accepted', 'tabs, CR, form feed and NUL between tokens', ed(X, (m) => drawText(m, 'q\t600\r0\f0\x00840\n0\r\n0 cm /Im0\tDo Q')), 'ok');
   add('ok-all-intents', 'accepted', 'ri with each of the four intents', ed(X, (m) => drawText(m, '/Perceptual ri /AbsoluteColorimetric ri /RelativeColorimetric ri /Saturation ri q 600 0 0 840 0 0 cm /Im0 Do Q')), 'ok');
   add('ok-dct-array-filter', 'accepted', 'the image /Filter written as a one-element array', ed(A, (m) => imgDict(m, { Filter: '[/DCTDecode]' })), 'ok');
@@ -435,6 +442,13 @@ export function fixtures() {
   add('content-flate-then-lf-and-length-takes-line-end', 'error', 'an end of line after the zlib stream and a /Length that takes in one more', ed(A, (m) => { m.parts[1].filter = 'FlateLF'; m.parts[1].length = 1; }), THROWS('DAMAGED'));
   add('content-flate-cut', 'error', 'the content\'s zlib stream cut off before its end', ed(A, (m) => (m.parts[1].filter = 'FlateCut')), THROWS('DAMAGED'));
 
+  // ===== a comment left open at the end of a part that is not the last ==================================
+  add('comment-open-at-part-end', 'refusal', 'a first part that is only a comment, with no end of line', ed(A, (m) => (m.parts[0].text = '% page')), R('OTHER_CONTENT'));
+  add('comment-open-at-part-end-flate', 'refusal', 'the same, Flate-coded', ed(A, (m) => (m.parts[0] = { text: '% page', filter: 'Flate', length: 'direct' })), R('OTHER_CONTENT'));
+  add('comment-open-next-part-begins-with-line-end', 'refusal', 'a part ends inside a comment and the next begins with an end of line', ed(A, (m) => { m.parts[0].text = '% page'; m.parts[1].text = '\n' + m.parts[1].text; }), R('OTHER_CONTENT'));
+  add('comment-open-after-operators', 'refusal', 'a part ends inside a comment after its operators; the picture is in the next part', ed(X, (m) => { m.parts = [{ text: 'q % open', filter: null, length: 'direct' }, { text: '600 0 0 840 0 0 cm /Im0 Do Q\n', filter: 'Flate', length: 'direct' }]; }), R('OTHER_CONTENT'));
+  add('comment-open-in-middle-part', 'refusal', 'the second of three parts ends inside a comment', ed(A, (m) => m.parts.splice(1, 0, { text: '% open', filter: null, length: 'direct' })), R('OTHER_CONTENT'));
+
   // ===== more than one revision =========================================================================
   for (const [id, kind, desc] of [['image', 'image', 'an incremental update that redefines the image'], ['contents', 'contents', 'an incremental update that redefines the content stream'], ['adds-object', 'add', 'an incremental update that only adds an unrelated object']]) {
     add(`update-${id}`, 'refusal', desc, ed(A, (m) => (m.update = kind)), R('NOT_SINGLE_READING'));
@@ -585,7 +599,7 @@ export function fixtures() {
     [/^order-content-filter-and-text$|^order-first-bad-filter/, ['OTHER_CONTENT', 'content-filter']],
     [/^order-content-limits-and-filter$|^order-first-over-cap/, ['OTHER_CONTENT', 'content-limits']],
     [/^cm-(flipped|rotated|skewed)|^no-cm$|^edge-|^order-(bad-placement|placement)/, ['NOT_WHOLE_PAGE', 'placement']],
-    [/^string-|^hex-string$|^array-operand$|^dictionary-operand$|^unknown-operator-|^w-without-re$|^cm-|^do-number-operand$|^ri-|^g-out-of-range$|^number-form-|^name-with-escape$|^empty-name$|^vertical-tab$|^operand-split/, ['OTHER_CONTENT', 'operators']],
+    [/^string-|^hex-string$|^array-operand$|^dictionary-operand$|^unknown-operator-|^comment-open-|^w-without-re$|^cm-|^do-number-operand$|^ri-|^g-out-of-range$|^number-form-|^name-with-escape$|^empty-name$|^vertical-tab$|^operand-split/, ['OTHER_CONTENT', 'operators']],
     [/^cropbox-/, ['NOT_WHOLE_PAGE', 'crop-box']],
     [/^mediabox-|^rotate-bad-on-page/, ['OTHER_CONTENT', 'page-keys']],
     [/^clip-/, ['NOT_WHOLE_PAGE', 'clip']],

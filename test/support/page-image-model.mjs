@@ -37,6 +37,8 @@ function tokenise(text) {
       i++;
     } else if (c === 0x25) {
       while (i < b.length && b[i] !== 10 && b[i] !== 13) i++;
+      // a comment that runs to the end of the text: it is open where the next part begins
+      if (i >= b.length) out.open = true;
     } else if (c === 0x2f) {
       let j = i + 1;
       while (j < b.length && !WHITE.has(b[j]) && !DELIM.has(b[j])) j++;
@@ -208,6 +210,9 @@ export function oracle(model, options = {}) {
   const flat = [];
   for (const i of partsIn) {
     const toks = tokenise(m.parts[i].text);
+    // A part other than the last must end its comments itself: joined with the next part, an open comment
+    // takes in the start of that part.
+    if (toks && toks.open && i < m.parts.length - 1) return no('a comment left open at the end of a part that is not the last');
     if (!toks) return no('a token outside the form');
     toks.forEach((t) => flat.push({ t }));
     flat.push({ t: { t: 'end' } });

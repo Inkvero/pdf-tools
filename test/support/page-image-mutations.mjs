@@ -83,6 +83,23 @@ const MUTATORS = {
   insOp: (m, r) => editText(m, r, (p, idx) => { const op = r.pick(OPERATORS); const nargs = r.int(7); const args = Array.from({ length: nargs }, () => (r.chance(0.8) ? r.pick(NUMS) : '/' + r.pick(NAMES))).join(' '); insertAt(p, idx, r, `${args} ${op}`); return `insert ${op} with ${nargs} operands`; }),
   numTweak: (m, r) => editText(m, r, (p, idx) => { const ni = idx.filter((i) => /^[-+.\d]/.test(p[i])); if (!ni.length) return 'no number'; const i = ni[r.int(ni.length)]; const old = p[i]; p[i] = r.pick(NUMS); return `number ${old} -> ${p[i]}`; }),
   nameSwap: (m, r) => editText(m, r, (p, idx) => { const ni = idx.filter((i) => p[i].startsWith('/')); if (!ni.length) return 'no name'; const i = ni[r.int(ni.length)]; const old = p[i]; p[i] = '/' + r.pick(NAMES); return `name ${old} -> ${p[i]}`; }),
+  comment: (m, r) => {
+    const pi = pickPart(m, r);
+    if (pi < 0) return 'no part';
+    const end = r.pick(['\n', '\r', '\r\n', '', '', '\n']);
+    const c = r.pick(['% c', '%', '% q BT (x) Tj', '%% /Im0 Do']) + end;
+    const t = m.parts[pi].text;
+    const where = r.pick(['start', 'end', 'operands', 'do', 'next']);
+    const shown = `${JSON.stringify(c)} in part ${pi}`;
+    if (where === 'start') { m.parts[pi].text = c + t; return `comment ${shown} at the start`; }
+    if (where === 'end') { m.parts[pi].text = t + c; return `comment ${shown} at the end`; }
+    if (where === 'next') { m.parts[pi].text = t + c; if (pi + 1 < m.parts.length && r.chance(0.5)) m.parts[pi + 1].text = r.pick(['\n', '\r', ' ']) + m.parts[pi + 1].text; return `comment ${shown} at the end, the next part after white space`; }
+    const spots = [...t.matchAll(where === 'do' ? /(?=\/[A-Za-z0-9]+\s+Do)/g : /[ \n]+/g)].map((x) => x.index + x[0].length);
+    if (!spots.length) { m.parts[pi].text = t + c; return `comment ${shown} at the end (no place inside)`; }
+    const at = spots[r.int(spots.length)];
+    m.parts[pi].text = t.slice(0, at) + c + t.slice(at);
+    return `comment ${shown} ${where === 'do' ? 'before Do' : 'between tokens'}`;
+  },
   junk: (m, r) => editText(m, r, (p, idx) => { const j = r.pick(JUNK); insertAt(p, idx, r, j); return `insert junk ${JSON.stringify(j)}`; }),
   nest: (m, r) => { const k = r.int(13); const i = m.parts.length - 1; if (i < 0) return 'no part'; m.parts[i].text = 'q '.repeat(k) + m.parts[i].text + ' Q'.repeat(k + (r.chance(0.1) ? 1 : 0)); return `nest ${k} q`; },
   extraQ: (m, r) => editText(m, r, (p, idx) => { const k = 1 + r.int(3); const w = r.pick(['q', 'Q']); insertAt(p, idx, r, Array(k).fill(w).join(' ')); return `insert ${k} ${w}`; }),
@@ -131,7 +148,7 @@ const MUTATORS = {
   version: (m, r) => { m.version = r.pick(['1.0', '1.4', '1.7']); return `version ${m.version}`; },
 };
 // how often each mutator is picked (the big ones are rare)
-const WEIGHTS = { largeString: 0.4, damage: 1, encrypt: 0.3, manyParts: 1.5, swapImage: 1, version: 0.3, morePages: 0.6, parent: 1, tree: 2, shadowInherited: 1 };
+const WEIGHTS = { largeString: 0.4, damage: 1, encrypt: 0.3, manyParts: 1.5, swapImage: 1, version: 0.3, morePages: 0.6, parent: 1, tree: 2, shadowInherited: 1, comment: 3 };
 const NAMES_W = Object.keys(MUTATORS).flatMap((k) => Array(Math.round((WEIGHTS[k] ?? 3) * 10)).fill(k));
 
 /** Accepted fixtures that are not bases: the large one, and two added later (so that a seed keeps naming the same mutants). */
