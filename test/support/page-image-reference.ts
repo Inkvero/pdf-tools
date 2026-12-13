@@ -790,14 +790,20 @@ function findPage(doc: Doc, pageIndex: number): { catalog: { num: number; gen: n
     const herePath = [...path, ref];
     const t = node.get('Type');
     if (t && t.t === 'name' && t.v === 'Page') {
-      if (node.has('Kids')) unsure('a page with /Kids');
+      // pdf.js and poppler take a node typed /Page for a page whatever else it holds; a reader that goes by
+      // /Kids walks on into it.
+      if (node.has('Kids')) irregular.push('a page with /Kids');
       if (leaves.length >= READER.maxPages) unsure('too many pages');
       leaves.push({ page: node, inh: here, path: herePath });
       return 1;
     }
-    if (!t || t.t !== 'name' || t.v !== 'Pages') return unsure('page tree node /Type');
-    const kids = doc.resolve(node.get('Kids'), false);
-    if (!kids || kids.t !== 'arr') return unsure('/Kids');
+    // Not typed /Page: pdf.js and poppler take it for a page when it has no /Kids, and for a node when it has;
+    // readers that go by /Type do otherwise. Only /Type /Pages with a /Kids array is a node for all.
+    const kids = node.has('Kids') ? doc.resolve(node.get('Kids'), false) : undefined;
+    if (!t || t.t !== 'name' || t.v !== 'Pages' || !kids || kids.t !== 'arr') {
+      irregular.push('a node that is neither a /Page nor a /Pages with /Kids');
+      return node.has('Kids') ? 0 : 1;
+    }
     open.add(ref.num);
     let n = 0;
     for (const k of kids.v) {
