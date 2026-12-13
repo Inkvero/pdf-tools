@@ -456,12 +456,19 @@ export class PageReading {
     return { rotate, media };
   }
 
-  /** The XObjects the page's resources name, or undefined for none. */
+  /**
+   * The XObjects the page's resources name, or undefined for none. Resources, or XObjects, that are there but
+   * are no dictionary have no single reading: one reader takes them for empty, another goes on to the node above.
+   */
   private xobjects(nearest: Map<string, PdfDict>): PdfDict | undefined {
-    const resources = this.follow(nearest.get('Resources')?.get('Resources')).value;
-    if (!(resources instanceof PdfDict) || !resources.has('XObject')) return undefined;
+    const holder = nearest.get('Resources');
+    if (!holder) return undefined;
+    const resources = this.follow(holder.get('Resources')).value;
+    if (!(resources instanceof PdfDict) || resources.stream) return refuse('NOT_SINGLE_READING');
+    if (!resources.has('XObject')) return undefined;
     const named = this.follow(resources.get('XObject')).value;
-    return named instanceof PdfDict ? named : undefined;
+    if (!(named instanceof PdfDict) || named.stream) return refuse('NOT_SINGLE_READING');
+    return named;
   }
 
   /** The content streams, decoded, in order: at most 16, within the caps on their bytes. */

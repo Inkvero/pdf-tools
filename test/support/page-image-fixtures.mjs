@@ -415,6 +415,8 @@ export function fixtures() {
   // ===== a key on the page against the one it would inherit: readers differ on a value that is not usable ====
   add('resources-null-on-page', 'refusal', '/Resources null on the page, usable /Resources on the node above', ed(A, (m) => { m.pagesDict.Resources = m.page.Resources; m.page.Resources = 'null'; }), NSR);
   add('resources-not-a-dictionary-on-page', 'refusal', '/Resources a number on the page, usable /Resources on the node above', ed(A, (m) => { m.pagesDict.Resources = m.page.Resources; m.page.Resources = '7'; }), NSR);
+  add('resources-not-a-dictionary-before-text', 'refusal', '/Resources a name on the page, and content that begins with a text operator: the resources are read first', ed(X, (m) => { m.page.Resources = '/None'; drawText(m, 'BT ET'); }), NSR);
+  add('xobject-not-a-dictionary', 'refusal', '/XObject in the resources is an array', ed(A, (m) => (m.resources.XObject = '[ ]')), NSR);
   add('mediabox-bad-on-page-good-above', 'refusal', 'a /MediaBox of three numbers on the page, a usable one on the node above', ed(A, (m) => { m.pagesDict.MediaBox = m.page.MediaBox; m.page.MediaBox = '[0 0 595.2]'; }), R('OTHER_CONTENT'));
   add('mediabox-empty', 'refusal', 'a /MediaBox without width, the image within 1 pt of it', ed(A, (m) => { m.page.MediaBox = '[0 0 0 841.68]'; lastPart(m).text = wrapQ(draw(0.5, 841.68)); }), R('OTHER_CONTENT'));
   add('rotate-bad-on-page-good-above', 'refusal', '/Rotate a name on the page, /Rotate 90 on the node above', ed(A, (m) => { m.pagesDict.Rotate = '90'; m.page.Rotate = '/Ninety'; }), R('OTHER_CONTENT'));
@@ -566,7 +568,7 @@ export function fixtures() {
     [/^no-image$|^no-contents|^page-other-page-blank$/, ['NO_IMAGE']],
     [/^two-images-|^mask-not-stencil$|^mask-same-name-twice$|^order-second-image/, ['MORE_THAN_ONE_IMAGE']],
     [/^do-form-/, ['OTHER_CONTENT', 'operators']],
-    [/^parent-|^tree-|^resources-(null|not-a-dictionary)-on-page$|^do-name-not-in-resources$|^do-reference-missing$|^resources-key-twice-by-escape$|^image-icc-missing$|^shadowed-|^length-|^large-string-length$|^repaired-|^order-(shadowed|undefined)/, ['NOT_SINGLE_READING']],
+    [/^parent-|^tree-|^resources-(null|not-a-dictionary)-on-page$|^resources-not-a-dictionary-before-text$|^xobject-not-a-dictionary$|^do-name-not-in-resources$|^do-reference-missing$|^resources-key-twice-by-escape$|^image-icc-missing$|^shadowed-|^length-|^large-string-length$|^repaired-|^order-(shadowed|undefined)/, ['NOT_SINGLE_READING']],
     [/^inline-image$/, ['OTHER_CONTENT', 'images']],
     [/^unknown-operator-(BT|ET|Tj)$|^order-text-before|^text-layer-over-image$/, ['OTHER_CONTENT', 'text']],
     [/^unknown-operator-(f|S|m|l|sh)$|^re-without-w-n$|^w-star$/, ['OTHER_CONTENT', 'paint']],
