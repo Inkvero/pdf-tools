@@ -963,9 +963,10 @@ const regular = (c: number): boolean => !isWs(c) && !isDelim(c) && c !== 0x0b;
 
 /**
  * The next token of a part from `i`, or null at the end of the part. Comments and white space are skipped; a
- * comment ends at the end of its part. Nothing past the returned token is looked at.
+ * comment left open at the end of the last part ends there; in any other part it is a token outside the form.
+ * Nothing past the returned token is looked at.
  */
-function nextToken(d: Uint8Array, i: number): { tok: Tok; next: number } | null {
+function nextToken(d: Uint8Array, i: number, last: boolean): { tok: Tok; next: number } | null {
   for (;;) {
     if (i >= d.length) return null;
     const c = d[i];
@@ -975,6 +976,14 @@ function nextToken(d: Uint8Array, i: number): { tok: Tok; next: number } | null 
     }
     if (c === 0x25) {
       while (i < d.length && !isEol(d[i])) i++;
+      // A comment that runs to the end of a part that is not the last. Readers join the parts of /Contents
+      // into one stream, some with a white-space byte between two parts and some with nothing: for the ones
+      // that add nothing (and for any that add a space), the comment goes on into the next part and takes its
+      // first tokens, up to that part's first end of line; for one that adds a line end, it does not. So it
+      // is a token outside the form, whatever the next part begins with.
+      if (i >= d.length && !last) {
+        return { tok: { k: 'bad', detail: 'operators', why: 'a comment left open at the end of a part that is not the last' }, next: i };
+      }
       continue;
     }
     break;
@@ -1205,11 +1214,12 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
   let image: (OracleImage & { num: number }) | null = null;
   let mask: OracleMask | null = null;
 
-  for (const part of parts) {
+  for (let pi = 0; pi < parts.length; pi++) {
+    const part = parts[pi];
     const operands: Tok[] = [];
     let i = 0;
     for (;;) {
-      const r = nextToken(part, i);
+      const r = nextToken(part, i, pi === parts.length - 1);
       if (!r) break;
       i = r.next;
       const t = r.tok;
