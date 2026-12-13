@@ -429,12 +429,12 @@ export class PageReading {
   }
 
   /** The page dictionary and its boxes. Returns the rotation and the media box. */
-  *page(nearest: Map<string, PdfDict>): Generator<void, { rotate: PageSize['rotate']; media: Rect }, void> {
+  private page(nearest: Map<string, PdfDict>): { rotate: PageSize['rotate']; media: Rect } {
     const page = this.leaf.node;
-    for (const [key] of page.entries) {
-      if (this.due()) yield;
-      if (!PAGE_KEYS.has(key)) return refuse('OTHER_CONTENT', 'page-keys');
-    }
+    // (A short loop whatever the file holds: a key outside the list ends it, and a dictionary that repeats a key
+    // was refused when it was read, so it runs no further than the list is long. The same for the keys of the
+    // image and of the mask.)
+    for (const [key] of page.entries) if (!PAGE_KEYS.has(key)) return refuse('OTHER_CONTENT', 'page-keys');
     if (page.has('Annots')) {
       const annotations = this.follow(page.get('Annots')).value;
       if (!Array.isArray(annotations) || annotations.length !== 0) return refuse('OTHER_CONTENT', 'annotations');
@@ -537,16 +537,16 @@ export class PageReading {
   }
 
   /** The image's filter: exactly one /DCTDecode, as a name or a one-element array. */
-  private imageFilter(dict: PdfDict): void {
+  private *imageFilter(dict: PdfDict): Generator<void, void, void> {
     const filter = this.follow(dict.get('Filter')).value;
     let names: (string | null)[];
     if (filter === null) names = [];
     else if (filter instanceof PdfName) names = [filter.name];
     else if (Array.isArray(filter)) {
-      // (Only what decides the answer is looked at: one name, or whether a chain holds /DCTDecode.)
+      // (A chain is as long as the file makes it: whether it holds /DCTDecode decides the detail.)
       names = [];
       for (const entry of filter) {
-        this.due();
+        if (this.due()) yield;
         const name = this.follow(entry).value;
         names.push(name instanceof PdfName ? name.name : null);
       }
@@ -558,12 +558,9 @@ export class PageReading {
   }
 
   /** The image dictionary: its filter, its keys, its bit depth and colour space, then its size. */
-  private *image(dict: PdfDict): Generator<void, ImageFound, void> {
-    this.imageFilter(dict);
-    for (const [key] of dict.entries) {
-      if (this.due()) yield;
-      if (!IMAGE_KEYS.has(key)) return refuse('UNSUPPORTED_IMAGE');
-    }
+  *image(dict: PdfDict): Generator<void, ImageFound, void> {
+    yield* this.imageFilter(dict);
+    for (const [key] of dict.entries) if (!IMAGE_KEYS.has(key)) return refuse('UNSUPPORTED_IMAGE');
     if (dict.has('DecodeParms')) {
       const parms = this.follow(dict.get('DecodeParms')).value;
       if (!(parms instanceof PdfDict) || parms.stream || parms.entries.length !== 0) return refuse('UNSUPPORTED_IMAGE');
@@ -590,11 +587,8 @@ export class PageReading {
   }
 
   /** The dictionary of a stencil mask: described, never decoded. */
-  private *mask(dict: PdfDict): Generator<void, { width: number; height: number; filter: PageImageMaskFilter }, void> {
-    for (const [key] of dict.entries) {
-      if (this.due()) yield;
-      if (!MASK_KEYS.has(key)) return refuse('OTHER_CONTENT', 'images');
-    }
+  private mask(dict: PdfDict): { width: number; height: number; filter: PageImageMaskFilter } {
+    for (const [key] of dict.entries) if (!MASK_KEYS.has(key)) return refuse('OTHER_CONTENT', 'images');
     if (this.integer(dict, 'BitsPerComponent') !== 1) return refuse('OTHER_CONTENT', 'images');
     let filter: PageImageMaskFilter = null;
     if (dict.has('Filter')) {
@@ -737,7 +731,7 @@ export class PageReading {
             } else {
               if (!image) return refuse('OTHER_CONTENT', 'images');
               if (mask) return refuse('MORE_THAN_ONE_IMAGE');
-              const found = yield* this.mask(dict);
+              const found = this.mask(dict);
               if (c[1] !== 0 || c[2] !== 0 || c[0] === 0 || c[3] === 0) return refuse('OTHER_CONTENT', 'images');
               if (!contains(media, rect(c[4], c[5], c[4] + c[0], c[5] + c[3]))) return refuse('OTHER_CONTENT', 'images');
               mask = found;
@@ -764,7 +758,7 @@ export class PageReading {
     try {
       const nearest = yield* this.way();
       const xobjects = this.xobjects(nearest);
-      const { rotate, media } = yield* this.page(nearest);
+      const { rotate, media } = this.page(nearest);
       const parts = this.contents();
       const { image, mask } = yield* this.content(parts, xobjects, media);
       return { ok: true, pageIndex, rotate, image: { width: image.width, height: image.height, components: image.components, colorSpace: image.colorSpace, filter: 'DCTDecode', data: image.data }, mask };
