@@ -45,7 +45,9 @@ Any other page is not an error: the call resolves to `{ ok: false, reason }`. Th
     `INVALID_ARGUMENT` with `details.path` `'options.pageIndex'`. A whole number the file has no page for is the
     refusal `NO_PAGE`.
   - `limits?: Partial<Limits>` and `signal?: AbortSignal`: as for `open`. Damage, limits, the time limit and an
-    abort reject with `PdfToolsError`, with the same codes as `open`.
+    abort reject with `PdfToolsError`, with the same codes as `open`. A content stream of the page whose
+    compressed data is damaged (cut off, or not Flate data) is damage like any other: the call rejects with
+    `DAMAGED`.
 
 An encrypted file is refused (`ENCRYPTED`), not opened; there is no password option.
 
@@ -70,7 +72,9 @@ An encrypted file is refused (`ENCRYPTED`), not opened; there is no password opt
 `data` is a view of the library's own copy of the input, never of your buffer, so changing your buffer afterwards
 does not change it. The view keeps that whole copy alive (`data.buffer`) while you hold it; copy `data`
 (`data.slice()`) to free the input early. Bytes after the JPEG's end marker that lie inside the stream's `/Length`
-are returned as stored.
+are returned as stored. The image data is not read: `ok: true` says the page has this form and where the image's
+bytes are, not that they are a JPEG a decoder accepts. A stream that is cut off or holds other bytes is returned
+as it is; check it when you decode it.
 
 `mask` is `null`, or describes a stencil mask the page paints over the image: `{ width, height, filter }`, with
 `filter` one of the standard filter names or `null` for none. The mask is described, not applied, and its data is
@@ -118,6 +122,10 @@ to 1) and `Do`. Operands are plain numbers and names, and a name is made of lett
 The page dictionary may hold `/Type`, `/Parent`, `/Resources`, `/Contents`, `/MediaBox`, `/CropBox`, `/Rotate`,
 `/Thumb`, the other page boxes, `/Group`, `/StructParents`, `/Tabs`, `/Metadata`, `/PieceInfo`, `/LastModified`,
 `/ID`, `/PZ`, `/B`, `/Dur`, `/Trans`, `/Annots` (empty) and `/UserUnit` (1).
+
+The refusal of a file that needed repair (check 4) follows the file's structure and the objects of its pages:
+the call does not read the document's metadata, so a file whose only damage is there (an XMP metadata stream that
+cannot be decoded, which `inspect()` reports as `repaired`) is not refused for it.
 
 Pages, resources and lengths may be in object streams, and the cross-reference may be a stream: the file is read
 as `open` reads it, and the same rules apply to what is found there.

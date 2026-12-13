@@ -134,6 +134,11 @@ export function fixtures() {
   add('ok-resources-inline', 'accepted', '/Resources written inside the page dictionary', ed(A, (m) => (m.resourcesInline = true)), 'ok');
   add('ok-single-part-array', 'accepted', '/Contents an array of one part', ed(A, (m) => { setContent(m, m.parts[1].text); m.contentsArray = true; }), 'ok');
   add('ok-trailing-bytes-after-eoi', 'accepted', 'two bytes after the JPEG end marker inside /Length are returned as stored', ed(A, (m) => (m.objs.image.data = makeJpeg(40, 56, 3, [0x0a, 0x00]))), 'ok');
+  add('ok-image-data-cut', 'accepted', 'the JPEG cut off in its middle: the image data is returned as stored, not checked', ed(A, (m) => { const whole = makeJpeg(40, 56, 3); m.objs.image.data = whole.subarray(0, whole.length >> 1); }), 'ok');
+  add('ok-metadata-stream-damaged', 'accepted', 'a metadata stream whose compressed data cannot be read: the page is read all the same', ed(A, (m) => {
+    m.objs.xmp = { dict: { Type: '/Metadata', Subtype: '/XML', Filter: '/FlateDecode' }, data: Buffer.from('this is no compressed data at all'), length: 'direct' };
+    m.catalogExtra = { Metadata: '@xmp' };
+  }), 'ok');
   add('ok-annots-empty', 'accepted', '/Annots an empty array', ed(A, (m) => (m.page.Annots = '[ ]')), 'ok');
   add('ok-cropbox-equal', 'accepted', '/CropBox equal to the media box', ed(A, (m) => (m.page.CropBox = m.page.MediaBox)), 'ok');
   add('ok-cropbox-within-1pt', 'accepted', '/CropBox 1 pt inside the media box on every edge', ed(X, (m) => (m.page.CropBox = '[1 1 599 839]')), 'ok');
@@ -323,6 +328,7 @@ export function fixtures() {
   for (const [id, f] of [['jpx', '/JPXDecode'], ['jbig2', '/JBIG2Decode'], ['flate', '/FlateDecode'], ['ccitt', '/CCITTFaxDecode'], ['lzw', '/LZWDecode'], ['dct-abbreviation', '/DCT'], ['chain-flate-dct', '[/FlateDecode /DCTDecode]'], ['chain-dct-dct', '[/DCTDecode /DCTDecode]'], ['chain-a85-dct', '[/ASCII85Decode /DCTDecode]']]) {
     add(`image-filter-${id}`, 'refusal', `image /Filter ${f}`, ed(A, (m) => imgDict(m, { Filter: f })), R('UNSUPPORTED_FILTER'));
   }
+  add('image-filter-flate-cut', 'refusal', 'image /Filter /FlateDecode with compressed data cut off: refused for the filter, the data not looked at', ed(A, (m) => { imgDict(m, { Filter: '/FlateDecode' }); m.objs.image.data = deflateSync(Buffer.alloc(4000, 7)).subarray(0, 12); }), R('UNSUPPORTED_FILTER'));
   add('image-filter-none', 'refusal', 'an unfiltered image', ed(A, (m) => dropKey(m.objs.image.dict, 'Filter')), R('UNSUPPORTED_FILTER'));
   // masks
   const maskBase = () => withMask(A(), 'ccitt');
@@ -513,7 +519,7 @@ export function fixtures() {
     [/^annots-/, ['OTHER_CONTENT', 'annotations']],
     [/^page-index-past-last/, ['NO_PAGE']],
     [/^encrypted|^order-encrypted/, ['ENCRYPTED']],
-    [/^image-filter-(jpx|jbig2|flate|ccitt|lzw)$/, ['UNSUPPORTED_FILTER', null]],
+    [/^image-filter-(jpx|jbig2|flate|flate-cut|ccitt|lzw)$/, ['UNSUPPORTED_FILTER', null]],
     [/^image-filter-chain|^image-filter-dct-abbreviation$|^image-filter-none$|^image-filter-other$/, ['UNSUPPORTED_FILTER', null]],
     [/^image-filter-runlength$|^order-filter-and/, ['UNSUPPORTED_FILTER', null]],
     [/^image-(width|height)-(0|negative|20001)$|^image-height-20001$|^image-pixels-over-40mp$|^order-size-and-placement$/, ['TOO_LARGE']],
@@ -522,7 +528,7 @@ export function fixtures() {
     [/^image-|^order-image-keys-and-size$/, ['UNSUPPORTED_IMAGE']],
   ];
   const FILTER_DETAIL = [
-    [/^image-filter-jpx$|^objstm-image-filter-jpx$|^order-filter-and-image-keys$/, 'JPXDecode'], [/^image-filter-jbig2$/, 'JBIG2Decode'], [/^image-filter-flate$/, 'FlateDecode'],
+    [/^image-filter-jpx$|^objstm-image-filter-jpx$|^order-filter-and-image-keys$/, 'JPXDecode'], [/^image-filter-jbig2$/, 'JBIG2Decode'], [/^image-filter-flate(-cut)?$/, 'FlateDecode'],
     [/^image-filter-ccitt$/, 'CCITTFaxDecode'], [/^image-filter-lzw$/, 'LZWDecode'], [/^image-filter-runlength$/, 'RunLengthDecode'],
     [/^image-filter-(dct-abbreviation|none|other)$/, 'other'], [/^image-filter-chain/, 'filter-chain'],
   ];

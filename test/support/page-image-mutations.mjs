@@ -113,10 +113,13 @@ const MUTATORS = {
 const WEIGHTS = { largeString: 0.4, damage: 1, encrypt: 0.3, manyParts: 1.5, swapImage: 1, version: 0.3, morePages: 0.6 };
 const NAMES_W = Object.keys(MUTATORS).flatMap((k) => Array(Math.round((WEIGHTS[k] ?? 3) * 10)).fill(k));
 
+/** Accepted fixtures that are not bases: the large one, and two added later (so that a seed keeps naming the same mutants). */
+const LEFT_OUT = new Set(['ok-size-40mp', 'ok-image-data-cut', 'ok-metadata-stream-damaged']);
+
 let POOL;
 /** The accepted fixtures the mutants start from (without the 40 MP one). */
 export function basePool() {
-  POOL ??= fixtures().filter((f) => f.expect === 'ok' && f.group !== 'objstm' && f.id !== 'ok-size-40mp');
+  POOL ??= fixtures().filter((f) => f.expect === 'ok' && f.group !== 'objstm' && !LEFT_OUT.has(f.id));
   return POOL;
 }
 

@@ -400,7 +400,7 @@ export function buildPdf(model) {
 
   const total = m.leadingPages + 1 + m.trailingPages;
   const kidNames = [...Array.from({ length: m.leadingPages }, (_, i) => 'lead' + i), 'page', ...Array.from({ length: m.trailingPages }, (_, i) => 'trail' + i)];
-  plain('catalog', '<< /Type /Catalog /Pages 2 0 R >>');
+  plain('catalog', ser({ Type: '/Catalog', Pages: '2 0 R', ...(m.catalogExtra ?? {}) }));
   plain('pages', ser({ Type: '/Pages', Kids: `[${kidNames.map((k) => `${num[k]} 0 R`).join(' ')}]`, Count: String(total), ...m.pagesDict }));
   const blank = (name) => `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents ${num[name]} 0 R >>`;
   // blank pages: their own tiny content stream written as part of the page object's neighbour is not needed;

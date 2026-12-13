@@ -122,6 +122,25 @@ describe('the result of readPageImage', () => {
     expect(await readPageImage(bytes, { pageIndex: -0 })).toEqual({ ok: false, pageIndex: 0, reason: 'NO_IMAGE' });
   });
 
+  it('returns the image data as stored, without checking that it can be decoded', async () => {
+    const f = byId('ok-image-data-cut');
+    const result = await readPageImage(f.bytes());
+    if (!result.ok) throw new Error('not accepted');
+    const { data } = result.image;
+    // The start of a JPEG, and no end marker: half a file.
+    expect([data[0], data[1]]).toEqual([0xff, 0xd8]);
+    expect([data[data.length - 2], data[data.length - 1]]).not.toEqual([0xff, 0xd9]);
+    expect(Buffer.compare(data, modelOracle(f.model, {}).expected!.image.data)).toBe(0);
+  });
+
+  it('does not refuse a file whose only damage is in its metadata stream', async () => {
+    const bytes = byId('ok-metadata-stream-damaged').bytes();
+    const inspection = await inspect(bytes);
+    expect(inspection.structure.repaired).toBe(true);
+    expect(inspection.metadata.xmp).toBe(false);
+    expect(await readPageImage(bytes)).toMatchObject({ ok: true, pageIndex: 0 });
+  });
+
   it('reports a mask without its data', async () => {
     const result = await readPageImage(byId('ok-two-part-mask-g4').bytes());
     expect(result).toMatchObject({ ok: true, mask: { width: 64, height: 90, filter: 'CCITTFaxDecode' } });
