@@ -18,6 +18,12 @@ const MASK_KEYS = new Set([...IMAGE_KEYS, 'ImageMask'].filter((k) => k !== 'Colo
 const MASK_FILTERS = new Set(['ASCIIHexDecode', 'ASCII85Decode', 'JPXDecode', 'CCITTFaxDecode', 'JBIG2Decode', 'FlateDecode', 'RunLengthDecode', 'LZWDecode', 'DCTDecode']);
 const INTENTS = new Set(['Perceptual', 'AbsoluteColorimetric', 'RelativeColorimetric', 'Saturation']);
 export const CAPS = { decoded: 65536, encoded: 262144, operators: 64, depth: 8, parts: 16, maxDim: 20000, pixels: 40000000 };
+// The bounds on numbers. A page: box numbers up to 14,400 either way, sides from 3 to 14,400. The content: the
+// numbers of `cm` and of a clip rectangle up to 100,000 either way, and after a `cm` scales from 1/100,000 to
+// 100,000 and a move up to 100,000. /Rotate: one whole turn either way.
+export const BOUNDS = { box: 14400, side: 3, matrix: 100000, turn: 360 };
+const FAX_NUMBERS = { K: -1, Columns: 1, Rows: 0 };
+const FAX_SWITCHES = new Set(['BlackIs1', 'EndOfLine', 'EncodedByteAlign', 'EndOfBlock']);
 
 const NUM = /^[+-]?(\d+(\.\d*)?|\.\d+)$/;
 const WHITE = new Set([0, 9, 10, 12, 13, 32]);
@@ -137,6 +143,9 @@ export function oracle(model, options = {}) {
   if (!mb || mb.length !== 4) return no('MediaBox');
   const media = [Math.min(mb[0], mb[2]), Math.min(mb[1], mb[3]), Math.max(mb[0], mb[2]), Math.max(mb[1], mb[3])];
   if (!(media[2] > media[0] && media[3] > media[1])) return no('empty MediaBox');
+  const far = (b) => b.some((v) => Math.abs(v) > BOUNDS.box);
+  const sides = (b) => [b[2] - b[0], b[3] - b[1]].every((v) => v >= BOUNDS.side && v <= BOUNDS.box);
+  if (far(media) || !sides(media)) return no('MediaBox beyond the bounds of a page');
   let view = media;
   const cb = eff('CropBox');
   if (cb !== undefined) {
@@ -144,13 +153,17 @@ export function oracle(model, options = {}) {
     if (!c || c.length !== 4) return no('CropBox');
     const cc = [Math.min(c[0], c[2]), Math.min(c[1], c[3]), Math.max(c[0], c[2]), Math.max(c[1], c[3])];
     if (cc.some((v, i) => Math.abs(v - media[i]) > 1)) return no('CropBox differs');
-    // what a reader shows: the crop box, as far as it lies in the media box
-    view = [Math.max(cc[0], media[0]), Math.max(cc[1], media[1]), Math.min(cc[2], media[2]), Math.min(cc[3], media[3])];
+    // a crop box that leaves the media box on an edge: readers do not show the same part of the page
+    if (cc[0] < media[0] || cc[1] < media[1] || cc[2] > media[2] || cc[3] > media[3]) return no('CropBox beyond the MediaBox');
+    if (!sides(cc)) return no('CropBox too small');
+    // what a reader shows: the crop box
+    view = cc;
   }
   let rotate = 0;
   const rt = eff('Rotate');
   if (rt !== undefined) {
     if (!/^[+-]?\d+$/.test(rt) || Number(rt) % 90 !== 0) return no('Rotate');
+    if (Math.abs(Number(rt)) > BOUNDS.turn) return no('Rotate beyond a whole turn');
     rotate = (((Number(rt) % 360) + 360) % 360);
   }
 
@@ -206,6 +219,10 @@ export function oracle(model, options = {}) {
   let ctm = [1, 0, 0, 1, 0, 0];
   let clip = null;
   let turned = false;
+  // The matrix in force came through a `cm` with a turn or a skew, or with a number beyond the bounds.
+  let loose = false;
+  const inside = (v) => Math.abs(v) <= BOUNDS.matrix;
+  const scaled = (v) => inside(v) && Math.abs(v) >= 1 / BOUNDS.matrix;
   const stack = [];
   let ops = 0;
   const painted = []; // {name, obj, ctm}
@@ -240,17 +257,18 @@ export function oracle(model, options = {}) {
     switch (t.v) {
       case 'q':
         if (a.length) return no('q operands');
-        stack.push({ ctm, clip, turned });
+        stack.push({ ctm, clip, turned, loose });
         if (stack.length > CAPS.depth) return no('q depth');
         break;
       case 'Q':
         if (a.length) return no('Q operands');
         if (!stack.length) return no('Q without q');
-        ({ ctm, clip, turned } = stack.pop());
+        ({ ctm, clip, turned, loose } = stack.pop());
         break;
       case 'cm':
         if (!allNum(6)) return no('cm operands');
         ctm = mul(a.map((x) => x.v), ctm);
+        if (a[1].v !== 0 || a[2].v !== 0 || !a.every((x) => inside(x.v)) || !scaled(ctm[0]) || !scaled(ctm[3]) || !inside(ctm[4]) || !inside(ctm[5])) loose = true;
         break;
       case 're': {
         if (!allNum(4)) return no('re operands');
@@ -262,8 +280,8 @@ export function oracle(model, options = {}) {
         ops += 2;
         k = nj;
         // A clip set under a matrix with a rotation or skew term counts only while it is in force, at the image.
-        if (ctm[1] !== 0 || ctm[2] !== 0) turned = true;
         const [x, y, w, h] = a.map((v) => v.v);
+        if (loose || ![x, y, w, h].every(inside)) turned = true;
         const xs = [ctm[0] * x + ctm[4], ctm[0] * (x + w) + ctm[4]];
         const ys = [ctm[3] * y + ctm[5], ctm[3] * (y + h) + ctm[5]];
         const r = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
@@ -281,7 +299,7 @@ export function oracle(model, options = {}) {
         break;
       case 'Do':
         if (a.length !== 1 || a[0].t !== 'name') return no('Do operand');
-        painted.push({ name: a[0].v, obj: lookup(a[0].v), ctm: [...ctm], clip: clip && [...clip], turned });
+        painted.push({ name: a[0].v, obj: lookup(a[0].v), ctm: [...ctm], clip: clip && [...clip], turned, loose });
         if (painted.length > 2) return no('more than two Do');
         break;
     }
@@ -320,6 +338,7 @@ export function oracle(model, options = {}) {
   if (rect.some((v, i) => Math.abs(v - view[i]) > 1)) return no('edges more than 1 pt off what a reader shows');
   if (img.turned) return no('a clip in force set under a rotated or skewed matrix');
   if (img.clip && (img.clip[0] > rect[0] || img.clip[1] > rect[1] || img.clip[2] < rect[2] || img.clip[3] < rect[3])) return no('clip smaller than the image');
+  if (img.loose) return no('the matrix of the image is not one every reader computes alike');
 
   // the stencil mask
   let mask = null;
@@ -332,6 +351,7 @@ export function oracle(model, options = {}) {
     for (const k of Object.keys(e)) if (!MASK_KEYS.has(k)) return no('mask key ' + k);
     if (e.BitsPerComponent !== '1') return no('mask BitsPerComponent');
     if (!/^\d+$/.test(e.Width ?? '') || !/^\d+$/.test(e.Height ?? '') || Number(e.Width) < 1 || Number(e.Height) < 1) return no('mask size');
+    if (Number(e.Width) > CAPS.maxDim || Number(e.Height) > CAPS.maxDim || Number(e.Width) * Number(e.Height) > CAPS.pixels) return no('mask size caps');
     let mf = null;
     if (e.Filter !== undefined) {
       const f = nameOf(e.Filter);
@@ -343,7 +363,31 @@ export function oracle(model, options = {}) {
       }
       if (!MASK_FILTERS.has(mf)) return no('mask filter name');
     }
+    if (e.DecodeParms !== undefined) {
+      // written as `<< /Key value ... >>` with plain values
+      const body = /^<<\s*(.*?)\s*>>$/s.exec(e.DecodeParms);
+      if (!body) return no('mask DecodeParms');
+      const words = body[1].split(/\s+/).filter(Boolean);
+      const seen = new Set();
+      for (let i = 0; i < words.length; ) {
+        const key = nameOf(words[i]);
+        if (!key || seen.has(key)) return no('mask DecodeParms');
+        seen.add(key);
+        if (mf === 'JBIG2Decode' && key === 'JBIG2Globals' && (/^@[A-Za-z0-9_]+$/.test(words[i + 1] ?? '') || (/^\d+$/.test(words[i + 1] ?? '') && /^\d+$/.test(words[i + 2] ?? '') && words[i + 3] === 'R'))) {
+          i += words[i + 1].startsWith('@') ? 2 : 4;
+          continue;
+        }
+        const value = words[i + 1] ?? '';
+        if (mf === 'CCITTFaxDecode' && key in FAX_NUMBERS) {
+          if (!/^[+-]?\d+$/.test(value) || Number(value) < FAX_NUMBERS[key] || Number(value) > CAPS.maxDim) return no('mask DecodeParms ' + key);
+        } else if (mf === 'CCITTFaxDecode' && FAX_SWITCHES.has(key)) {
+          if (value !== 'true' && value !== 'false') return no('mask DecodeParms ' + key);
+        } else return no('mask DecodeParms key ' + key);
+        i += 2;
+      }
+    }
     const t = mk.ctm;
+    if (mk.loose) return no('the matrix of the mask is not one every reader computes alike');
     if (t[1] !== 0 || t[2] !== 0) return no('mask rotated or skewed');
     const mxs = [t[4], t[4] + t[0]];
     const mys = [t[5], t[5] + t[3]];
