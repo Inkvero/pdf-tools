@@ -765,7 +765,12 @@ function findPage(doc: Doc, pageIndex: number): { catalog: { num: number; gen: n
     path: { num: number; gen: number }[]): number => {
     if (depth > READER.maxTreeDepth) unsure('page tree depth');
     if (open.has(ref.num)) unsure('page tree loop');
-    if (seen.has(ref.num)) unsure('page tree loop');
+    // A node reached a second time (a page listed twice, a node under two parents): pdf.js refuses the second
+    // visit as a loop, other readers count the page again.
+    if (seen.has(ref.num)) {
+      irregular.push('a node reached twice');
+      return 1;
+    }
     seen.add(ref.num);
     const node = doc.dictOf(ref as Value, false);
     if (!node) return unsure('page tree node is not a dictionary');
