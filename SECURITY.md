@@ -79,11 +79,22 @@ Nothing in a file is executed, no file or network access happens, and nothing is
   definition and a `/Length` that matches its data (for compressed content, plus at most one end of line before `endstream`); the page has only the accepted keys; the content is made of a
   few operators with plain operands (no text, no path painting, no inline image, no form XObject); the image is one
   8-bit `/DCTDecode` image in a device grey, device RGB or ICC colour space, placed within 1 pt, on every edge, of what a reader
-  shows (the crop box where the page has one, cut to the media box, else the media box) with every clip containing it. It reads the page tree strictly: each node below the root names the node above
+  shows (the crop box where the page has one, which must lie in the media box, else the media box) with every clip containing it. It reads the page tree strictly: each node below the root names the node above
   it as its `/Parent` and the root names none, every node with kids has a `/Count` equal to the pages below it,
   no node is reached twice, and every kid is a reference to a dictionary typed `/Page` (without kids) or `/Pages`
-  (with kids), so that readers that find a page by `/Parent`, by `/Count` or by `/Type` find the same one. A comment in a content stream must end, with an end of line, in the stream it began in, unless that is the last stream: readers that join the streams read on into the next as part of the comment, readers that read them apart do not, so a comment left open at the end of any other stream is refused as `OTHER_CONTENT`. A file that two readers could read differently is refused as
+  (with kids), so that a reader that finds a page by `/Parent`, by `/Count` or by `/Type` finds the same one. A comment in a content stream must end, with an end of line, in the stream it began in, unless that is the last stream: readers that join the streams read on into the next as part of the comment, readers that read them apart do not, so a comment left open at the end of any other stream is refused as `OTHER_CONTENT`. A file that pdf.js and poppler could read differently is refused as
   `NOT_SINGLE_READING`; a file that is in doubt is refused, never accepted.
+- **Every number is bounded** to a range that pdf.js and poppler both read the same way: the numbers of the page boxes
+  within ±14,400 and the sides of the media box and of what is shown of it from 3 to 14,400 points (ISO 32000-1:2008,
+  Annex C.2 recommends sides of 3 to 14,400 units; it is a recommendation), a crop box inside the media box on every edge, `/Rotate` a whole number that is a multiple
+  of 90 from -360 to 360, the operands of `cm` (only a scale and a move, within ±100,000, a scale of at least 1/100,000)
+  and of `re` (within ±100,000), the stencil mask's sides and pixels under the image's caps and its `/DecodeParms` in a
+  closed form, and a JPEG whose one frame header says the size and the number of components of the image dictionary.
+- **What the promise is.** `readPageImage` returns a page's image when the page has the accepted form, and that form is
+  checked against pdf.js 6.5.438 and poppler 26.11.0 by a differential that runs before a release, outside `npm test`:
+  every generated file the call accepts is read by both readers, and the call's answer (the image, its size, the page
+  box, the rotation, that nothing else is painted) must agree with both, within 1 pt. No other program that reads
+  PDF files was run, and none is claimed.
 - **Fixed caps**, not changed by any option: 16 content streams, 262,144 stored and 65,536 decoded content bytes
   (decoding stops at the cap), 64 operators, `q` nesting 8, numbers of at most 32 and names of at most 127
   characters, 20,000 pixels a side and 40,000,000 pixels. Every loop over input-sized data checks the time limit and

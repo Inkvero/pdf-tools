@@ -86,9 +86,13 @@ if (page.ok) {
 
 The form is narrow on purpose: one revision, no encryption, content made only of `q`, `Q`, `cm`, clips, `ri`, `g`
 and `Do`, one 8-bit `/DCTDecode` image in `/DeviceGray`, `/DeviceRGB` or an ICC colour space of one or three
-components, placed to within 1 pt of what a reader shows of the page (the crop box, cut to the media box, else the media box), and at most one stencil mask. Everything else is refused with a
-reason, and the file is never "repaired" into the form. [docs/api.md](docs/api.md) lists every reason and `detail`
-in the order the checks run.
+components, placed to within 1 pt of what a reader shows of the page (the crop box, which must lie in the media box,
+else the media box), and at most one stencil mask. Every number is held to a range that pdf.js and poppler read alike
+(page boxes within ±14,400 pt and sides of 3 to 14,400 pt, `/Rotate` a multiple of 90 within ±360, `cm` only a scale and
+a move). When a page has this form, `readPageImage` returns its image, and the form is checked against pdf.js 6.5.438
+and poppler 26.11.0 by a differential that reads every generated accepted file with both; no other program is
+claimed. Everything else is refused with a reason, and the file is never "repaired" into the form.
+[docs/api.md](docs/api.md) lists every reason and `detail` in the order the checks run.
 
 ## Active content
 
