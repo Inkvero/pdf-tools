@@ -171,6 +171,7 @@ interface ObjDef {
   stream: Stream | null;
   dupKey: boolean; // a repeated key in any dictionary of the object
   badExtent: boolean; // /Length is neither the data nor the data plus one end of line
+  wrongLength: boolean; // a /Length written in the dictionary that does not lead to `endstream` at all
 }
 
 // Byte classes. The PDF white-space characters; VT (0x0B) is deliberately not one: readers differ on it, and any
@@ -491,6 +492,8 @@ class Doc {
     for (let i = 0; i <= maxNum; i++) if (!this.xref.has(i)) unsure('a gap in the table');
 
     for (const [num, e] of this.xref) if (e.inUse) this.parseObject(num, e);
+    // A stream length that is wrong anywhere in the file: the file had to be repaired to be read.
+    for (const d of this.objs.values()) if (d.wrongLength) stop('NOT_SINGLE_READING', 'a stream whose /Length does not lead to endstream');
 
     // The tiling.
     const defs = [...this.objs.values()].sort((a, c) => a.start - c.start);
@@ -555,6 +558,7 @@ class Doc {
     p.skipWsAndComments();
     let stream: Stream | null = null;
     let badExtent = false;
+    let wrongLength = false;
     const after = latin1(b, p.pos, Math.min(b.length, p.pos + 9));
     if (after.startsWith('stream')) {
       if (value.t !== 'dict') unsure('stream without a dictionary');
@@ -587,6 +591,16 @@ class Doc {
         if (idx < 0) unsure('a stream without endstream');
         if (/endst(eam|rea)/.test(latin1(b, q, idx))) unsure('an end-of-stream word inside stream data');
         badExtent = true;
+        // A /Length written in the dictionary that does not lead to `endstream` even past white space: a reader
+        // has to look for the end of the data, so the file as a whole had to be repaired (step 4), whether or
+        // not the stream is read. (With more than one end of line before `endstream`, or a /Length by
+        // reference, only the stream's own extent is in doubt: step 6, when it is read.)
+        if (lenV.t === 'num') {
+          let w = dataEnd;
+          while (w < b.length && isWs(b[w])) w++;
+          if (b[w] === 0x25) unsure('a comment after stream data');
+          if (latin1(b, w, w + 9) !== 'endstream' || (w + 9 < b.length && !isWs(b[w + 9]) && !isDelim(b[w + 9]))) wrongLength = true;
+        }
         p.pos = idx + 9;
         stream = { dataStart: q, dataEnd: idx };
       } else {
@@ -598,7 +612,7 @@ class Doc {
       }
     }
     p.expectKeyword('endobj');
-    const def: ObjDef = { num, gen: e.gen, start: s, end: p.pos, value, stream, dupKey: p.dupKey, badExtent };
+    const def: ObjDef = { num, gen: e.gen, start: s, end: p.pos, value, stream, dupKey: p.dupKey, badExtent, wrongLength };
     this.objs.set(num, def);
     return def;
   }
