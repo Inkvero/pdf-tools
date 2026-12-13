@@ -1196,9 +1196,14 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
   if (!(media[2] > media[0]) || !(media[3] > media[1])) return other('page-keys', 'a /MediaBox without width or height');
 
   // Step 8.
+  // What a reader shows of the page: pdf.js and poppler show the crop box, cut to the media box, where the page
+  // has one, else the media box. The image is measured against that view, so the 1 pt of the crop box and the
+  // 1 pt of the image do not add up.
+  let view: Rect = media;
   if (inh.cropBox !== undefined) {
     const crop = box(doc, inh.cropBox);
-    if (!crop || !near(crop, media, CAPS.edgeTolerancePt)) notWhole('crop-box', '/CropBox differs from /MediaBox');
+    if (!crop || !near(crop, media, CAPS.edgeTolerancePt)) return notWhole('crop-box', '/CropBox differs from /MediaBox');
+    view = [Math.max(crop[0], media[0]), Math.max(crop[1], media[1]), Math.min(crop[2], media[2]), Math.min(crop[3], media[3])];
   }
 
   // Step 9.
@@ -1317,7 +1322,7 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
               notWhole('placement', 'the image is rotated, skewed or flipped');
             }
             const rect: Rect = [c[4], c[5], c[4] + c[0], c[5] + c[3]];
-            if (!near(rect, media, CAPS.edgeTolerancePt)) notWhole('placement', 'an edge more than 1 pt off');
+            if (!near(rect, view, CAPS.edgeTolerancePt)) notWhole('placement', 'an edge more than 1 pt off what a reader shows');
             if (gs.clipSkewed) notWhole('clip', 'a clip in force set under a rotated or skewed CTM');
             if (gs.clip && !contains(gs.clip, rect)) notWhole('clip', 'the clip cuts the image');
             image = { ...info, start: xo.stream.dataStart, end: xo.stream.dataEnd, num: xo.num };
