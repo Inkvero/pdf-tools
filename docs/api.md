@@ -92,8 +92,11 @@ a decoder accepts. A scan that is cut off or holds other bytes is returned as it
 
 `mask` is `null`, or describes a stencil mask the page paints over the image: `{ width, height, filter }`, with
 `filter` one of the standard filter names or `null` for none. The mask is described, not applied, and its data is
-not returned. A `/JBIG2Decode` or `/JPXDecode` mask says its size in its own data too; that is not read, so it is not
-compared with the `/Width` and `/Height` reported here (the frame header of a `/DCTDecode` mask is).
+not returned. A mask's data can say a size of its own, and readers differ on which size they paint, so where the
+data says one it must be the `/Width` and `/Height` reported here: the `/Columns` and `/Rows` of a `/CCITTFaxDecode`
+mask, the page information segment a `/JBIG2Decode` mask begins with (its later segments are not read), the frame
+header of a `/DCTDecode` mask. The header of a `/JPXDecode` mask is not read. Nor is a mask's data decoded: a mask
+whose data ends before its last row is described all the same, and readers paint the missing rows differently.
 
 A page that is not of this form gives `{ ok: false, pageIndex, reason, detail? }`. `reason` is one of the words
 below; `detail` is present only where the reason has more to say. Both are fixed words, never text from the file.
@@ -132,7 +135,7 @@ The checks run in this fixed order and the first that fails gives the answer, so
 | 14 | the image data does not begin as a JPEG whose scan header comes within 64 segments and 65,536 bytes; it has no frame header before the scan, more than one, or one that is not of a baseline or progressive frame; or the frame header does not say 8-bit samples and the width, height and number of components of the image dictionary | `UNSUPPORTED_IMAGE` | |
 | 15 | the image is not placed axis-aligned and unflipped, or is not within 1 pt, on every edge, of what a reader shows (the crop box where the page has one, else the media box); or a `cm` on the way is not only a scale and a move, or has a number beyond ±100,000, or leaves a scale outside 1/100,000 to 100,000 or a move beyond ±100,000 | `NOT_WHOLE_PAGE` | `'placement'` |
 | 15 | a clip in force does not contain the image rectangle, or was set under such a `cm`, or by a `re` with a number beyond ±100,000 | `NOT_WHOLE_PAGE` | `'clip'` |
-| 16 | the stencil mask is not a 1-bit `/ImageMask` with the accepted keys, has a `/Decode`, has an unknown filter, has a width or height that is not a direct whole number from 1 to 20,000 or more than 40,000,000 pixels, has `/DecodeParms` other than none or an empty dictionary (with `/CCITTFaxDecode`: direct whole numbers `/K` from -1 to 20,000, `/Columns` from 1 and `/Rows` from 0, each to 20,000, and the switches `/BlackIs1`, `/EndOfLine`, `/EncodedByteAlign`, `/EndOfBlock` as `true` or `false`; with `/JBIG2Decode`: only `/JBIG2Globals` as a reference), is a JPEG whose frame header does not say its width and height and one component (read as for the image), or is placed outside the media box or not axis-aligned | `OTHER_CONTENT` | `'images'` |
+| 16 | the stencil mask is not a 1-bit `/ImageMask` with the accepted keys, has a `/Decode`, has an unknown filter, has a width or height that is not a direct whole number from 1 to 20,000 or more than 40,000,000 pixels, has `/DecodeParms` other than none or an empty dictionary (with `/CCITTFaxDecode`: direct whole numbers `/K` from -1 to 20,000, `/Columns` from 1 and `/Rows` from 0, each to 20,000, and the switches `/BlackIs1`, `/EndOfLine`, `/EncodedByteAlign`, `/EndOfBlock` as `true` or `false`; with `/JBIG2Decode`: only `/JBIG2Globals` as a reference), is a `/CCITTFaxDecode` mask whose `/Columns` (1,728 when absent, also when there is no `/DecodeParms`) is not its `/Width`, whose `/Rows` is present and not its `/Height`, or that has `/EndOfLine true` or `/EndOfBlock false`, is a `/JBIG2Decode` mask whose data does not begin with a page information segment (type 48, no referred segments, page 1, 19 bytes) of its `/Width` and `/Height`, is a JPEG whose frame header does not say its width and height and one component (read as for the image), or is placed outside the media box or not axis-aligned | `OTHER_CONTENT` | `'images'` |
 | 17 | the content ends and no image was painted | `NO_IMAGE` | |
 
 The accepted content is made of `q`, `Q`, `cm`, `re` followed by `W n` (a clip), `ri`, `g` (with a value from 0
@@ -153,7 +156,7 @@ boxes' numbers (±14,400) and sides (3 to 14,400 points; ISO 32000-1:2008, Annex
 14,400 units, a recommendation, not a rule of the file format), `/Rotate` (a multiple of 90 within ±360), the
 operands of `cm` (only scale and move: `a 0 0 d e f`, each within ±100,000, a scale of at least 1/100,000, and the
 same for the product in force) and of `re` (within ±100,000), the mask's sides and pixels (as the image's), and the
-mask's `/DecodeParms`. A file with a number outside these is refused with the reason of the check it belongs to; it
+mask's `/DecodeParms`, whose `/Columns` and `/Rows` are the mask's own size. A file with a number outside these is refused with the reason of the check it belongs to; it
 is not repaired into the form.
 
 `'text'` says only that the first thing outside the accepted form was a text operator: the call does not look at

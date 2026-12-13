@@ -89,7 +89,9 @@ Nothing in a file is executed, no file or network access happens, and nothing is
   Annex C.2 recommends sides of 3 to 14,400 units; it is a recommendation), a crop box inside the media box on every edge, `/Rotate` a whole number that is a multiple
   of 90 from -360 to 360, the operands of `cm` (only a scale and a move, within ±100,000, a scale of at least 1/100,000)
   and of `re` (within ±100,000), the stencil mask's sides and pixels under the image's caps and its `/DecodeParms` in a
-  closed form, and a JPEG whose one frame header says the size and the number of components of the image dictionary.
+  closed form (for `/CCITTFaxDecode`, `/Columns` equal to the mask's `/Width`, `/Rows` absent or equal to its `/Height`,
+  `/EndOfLine` and `/EndOfBlock` at their defaults), a `/JBIG2Decode` mask that begins with a page information segment
+  of the mask's size, and a JPEG whose one frame header says the size and the number of components of the image dictionary.
 - **What the promise is.** `readPageImage` returns a page's image when the page has the accepted form, and that form is
   checked against pdf.js 6.5.438 and poppler 26.11.0 by a differential that runs before a release, outside `npm test`:
   every generated file the call accepts is read by both readers, and the call's answer (the image, its size, the page
