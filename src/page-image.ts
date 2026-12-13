@@ -89,6 +89,10 @@ const MASK_FILTERS = new Set(['ASCIIHexDecode', 'ASCII85Decode', 'LZWDecode', 'F
 /** The parameters a mask's /CCITTFaxDecode may have: whole numbers from the first value up to the side cap, and switches. */
 const FAX_NUMBERS = new Map([['K', -1], ['Columns', 1], ['Rows', 0]]);
 const FAX_SWITCHES = new Set(['BlackIs1', 'EndOfLine', 'EncodedByteAlign', 'EndOfBlock']);
+/** The two switches that may only say their default. */
+const FAX_SWITCH_HELD = new Map([['EndOfLine', false], ['EndOfBlock', true]]);
+/** /Columns when the parameters do not say it. */
+const FAX_COLUMNS = 1728;
 /** The image filters a refusal names; any other is `'other'`. */
 const NAMED_FILTERS = new Set(['JBIG2Decode', 'JPXDecode', 'CCITTFaxDecode', 'FlateDecode', 'LZWDecode', 'RunLengthDecode']);
 const INTENTS = new Set(['AbsoluteColorimetric', 'RelativeColorimetric', 'Saturation', 'Perceptual']);
@@ -241,6 +245,17 @@ type Matrix = [number, number, number, number, number, number];
 
 const rect = (xa: number, ya: number, xb: number, yb: number): Rect => [Math.min(xa, xb), Math.min(ya, yb), Math.max(xa, xb), Math.max(ya, yb)];
 const near = (a: Rect, b: Rect): boolean => Math.abs(a[0] - b[0]) <= EDGE && Math.abs(a[1] - b[1]) <= EDGE && Math.abs(a[2] - b[2]) <= EDGE && Math.abs(a[3] - b[3]) <= EDGE;
+
+/**
+ * A JBIG2 stream names the size of its page in its first segment. One reader gives the bytes of that page, cut
+ * into rows of the mask's /Width, another decodes to the mask's size: so the stream begins with its page
+ * information segment (type 48, no referred segments, page 1, 19 bytes of data), and that says the mask's size.
+ * The segments after it are not read.
+ */
+function pageInformationSays(data: Uint8Array, width: number, height: number): boolean {
+  const u32 = (at: number): number => ((data[at] << 24) | (data[at + 1] << 16) | (data[at + 2] << 8) | data[at + 3]) >>> 0;
+  return data.length >= 30 && data[4] === 48 && data[5] === 0 && data[6] === 1 && u32(7) === 19 && u32(11) === width && u32(15) === height;
+}
 const contains = (outer: Rect, inner: Rect): boolean => outer[0] <= inner[0] + SLACK && outer[1] <= inner[1] + SLACK && outer[2] >= inner[2] - SLACK && outer[3] >= inner[3] - SLACK;
 /** `m` applied before `n` (what `cm` does to the matrix in force). */
 const multiply = (m: Matrix, n: Matrix): Matrix => [
@@ -724,12 +739,12 @@ export class PageReading {
       if (!(name instanceof PdfName) || !MASK_FILTERS.has(name.name)) return refuse('OTHER_CONTENT', 'images');
       filter = name.name as PageImageMaskFilter;
     }
-    this.maskParameters(dict, filter);
     // The size, within the caps of the image: far inside what any reader takes for an image.
     const width = this.directInteger(dict, 'Width');
     const height = this.directInteger(dict, 'Height');
     if (width === undefined || height === undefined || width < 1 || height < 1) return refuse('OTHER_CONTENT', 'images');
     if (width > PAGE_IMAGE_CAPS.side || height > PAGE_IMAGE_CAPS.side || width * height > PAGE_IMAGE_CAPS.pixels) return refuse('OTHER_CONTENT', 'images');
+    this.maskParameters(dict, filter, width, height);
     return { width, height, filter };
   }
 
@@ -738,9 +753,18 @@ export class PageReading {
    * /Columns and /Rows as whole numbers in digits within the side cap, and of switches that are true or false;
    * for /JBIG2Decode a dictionary of /JBIG2Globals. A reader that takes only whole numbers falls back to a default
    * where another reads the value written, and each has its own largest number.
+   *
+   * CCITT data has no size of its own. One reader decodes rows of /Columns bits and cuts the bytes into rows of
+   * /Width, another gives /Columns, /Rows and the mask's size to its decoder: so /Columns (1,728 when absent) is
+   * the mask's /Width and /Rows, when present, its /Height. /EndOfLine and /EndOfBlock stay at their defaults:
+   * one of the two readers decodes without /EndOfBlock, and they differ on /EndOfLine true.
    */
-  private maskParameters(dict: PdfDict, filter: PageImageMaskFilter): void {
-    if (!dict.has('DecodeParms')) return;
+  private maskParameters(dict: PdfDict, filter: PageImageMaskFilter, width: number, height: number): void {
+    if (!dict.has('DecodeParms')) {
+      if (filter === 'CCITTFaxDecode' && width !== FAX_COLUMNS) return refuse('OTHER_CONTENT', 'images');
+      return;
+    }
+    let columns = FAX_COLUMNS;
     const parms = this.follow(dict.get('DecodeParms')).value;
     if (!(parms instanceof PdfDict) || parms.stream) return refuse('OTHER_CONTENT', 'images');
     // (A short loop: no more entries than the lists have names.)
@@ -750,12 +774,16 @@ export class PageReading {
       if (least !== undefined) {
         const n = this.directInteger(parms, key);
         if (n === undefined || n < least || n > PAGE_IMAGE_CAPS.side) return refuse('OTHER_CONTENT', 'images');
+        if (key === 'Columns') columns = n;
+        if (key === 'Rows' && n !== height) return refuse('OTHER_CONTENT', 'images');
       } else if (filter === 'CCITTFaxDecode' && FAX_SWITCHES.has(key)) {
         if (typeof value !== 'boolean') return refuse('OTHER_CONTENT', 'images');
+        if (FAX_SWITCH_HELD.has(key) && value !== FAX_SWITCH_HELD.get(key)) return refuse('OTHER_CONTENT', 'images');
       } else if (!(filter === 'JBIG2Decode' && key === 'JBIG2Globals' && value instanceof PdfRef)) {
         return refuse('OTHER_CONTENT', 'images');
       }
     }
+    if (filter === 'CCITTFaxDecode' && columns !== width) return refuse('OTHER_CONTENT', 'images');
   }
 
   /**
@@ -894,6 +922,8 @@ export class PageReading {
               const found = this.mask(dict);
               // A mask that is a JPEG: its one frame header says the size too, and one component.
               if (found.filter === 'DCTDecode' && !(yield* this.frame(this.extents.get(dict)!, found.width, found.height, 1))) return refuse('OTHER_CONTENT', 'images');
+              // A mask that is JBIG2: its page information says the size too.
+              if (found.filter === 'JBIG2Decode' && !pageInformationSays(this.extents.get(dict)!, found.width, found.height)) return refuse('OTHER_CONTENT', 'images');
               if (state.loose) return refuse('OTHER_CONTENT', 'images');
               if (!contains(media, rect(c[4], c[5], c[4] + c[0], c[5] + c[3]))) return refuse('OTHER_CONTENT', 'images');
               mask = found;
