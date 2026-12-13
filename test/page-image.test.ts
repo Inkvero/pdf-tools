@@ -67,7 +67,7 @@ describe('readPageImage on generated files', () => {
       }
       expect(againstModel(outcome, modelOracle(f.model, f.options))).toBe('');
       const answer = referenceOf(bytes, f.options);
-      if (answer) expect(againstReference(outcome, answer, bytes)).toBe('');
+      if (answer && !f.noByteOracle) expect(againstReference(outcome, answer, bytes)).toBe('');
     });
   }
 

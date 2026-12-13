@@ -388,6 +388,62 @@ export function fixtures() {
   add('large-string-in-content', 'large-string', 'a 4 MB string literal inside the content', ed(X, (m) => drawText(m, `q ${big(4 * 1024 * 1024)} ri 600 0 0 840 0 0 cm /Im0 Do Q`)), { reasons: ['OTHER_CONTENT', 'TOO_LARGE'], orThrows: ['LIMIT_EXCEEDED'] });
   add('large-string-resources', 'large-string', 'a 4 MB string object referred to by an unused /Resources key', ed(A, (m) => { m.objs.str = { plain: big(4 * 1024 * 1024) }; m.resources.Extra = '@str'; }), 'any');
 
+  // ===== object streams and cross-reference streams ====================================================
+  // The page, its parents, /Resources and indirect /Length objects kept inside an object stream (a stream
+  // itself cannot be); the cross-reference is a stream. The independent byte reader reads classic files only, so
+  // these are checked against the model and the stored bytes, not against it.
+  const objstm = (id, desc, model, expect, options) => add(`objstm-${id}`, 'objstm', desc, model, expect, options);
+  const PK = (...names) => (m) => {
+    m.version = '1.5';
+    m.pack = names;
+    m.xrefStream = true;
+  };
+  const XS = (m) => {
+    m.version = '1.5';
+    m.xrefStream = true;
+  };
+  const ALL = ['catalog', 'pages', 'page', 'resources'];
+  objstm('xref-stream-only', 'a cross-reference stream, every object written as an ordinary object', ed(A, XS), 'ok');
+  objstm('page-and-resources', 'the page and /Resources inside an object stream', ed(A, PK('page', 'resources')), 'ok');
+  objstm('catalog-pages-page-resources', 'catalog, page tree, page and /Resources inside an object stream', ed(A, PK(...ALL)), 'ok');
+  objstm('page-resources-inline', 'the page with /Resources written inside it, inside an object stream', ed(A, (m) => { m.resourcesInline = true; PK('catalog', 'pages', 'page')(m); }), 'ok');
+  objstm('lengths', 'the indirect /Length of the image and of the content parts inside an object stream', ed(A, (m) => {
+    m.objs.image.length = 'indirect';
+    for (const p of m.parts) p.length = 'indirect';
+    PK(...ALL, 'len_image', 'len_c0', 'len_c1')(m);
+  }), 'ok');
+  objstm('mask', 'a CCITT stencil mask whose /Length is inside an object stream', ed(A, (m) => {
+    withMask(m, 'ccitt');
+    m.objs.mask.length = 'indirect';
+    PK(...ALL, 'len_mask')(m);
+  }), 'ok');
+  objstm('second-page', 'the picture on page 2; the first page and the tree inside an object stream', ed(A, (m) => { m.leadingPages = 1; PK(...ALL, 'lead0')(m); }), 'ok', { pageIndex: 1 });
+  objstm('inherited-keys', '/MediaBox, /Rotate and /Resources only on the /Pages node, inside an object stream', ed(A, (m) => {
+    m.pagesDict = { MediaBox: m.page.MediaBox, Rotate: '90', Resources: '@resources' };
+    delete m.page.MediaBox;
+    delete m.page.Resources;
+    PK(...ALL)(m);
+  }), 'ok');
+  objstm('icc', 'an ICCBased image, the page and /Resources inside an object stream', ed(A, (m) => { setImage(m, 40, 56, 'icc3'); PK(...ALL)(m); }), 'ok');
+  objstm('text-operator', 'a text operator in the content; the page inside an object stream', ed(A, (m) => { drawText(m, 'BT ET q 595.2 0 0 841.68 0 0 cm /Im0 Do Q'); PK(...ALL)(m); }), R('OTHER_CONTENT'));
+  objstm('annotations', 'a non-empty /Annots on a page inside an object stream', ed(A, (m) => { m.page.Annots = '[ 99 0 R ]'; PK(...ALL)(m); }), R('OTHER_CONTENT'));
+  objstm('page-key', 'an unknown page key on a page inside an object stream', ed(A, (m) => { m.page.AA = '<< >>'; PK(...ALL)(m); }), R('OTHER_CONTENT'));
+  objstm('cropbox', 'a smaller /CropBox on a page inside an object stream', ed(X, (m) => { m.page.CropBox = '[50 50 550 790]'; PK(...ALL)(m); }), R('NOT_WHOLE_PAGE'));
+  objstm('no-page', 'a page index the file does not have; the tree inside an object stream', ed(A, PK(...ALL)), R('NO_PAGE'), { pageIndex: 5 });
+  objstm('undefined-name', 'a name /Resources does not define; /Resources inside an object stream', ed(A, (m) => { drawText(m, 'q /Zz9 Do Q'); PK(...ALL)(m); }), R('NOT_SINGLE_READING'));
+  objstm('no-image', 'content that paints nothing; the page inside an object stream', ed(A, (m) => { drawText(m, 'q Q'); PK(...ALL)(m); }), R('NO_IMAGE'));
+  objstm('second-image', 'two pictures; /Resources inside an object stream', ed(A, (m) => {
+    m.objs.image2 = imageObj(40, 56, 'rgb');
+    m.resources.XObject.Im1 = '@image2';
+    drawText(m, 'q 595.2 0 0 841.68 0 0 cm /Im0 Do Q q 595.2 0 0 841.68 0 0 cm /Im1 Do Q');
+    PK(...ALL)(m);
+  }), R('MORE_THAN_ONE_IMAGE'));
+  objstm('image-filter-jpx', 'an image with /JPXDecode; the page inside an object stream', ed(A, (m) => { imgDict(m, { Filter: '/JPXDecode' }); PK(...ALL)(m); }), R('UNSUPPORTED_FILTER'));
+  objstm('image-bits', 'an image with /BitsPerComponent 4; the page inside an object stream', ed(A, (m) => { imgDict(m, { BitsPerComponent: '4' }); PK(...ALL)(m); }), R('UNSUPPORTED_IMAGE'));
+  objstm('placement', 'a picture 100 pt off; the page inside an object stream', ed(X, (m) => { drawText(m, 'q 500 0 0 840 0 0 cm /Im0 Do Q'); PK(...ALL)(m); }), R('NOT_WHOLE_PAGE'));
+  objstm('encrypted', 'a cross-reference stream whose dictionary has /Encrypt', ed(A, (m) => { m.encrypt = true; PK(...ALL)(m); }), R('ENCRYPTED'));
+  objstm('xref-stream-encrypted', 'a cross-reference stream with /Encrypt and no object stream', ed(A, (m) => { m.encrypt = true; XS(m); }), R('ENCRYPTED'));
+
   // ===== the order of checks (the documented order of checks): files that fail in two ways =========
   const two = (id, desc, model, expect, options) => add(`order-${id}`, 'order', desc, model, expect, options);
   const keep = (m) => m;
@@ -419,6 +475,18 @@ export function fixtures() {
 
   // ===== reason and detail for every refusal (the documented order of checks) =======================
   const SPEC = [
+    [/^objstm-text-operator$/, ['OTHER_CONTENT', 'text']],
+    [/^objstm-annotations$/, ['OTHER_CONTENT', 'annotations']],
+    [/^objstm-page-key$/, ['OTHER_CONTENT', 'page-keys']],
+    [/^objstm-cropbox$/, ['NOT_WHOLE_PAGE', 'crop-box']],
+    [/^objstm-placement$/, ['NOT_WHOLE_PAGE', 'placement']],
+    [/^objstm-no-page$/, ['NO_PAGE']],
+    [/^objstm-undefined-name$/, ['NOT_SINGLE_READING']],
+    [/^objstm-no-image$/, ['NO_IMAGE']],
+    [/^objstm-second-image$/, ['MORE_THAN_ONE_IMAGE']],
+    [/^objstm-image-filter-jpx$/, ['UNSUPPORTED_FILTER', null]],
+    [/^objstm-image-bits$/, ['UNSUPPORTED_IMAGE']],
+    [/^objstm-(xref-stream-)?encrypted$/, ['ENCRYPTED']],
     [/^update-/, ['NOT_SINGLE_READING', 'revisions']],
     [/^linearized/, ['NOT_SINGLE_READING', 'linearized']],
     [/^order-no-page/, ['NO_PAGE']],
@@ -454,7 +522,7 @@ export function fixtures() {
     [/^image-|^order-image-keys-and-size$/, ['UNSUPPORTED_IMAGE']],
   ];
   const FILTER_DETAIL = [
-    [/^image-filter-jpx$|^order-filter-and-image-keys$/, 'JPXDecode'], [/^image-filter-jbig2$/, 'JBIG2Decode'], [/^image-filter-flate$/, 'FlateDecode'],
+    [/^image-filter-jpx$|^objstm-image-filter-jpx$|^order-filter-and-image-keys$/, 'JPXDecode'], [/^image-filter-jbig2$/, 'JBIG2Decode'], [/^image-filter-flate$/, 'FlateDecode'],
     [/^image-filter-ccitt$/, 'CCITTFaxDecode'], [/^image-filter-lzw$/, 'LZWDecode'], [/^image-filter-runlength$/, 'RunLengthDecode'],
     [/^image-filter-(dct-abbreviation|none|other)$/, 'other'], [/^image-filter-chain/, 'filter-chain'],
   ];
@@ -463,6 +531,7 @@ export function fixtures() {
   const UNSURE = new Set(['name-with-escape', 'resources-key-twice-by-escape', 'repaired-startxref', 'repaired-xref-junk', 'repaired-no-xref', 'repaired-bad-offsets', 'length-ref-to-string', 'large-string-length']);
   for (const f of list) {
     if (UNSURE.has(f.id)) f.oracleUnsure = true;
+    if (f.group === 'objstm') f.noByteOracle = true;
     if (f.expect === 'either' || f.expect === 'any') f.expect = 'ok';
     if (!(typeof f.expect === 'object' && f.expect.reasons)) continue;
     const row = SPEC.find(([re]) => re.test(f.id));

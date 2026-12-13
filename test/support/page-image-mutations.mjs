@@ -116,7 +116,7 @@ const NAMES_W = Object.keys(MUTATORS).flatMap((k) => Array(Math.round((WEIGHTS[k
 let POOL;
 /** The accepted fixtures the mutants start from (without the 40 MP one). */
 export function basePool() {
-  POOL ??= fixtures().filter((f) => f.expect === 'ok' && f.id !== 'ok-size-40mp');
+  POOL ??= fixtures().filter((f) => f.expect === 'ok' && f.group !== 'objstm' && f.id !== 'ok-size-40mp');
   return POOL;
 }
 

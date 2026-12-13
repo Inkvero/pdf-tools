@@ -439,12 +439,41 @@ export function buildPdf(model) {
   // a first object that says the file is linearized (the highest number, written first)
   if (m.linearizedMark) plain('lin', '<< /Linearized 1 >>');
 
+  // Objects kept in an object stream (`m.pack`: names of non-stream objects, including indirect /Length
+  // objects) and a cross-reference stream (`m.xrefStream`) instead of a table. Not combined with the
+  // damage, update, shadow, encryption or linearization switches.
+  const packed = [];
+  for (const name of m.pack ?? []) {
+    const k = num[name];
+    const b = objects.get(k);
+    if (!b) throw new Error(`pack: no object ${name}`);
+    const text = b.toString('latin1');
+    const body = /^\d+ 0 obj\n([\s\S]*)\nendobj\n$/.exec(text);
+    if (!body || /\nstream\n/.test(body[1])) throw new Error(`pack: ${name} is a stream`);
+    packed.push({ k, body: body[1] });
+    objects.delete(k);
+  }
+  const stmNum = packed.length ? n + 1 : 0;
+  const xrefNum = m.xrefStream ? n + (packed.length ? 2 : 1) : 0;
+  if (stmNum) {
+    let head = '';
+    let rest = '';
+    for (const o of packed) {
+      head += `${o.k} ${Buffer.byteLength(rest, 'latin1')} `;
+      rest += o.body + '\n';
+    }
+    const data = deflateSync(latin1(head + rest));
+    const dict = { Type: '/ObjStm', N: String(packed.length), First: String(head.length), Filter: '/FlateDecode' };
+    objects.set(stmNum, streamObject(stmNum, dict, data, 'direct', 0, ser, null));
+  }
+
   // write in number order (the linearization mark first)
   const chunks = [latin1(`%PDF-${m.version}\n%\xe2\xe3\xcf\xd3\n`)];
   let pos = chunks[0].length;
   const offsets = new Map();
   const order = Array.from({ length: n }, (_, i) => i + 1);
   if (m.linearizedMark) order.unshift(order.pop());
+  if (stmNum) order.push(stmNum);
   for (const k of order) {
     const b = objects.get(k);
     if (!b) continue;
@@ -462,6 +491,28 @@ export function buildPdf(model) {
   }
   if (m.damage === 'no-xref') return { bytes: Buffer.concat(chunks), info: { encoded } };
   const xrefAt = pos;
+  if (xrefNum) {
+    const size = xrefNum + 1;
+    const rows = Buffer.alloc(size * 7);
+    const put = (i, type, a, b) => {
+      rows[i * 7] = type;
+      rows.writeUInt32BE(a, i * 7 + 1);
+      rows.writeUInt16BE(b, i * 7 + 5);
+    };
+    put(0, 0, 0, 65535);
+    for (let k = 1; k <= xrefNum; k++) {
+      const at = packed.findIndex((o) => o.k === k);
+      if (at >= 0) put(k, 2, stmNum, at);
+      else if (k === xrefNum) put(k, 1, xrefAt, 0);
+      else if (offsets.has(k)) put(k, 1, offsets.get(k), 0);
+      else put(k, 0, 0, 0);
+    }
+    const xdict = { Type: '/XRef', Size: String(size), Root: '1 0 R', W: '[1 4 2]', Filter: '/FlateDecode' };
+    if (m.encrypt) Object.assign(xdict, { Encrypt: `${num.enc} 0 R`, ID: '[<00112233445566778899aabbccddeeff> <00112233445566778899aabbccddeeff>]' });
+    chunks.push(streamObject(xrefNum, xdict, deflateSync(rows), 'direct', 0, ser, null));
+    chunks.push(latin1(`startxref\n${xrefAt}\n%%EOF\n`));
+    return { bytes: Buffer.concat(chunks), info: { encoded } };
+  }
   let xref = `xref\n0 ${n + 1}\n0000000000 65535 f \n`;
   for (let k = 1; k <= n; k++) {
     const off = offsets.get(k);
