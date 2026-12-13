@@ -60,6 +60,13 @@ const SLACK = 1e-6;
  */
 const BOX_REACH = 14_400;
 const LEAST_SIDE = 3;
+/**
+ * The matrices of the content: no number of a `cm` or of a clip rectangle beyond REACH either way, and after
+ * every `cm` a scale between 1/REACH and REACH and a move within REACH. Readers round a written number and a
+ * product in their own ways, a few parts in 10^15 apart; within these bounds, and without a turn or a skew on
+ * the way, the place of the image differs between them by far less than SLACK.
+ */
+const REACH = 100_000;
 /** Content bytes scanned between two checks of the time limit and the abort, each followed by a turn. */
 const SCAN_STEP = 4096;
 
@@ -240,11 +247,25 @@ const multiply = (m: Matrix, n: Matrix): Matrix => [
 const within = (outer: Rect, inner: Rect): boolean => inner[0] >= outer[0] && inner[1] >= outer[1] && inner[2] <= outer[2] && inner[3] <= outer[3];
 /** Whether the sides of `r` are sides a page may have. */
 const sized = (r: Rect): boolean => r[2] - r[0] >= LEAST_SIDE && r[3] - r[1] >= LEAST_SIDE && r[2] - r[0] <= BOX_REACH && r[3] - r[1] <= BOX_REACH;
+const reach = (x: number): boolean => Math.abs(x) <= REACH;
+const scale = (x: number): boolean => Math.abs(x) <= REACH && Math.abs(x) >= 1 / REACH;
+/**
+ * Whether `cm` with the numbers `m` leaves a matrix every reader holds alike: `m` a scale and a move within
+ * REACH, and `ctm`, the matrix in force after it, a scale and a move within the bounds of REACH.
+ */
+const steady = (m: Matrix, ctm: Matrix): boolean =>
+  m[1] === 0 && m[2] === 0 && reach(m[0]) && reach(m[3]) && reach(m[4]) && reach(m[5]) && scale(ctm[0]) && scale(ctm[3]) && reach(ctm[4]) && reach(ctm[5]);
+
 interface GraphicsState {
   ctm: Matrix;
+  /**
+   * The matrix in force came through a `cm` that was not steady (a turn or a skew, also one undone later, or a
+   * number out of bounds): where it puts things is not the same for every reader.
+   */
+  loose: boolean;
   /** The intersection of every clip in force, in default user space; null for none. */
   clip: Rect | null;
-  /** A clip in force was set under a matrix with a rotation or skew term. */
+  /** A clip in force was set under a loose matrix, or by a rectangle with a number out of bounds. */
   clipTurned: boolean;
 }
 
@@ -685,7 +706,7 @@ export class PageReading {
   *content(parts: Uint8Array[], xobjects: PdfDict | undefined, media: Rect, view: Rect): Generator<void, { image: ImageFound; mask: { width: number; height: number; filter: PageImageMaskFilter } | null }, void> {
     let operators = 0;
     const stack: GraphicsState[] = [];
-    let state: GraphicsState = { ctm: [1, 0, 0, 1, 0, 0], clip: null, clipTurned: false };
+    let state: GraphicsState = { ctm: [1, 0, 0, 1, 0, 0], loose: false, clip: null, clipTurned: false };
     // A rectangle waits for `W`, then for `n`: only then is it a clip and nothing else.
     let pending: 'none' | 're' | 'W' = 'none';
     let pendingRect: Rect = [0, 0, 0, 0];
@@ -744,9 +765,12 @@ export class PageReading {
             if (stack.length === 0) return refuse('OTHER_CONTENT', 'operators');
             state = stack.pop()!;
             break;
-          case 'cm':
-            state = { ...state, ctm: multiply(numeric(6) as Matrix, state.ctm) };
+          case 'cm': {
+            const m = numeric(6) as Matrix;
+            const ctm = multiply(m, state.ctm);
+            state = { ...state, ctm, loose: state.loose || !steady(m, ctm) };
             break;
+          }
           case 'ri':
             if (operands !== 1 || name === undefined || !INTENTS.has(name)) return refuse('OTHER_CONTENT', 'operators');
             break;
@@ -758,7 +782,7 @@ export class PageReading {
           case 're': {
             const [x, y, w, h] = numeric(4);
             const c = state.ctm;
-            pendingTurned = c[1] !== 0 || c[2] !== 0;
+            pendingTurned = state.loose || !reach(x) || !reach(y) || !reach(w) || !reach(h);
             pendingRect = rect(x * c[0] + c[4], y * c[3] + c[5], (x + w) * c[0] + c[4], (y + h) * c[3] + c[5]);
             pending = 're';
             break;
@@ -774,6 +798,7 @@ export class PageReading {
             const r = pendingRect;
             state = {
               ctm: state.ctm,
+              loose: state.loose,
               clip: c ? [Math.max(c[0], r[0]), Math.max(c[1], r[1]), Math.min(c[2], r[2]), Math.min(c[3], r[3])] : r,
               clipTurned: state.clipTurned || pendingTurned,
             };
@@ -800,12 +825,15 @@ export class PageReading {
               const placed: Rect = [c[4], c[5], c[4] + c[0], c[5] + c[3]];
               if (!near(placed, view)) return refuse('NOT_WHOLE_PAGE', 'placement');
               if (state.clipTurned || (state.clip && !contains(state.clip, placed))) return refuse('NOT_WHOLE_PAGE', 'clip');
+              // Upright by the numbers here, through a matrix that is not the same for every reader (a turn undone,
+              // a number out of bounds): the place is not one every reader gives it.
+              if (state.loose) return refuse('NOT_WHOLE_PAGE', 'placement');
               image = found;
             } else {
               if (!image) return refuse('OTHER_CONTENT', 'images');
               if (mask) return refuse('MORE_THAN_ONE_IMAGE');
               const found = this.mask(dict);
-              if (c[1] !== 0 || c[2] !== 0 || c[0] === 0 || c[3] === 0) return refuse('OTHER_CONTENT', 'images');
+              if (state.loose) return refuse('OTHER_CONTENT', 'images');
               if (!contains(media, rect(c[4], c[5], c[4] + c[0], c[5] + c[3]))) return refuse('OTHER_CONTENT', 'images');
               mask = found;
             }
