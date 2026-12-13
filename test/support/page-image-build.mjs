@@ -413,7 +413,7 @@ export function buildPdf(model) {
 
   for (const [name, o] of Object.entries(m.objs)) {
     if (o.plain !== undefined) {
-      plain(name, o.plain);
+      plain(name, ser(o.plain));
       continue;
     }
     let data = Buffer.from(o.data ?? '');

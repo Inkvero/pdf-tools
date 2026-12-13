@@ -417,6 +417,10 @@ export class PageReading {
       // The reference that led to the node, and the one to its /Kids, are followed again, each object checked.
       if (this.follow(n.via).value !== n.node) return refuse('NOT_SINGLE_READING');
       if (n !== this.leaf) this.follow(n.node.get('Kids'));
+      // Readers inherit through /Parent, the walk came through /Kids: both must be the same way. Each node
+      // names, by a reference, the node it was reached from, and the root names none.
+      const parent = n.node.get('Parent');
+      if (n.up ? !(parent instanceof PdfRef) || this.follow(parent).value !== n.up.node : n.node.has('Parent')) return refuse('NOT_SINGLE_READING');
       for (const key of INHERITED) if (!nearest.has(key) && n.node.has(key)) nearest.set(key, n.node);
     }
     return nearest;

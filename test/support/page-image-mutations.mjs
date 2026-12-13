@@ -106,11 +106,12 @@ const MUTATORS = {
   maskFilter: (m, r) => { if (!m.objs.mask) return 'no mask'; m.objs.mask.dict.Filter = r.pick(['/CCITTFaxDecode', '/FlateDecode', '/JBIG2Decode', '/RunLengthDecode', '/LZWDecode', '/DCTDecode', '/FooDecode', '[/FlateDecode /CCITTFaxDecode]']); return `mask filter ${m.objs.mask.dict.Filter}`; },
   encrypt: (m) => { m.encrypt = true; return 'encrypt'; },
   toggleLayout: (m, r) => { if (r.chance(0.5)) { m.contentsArray = !m.contentsArray; return `contents array ${m.contentsArray}`; } m.resourcesInline = !m.resourcesInline; return `resources inline ${m.resourcesInline}`; },
+  parent: (m, r) => { const v = r.pick(['@pages', '2 0 R', '@resources', '@image', '@page', '99 0 R', '<< /Type /Pages /Rotate 90 >>', 'null', null]); if (r.chance(0.2)) { m.pagesDict.Parent = v ?? '@page'; return `/Parent ${m.pagesDict.Parent} on the root`; } if (v === null) delete m.page.Parent; else m.page.Parent = v; return `page /Parent ${v ?? 'removed'}`; },
   morePages: (m, r) => { m.leadingPages = r.int(3); m.trailingPages = r.int(3); return `${m.leadingPages} pages before, ${m.trailingPages} after`; },
   version: (m, r) => { m.version = r.pick(['1.0', '1.4', '1.7']); return `version ${m.version}`; },
 };
 // how often each mutator is picked (the big ones are rare)
-const WEIGHTS = { largeString: 0.4, damage: 1, encrypt: 0.3, manyParts: 1.5, swapImage: 1, version: 0.3, morePages: 0.6 };
+const WEIGHTS = { largeString: 0.4, damage: 1, encrypt: 0.3, manyParts: 1.5, swapImage: 1, version: 0.3, morePages: 0.6, parent: 1 };
 const NAMES_W = Object.keys(MUTATORS).flatMap((k) => Array(Math.round((WEIGHTS[k] ?? 3) * 10)).fill(k));
 
 /** Accepted fixtures that are not bases: the large one, and two added later (so that a seed keeps naming the same mutants). */

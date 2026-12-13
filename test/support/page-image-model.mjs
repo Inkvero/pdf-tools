@@ -96,7 +96,10 @@ export function oracle(model, options = {}) {
   if (idx >= total) return no('no such page');
   if (idx !== m.leadingPages) return no('that page is a blank page');
   if (m.update || m.linearized || m.linearizedMark) return no('more than one revision');
-  if (m.damage || (m.shadow && m.shadow.length)) return no('not a single reading');
+  // (An object is defined a second time only if the file has it: with the resources written in the page, there
+  // is no resources object, and a content part past the last does not exist.)
+  const written = (name) => name === 'catalog' || name === 'pages' || name === 'page' || (name === 'resources' ? !m.resourcesInline : /^c\d+$/.test(name) ? Number(name.slice(1)) < m.parts.length : name in m.objs);
+  if (m.damage || (m.shadow && m.shadow.some(written))) return no('not a single reading');
 
   // stream extents: every stream read must have /Length = its data (direct, or by a reference to an integer)
   const badLength = (l) => l !== 'direct' && l !== 'indirect' && l !== 0 && l !== 1;
@@ -109,6 +112,10 @@ export function oracle(model, options = {}) {
   for (const p of m.parts) if (badLength(p.length)) return no('stream extent of a content part');
 
   const eff = (k) => (k in m.page ? m.page[k] : ['Resources', 'MediaBox', 'CropBox', 'Rotate'].includes(k) ? m.pagesDict[k] : undefined);
+
+  // the way up: the page names the page tree node by a reference, and that node, the root, names no parent
+  if (m.page.Parent !== '@pages' && m.page.Parent !== '2 0 R') return no('/Parent of the page');
+  if ('Parent' in m.pagesDict) return no('/Parent on the root');
 
   // the page dictionary
   for (const k of Object.keys(m.page)) if (!PAGE_KEYS.has(k)) return no('page key ' + k);
@@ -179,6 +186,7 @@ export function oracle(model, options = {}) {
   // walk the operators
   let ctm = [1, 0, 0, 1, 0, 0];
   let clip = null;
+  let turned = false;
   const stack = [];
   let ops = 0;
   const painted = []; // {name, obj, ctm}
@@ -209,13 +217,13 @@ export function oracle(model, options = {}) {
     switch (t.v) {
       case 'q':
         if (a.length) return no('q operands');
-        stack.push({ ctm, clip });
+        stack.push({ ctm, clip, turned });
         if (stack.length > CAPS.depth) return no('q depth');
         break;
       case 'Q':
         if (a.length) return no('Q operands');
         if (!stack.length) return no('Q without q');
-        ({ ctm, clip } = stack.pop());
+        ({ ctm, clip, turned } = stack.pop());
         break;
       case 'cm':
         if (!allNum(6)) return no('cm operands');
@@ -230,7 +238,8 @@ export function oracle(model, options = {}) {
         if (ops + 2 > CAPS.operators) return no('operator cap');
         ops += 2;
         k = nj;
-        if (ctm[1] !== 0 || ctm[2] !== 0 || ctm[0] === 0 || ctm[3] === 0) return no('clip under a rotated or skewed matrix');
+        // A clip set under a matrix with a rotation or skew term counts only while it is in force, at the image.
+        if (ctm[1] !== 0 || ctm[2] !== 0) turned = true;
         const [x, y, w, h] = a.map((v) => v.v);
         const xs = [ctm[0] * x + ctm[4], ctm[0] * (x + w) + ctm[4]];
         const ys = [ctm[3] * y + ctm[5], ctm[3] * (y + h) + ctm[5]];
@@ -249,7 +258,7 @@ export function oracle(model, options = {}) {
         break;
       case 'Do':
         if (a.length !== 1 || a[0].t !== 'name') return no('Do operand');
-        painted.push({ name: a[0].v, obj: lookup(a[0].v), ctm: [...ctm], clip: clip && [...clip] });
+        painted.push({ name: a[0].v, obj: lookup(a[0].v), ctm: [...ctm], clip: clip && [...clip], turned });
         if (painted.length > 2) return no('more than two Do');
         break;
     }
@@ -286,6 +295,7 @@ export function oracle(model, options = {}) {
   if (!(c[0] > 0 && c[3] > 0)) return no('flipped');
   const rect = [c[4], c[5], c[4] + c[0], c[5] + c[3]];
   if (rect.some((v, i) => Math.abs(v - media[i]) > 1)) return no('edges off the page');
+  if (img.turned) return no('a clip in force set under a rotated or skewed matrix');
   if (img.clip && (img.clip[0] > rect[0] || img.clip[1] > rect[1] || img.clip[2] < rect[2] || img.clip[3] < rect[3])) return no('clip smaller than the image');
 
   // the stencil mask

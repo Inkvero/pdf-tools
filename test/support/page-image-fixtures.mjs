@@ -360,6 +360,26 @@ export function fixtures() {
   add('length-content-short-by-2', 'refusal', 'a content part /Length two bytes shorter than its data', ed(A, (m) => (m.parts[1].length = -2)), R('NOT_SINGLE_READING'));
   add('length-ref-to-string', 'refusal', 'the image /Length refers to an object that is a string', ed(A, (m) => { m.objs.str = { plain: '(abc)' }; m.objs.image.length = { ref: 'str' }; }), { reasons: ['NOT_SINGLE_READING'], orThrows: ['DAMAGED'] });
 
+  // ===== the way up: /Parent must name the node the page was reached from ===============================
+  const otherNode = (extra) => ({ plain: `<< /Type /Pages /Kids [ ] /Count 0 ${extra} >>` });
+  add('parent-other-node-resources', 'refusal', 'the page inherits /Resources; its /Parent names another node whose /Resources give the name another image', ed(A, (m) => {
+    m.pagesDict.Resources = m.page.Resources;
+    delete m.page.Resources;
+    m.objs.image2 = imageObj(80, 112, 'rgb');
+    m.objs.other = otherNode('/Resources << /XObject << /Im0 @image2 >> >>');
+    m.page.Parent = '@other';
+  }), R('NOT_SINGLE_READING'));
+  add('parent-other-node-cropbox-rotate', 'refusal', 'the /Parent of the page names another node that has /CropBox and /Rotate 90', ed(X, (m) => {
+    m.objs.other = otherNode('/CropBox [100 100 300 300] /Rotate 90');
+    m.page.Parent = '@other';
+  }), R('NOT_SINGLE_READING'));
+  add('parent-missing', 'refusal', 'a page without /Parent', ed(A, (m) => dropKey(m.page, 'Parent')), R('NOT_SINGLE_READING'));
+  add('parent-wrong-object', 'refusal', 'a /Parent that names an object that is not the node above (the resources)', ed(A, (m) => (m.page.Parent = '@resources')), R('NOT_SINGLE_READING'));
+  add('parent-itself', 'refusal', 'a /Parent that names the page itself', ed(A, (m) => (m.page.Parent = '@page')), R('NOT_SINGLE_READING'));
+  add('parent-not-a-reference', 'refusal', 'a /Parent written as a dictionary, not a reference', ed(A, (m) => (m.page.Parent = '<< /Type /Pages /Rotate 90 >>')), R('NOT_SINGLE_READING'));
+  add('parent-leads-nowhere', 'refusal', 'a /Parent that names an object the file does not have', ed(A, (m) => (m.page.Parent = '99 0 R')), R('NOT_SINGLE_READING'));
+  add('parent-on-root', 'refusal', 'the root of the page tree has a /Parent (a node with /Rotate 90)', ed(A, (m) => { m.objs.other = otherNode('/Rotate 90'); m.pagesDict.Parent = '@other'; }), R('NOT_SINGLE_READING'));
+
   // ===== more than one revision =========================================================================
   for (const [id, kind, desc] of [['image', 'image', 'an incremental update that redefines the image'], ['contents', 'contents', 'an incremental update that redefines the content stream'], ['adds-object', 'add', 'an incremental update that only adds an unrelated object']]) {
     add(`update-${id}`, 'refusal', desc, ed(A, (m) => (m.update = kind)), R('NOT_SINGLE_READING'));
@@ -500,7 +520,7 @@ export function fixtures() {
     [/^no-image$|^no-contents|^page-other-page-blank$/, ['NO_IMAGE']],
     [/^two-images-|^mask-not-stencil$|^mask-same-name-twice$|^order-second-image/, ['MORE_THAN_ONE_IMAGE']],
     [/^do-form-/, ['OTHER_CONTENT', 'operators']],
-    [/^do-name-not-in-resources$|^do-reference-missing$|^resources-key-twice-by-escape$|^image-icc-missing$|^shadowed-|^length-|^large-string-length$|^repaired-|^order-(shadowed|undefined)/, ['NOT_SINGLE_READING']],
+    [/^parent-|^do-name-not-in-resources$|^do-reference-missing$|^resources-key-twice-by-escape$|^image-icc-missing$|^shadowed-|^length-|^large-string-length$|^repaired-|^order-(shadowed|undefined)/, ['NOT_SINGLE_READING']],
     [/^inline-image$/, ['OTHER_CONTENT', 'images']],
     [/^unknown-operator-(BT|ET|Tj)$|^order-text-before|^text-layer-over-image$/, ['OTHER_CONTENT', 'text']],
     [/^unknown-operator-(f|S|m|l|sh)$|^re-without-w-n$|^w-star$/, ['OTHER_CONTENT', 'paint']],
