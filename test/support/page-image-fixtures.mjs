@@ -146,6 +146,30 @@ export function fixtures() {
   add('ok-userunit-1', 'accepted', '/UserUnit 1', ed(A, (m) => (m.page.UserUnit = '1')), 'ok');
   add('ok-edge-inset-1pt', 'accepted', 'every edge of the picture exactly 1 pt inside the box', ed(X, (m) => drawText(m, wrapQ(draw(598, 838, 1, 1)))), 'ok');
   add('ok-edge-outset-1pt', 'accepted', 'every edge of the picture exactly 1 pt outside the box', ed(X, (m) => drawText(m, wrapQ(draw(602, 842, -1, -1)))), 'ok');
+  add('ok-cropbox-larger-than-media', 'accepted', '/CropBox 0.5 pt larger than the media box on the left; the picture on the media box', ed(X, (m) => (m.page.CropBox = '[-0.5 0 600 840]')), 'ok');
+
+  // One picture edge at 0.99, 1.00 and 1.01 pt from the view, moved in or out, on each side; the view is the
+  // media box, or a /CropBox 1 pt inside it.
+  for (const [vname, crop, view] of [['media', null, [0, 0, 600, 840]], ['cropbox', '[1 1 599 839]', [1, 1, 599, 839]]]) {
+    for (const side of ['left', 'right', 'bottom', 'top']) {
+      for (const dir of ['in', 'out']) {
+        for (const d of [0.99, 1, 1.01]) {
+          const r = [...view];
+          const k = { left: 0, bottom: 1, right: 2, top: 3 }[side];
+          const sign = (k < 2 ? 1 : -1) * (dir === 'in' ? 1 : -1);
+          r[k] += sign * d;
+          const m = ed(X, (mm) => {
+            if (crop) mm.page.CropBox = crop;
+            drawText(mm, wrapQ(draw(r[2] - r[0], r[3] - r[1], r[0], r[1])));
+          });
+          const dd = d.toFixed(2);
+          const desc = `the ${side} edge of the picture ${dd} pt ${dir === 'in' ? 'inside' : 'outside'} the ${vname === 'media' ? 'media box' : '/CropBox'}`;
+          if (d <= 1) add(`ok-edge-view-${vname}-${side}-${dir}-${dd}`, 'accepted', desc, m, 'ok');
+          else add(`edge-view-${vname}-${side}-${dir}-${dd}`, 'refusal', desc, m, R('NOT_WHOLE_PAGE'));
+        }
+      }
+    }
+  }
   add('ok-box-origin-offset', 'accepted', 'a media box that does not start at 0 0', ed(A, (m) => { m.page.MediaBox = '[10 20 310 440]'; drawText(m, wrapQ(draw(300, 420, 10, 20))); }), 'ok');
   add('ok-nested-cm', 'accepted', 'the rectangle built from two `cm` (2 x 0.5 x width)', ed(X, (m) => drawText(m, 'q\n2 0 0 2 0 0 cm\n0.5 0 0 0.5 0 0 cm\n600 0 0 840 0 0 cm\n/Im0 Do\nQ\n')), 'ok');
   add('ok-clip-larger', 'accepted', 'a clip larger than the picture', ed(X, (m) => drawText(m, 'q\n-10 -10 620 860 re W n\n600 0 0 840 0 0 cm\n/Im0 Do\nQ\n')), 'ok');
