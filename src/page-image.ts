@@ -70,6 +70,9 @@ const PAGE_KEYS = new Set([
 const IMAGE_KEYS = new Set(['Type', 'Subtype', 'Width', 'Height', 'BitsPerComponent', 'ColorSpace', 'Filter', 'DecodeParms', 'Length', 'Interpolate', 'Intent', 'Name', 'Metadata']);
 const MASK_KEYS = new Set(['Type', 'Subtype', 'Width', 'Height', 'BitsPerComponent', 'ImageMask', 'Filter', 'DecodeParms', 'Length', 'Interpolate', 'Intent', 'Name', 'Metadata']);
 const MASK_FILTERS = new Set(['ASCIIHexDecode', 'ASCII85Decode', 'LZWDecode', 'FlateDecode', 'RunLengthDecode', 'CCITTFaxDecode', 'JBIG2Decode', 'DCTDecode', 'JPXDecode']);
+/** The parameters a mask's /CCITTFaxDecode may have: whole numbers from the first value up to the side cap, and switches. */
+const FAX_NUMBERS = new Map([['K', -1], ['Columns', 1], ['Rows', 0]]);
+const FAX_SWITCHES = new Set(['BlackIs1', 'EndOfLine', 'EncodedByteAlign', 'EndOfBlock']);
 /** The image filters a refusal names; any other is `'other'`. */
 const NAMED_FILTERS = new Set(['JBIG2Decode', 'JPXDecode', 'CCITTFaxDecode', 'FlateDecode', 'LZWDecode', 'RunLengthDecode']);
 const INTENTS = new Set(['AbsoluteColorimetric', 'RelativeColorimetric', 'Saturation', 'Perceptual']);
@@ -641,10 +644,38 @@ export class PageReading {
       if (!(name instanceof PdfName) || !MASK_FILTERS.has(name.name)) return refuse('OTHER_CONTENT', 'images');
       filter = name.name as PageImageMaskFilter;
     }
+    this.maskParameters(dict, filter);
+    // The size, within the caps of the image: far inside what any reader takes for an image.
     const width = this.directInteger(dict, 'Width');
     const height = this.directInteger(dict, 'Height');
     if (width === undefined || height === undefined || width < 1 || height < 1) return refuse('OTHER_CONTENT', 'images');
+    if (width > PAGE_IMAGE_CAPS.side || height > PAGE_IMAGE_CAPS.side || width * height > PAGE_IMAGE_CAPS.pixels) return refuse('OTHER_CONTENT', 'images');
     return { width, height, filter };
+  }
+
+  /**
+   * The parameters of the mask's filter: none, or an empty dictionary; for /CCITTFaxDecode a dictionary of /K,
+   * /Columns and /Rows as whole numbers in digits within the side cap, and of switches that are true or false;
+   * for /JBIG2Decode a dictionary of /JBIG2Globals. A reader that takes only whole numbers falls back to a default
+   * where another reads the value written, and each has its own largest number.
+   */
+  private maskParameters(dict: PdfDict, filter: PageImageMaskFilter): void {
+    if (!dict.has('DecodeParms')) return;
+    const parms = this.follow(dict.get('DecodeParms')).value;
+    if (!(parms instanceof PdfDict) || parms.stream) return refuse('OTHER_CONTENT', 'images');
+    // (A short loop: no more entries than the lists have names.)
+    if (parms.entries.length > FAX_NUMBERS.size + FAX_SWITCHES.size) return refuse('OTHER_CONTENT', 'images');
+    for (const [key, value] of parms.entries) {
+      const least = filter === 'CCITTFaxDecode' ? FAX_NUMBERS.get(key) : undefined;
+      if (least !== undefined) {
+        const n = this.directInteger(parms, key);
+        if (n === undefined || n < least || n > PAGE_IMAGE_CAPS.side) return refuse('OTHER_CONTENT', 'images');
+      } else if (filter === 'CCITTFaxDecode' && FAX_SWITCHES.has(key)) {
+        if (typeof value !== 'boolean') return refuse('OTHER_CONTENT', 'images');
+      } else if (!(filter === 'JBIG2Decode' && key === 'JBIG2Globals' && value instanceof PdfRef)) {
+        return refuse('OTHER_CONTENT', 'images');
+      }
+    }
   }
 
   /**
