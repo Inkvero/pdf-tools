@@ -97,9 +97,12 @@ Nothing in a file is executed, no file or network access happens, and nothing is
   every generated file the call accepts is read by both readers, and the call's answer (the image, its size, the page
   box, the rotation, that nothing else is painted) must agree with both, within 1 pt. No other program that reads
   PDF files was run, and none is claimed.
-- **What `ok` and `mask` do not say.** `mask` says only that one unclipped stencil mask is painted inside the page's media box;
-  its place there, its fill colour and whether it is mirrored are neither checked nor reported (only a turned or skewed
-  mask is refused), so a host must not rebuild the page from the
+- **What `ok` and `mask` do not say.** Of a stencil mask this is all that is checked: its dictionary and data, that it
+  is painted after the image, that no clip cuts it (the image's clip rule; a clip whose rectangle has an out-of-range
+  number is refused even when it holds the image or the mask), that it lies inside the crop box (what a reader shows: the
+  crop box, else the media box), and that it is not turned by a quarter turn or skewed. Nothing else is: its place inside
+  the page, its fill colour and its orientation (mirrored, or turned by a half turn) are neither checked nor reported,
+  and each of these reads like a full upright black mask, so a host must not rebuild the page from the
   JPEG plus the mask. `ok` is also given for files that carry scripts or embedded files: the call reads one page image
   and judges nothing else.
 - **Fixed caps**, not changed by any option: 16 content streams, 262,144 stored and 65,536 decoded content bytes
