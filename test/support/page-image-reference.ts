@@ -1477,7 +1477,7 @@ function decide(bytes: Uint8Array, pageIndex: number): Omit<Extract<OracleAnswer
             if (!gs.exact) other('images', 'the mask under a CTM that is not exact');
             const xs = [c[4], c[4] + c[0]], ys = [c[5], c[5] + c[3]];
             const rect: Rect = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
-            if (!contains(media, rect)) other('images', 'the mask is not inside the media box');
+            if (!contains(view, rect)) other('images', 'the mask is not inside what a reader shows (the crop box, else the media box)');
             mask = m;
           }
           break;

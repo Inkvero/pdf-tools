@@ -453,7 +453,7 @@ export function oracle(model, options = {}) {
     const mys = [t[5], t[5] + t[3]];
     if (t[0] === 0 || t[3] === 0) return no('empty mask');
     const mr = [Math.min(...mxs), Math.min(...mys), Math.max(...mxs), Math.max(...mys)];
-    if (mr[0] < media[0] || mr[1] < media[1] || mr[2] > media[2] || mr[3] > media[3]) return no('mask outside the page');
+    if (mr[0] < view[0] || mr[1] < view[1] || mr[2] > view[2] || mr[3] > view[3]) return no('mask outside what a reader shows');
     mask = { width: Number(e.Width), height: Number(e.Height), filter: mf };
   }
   const expected = {
