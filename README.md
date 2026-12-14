@@ -67,6 +67,39 @@ the methods only return copies of what was read.
 
 The full API is in [docs/api.md](docs/api.md).
 
+## A page that is one scanned image
+
+`readPageImage(bytes, options?)` answers one question about a page: is it exactly one JPEG picture laid over the
+whole page, and nothing else but at most one stencil mask? If so, it resolves to the picture's description and its stored bytes, without decoding
+anything; if not, to `{ ok: false, reason }`, with a fixed word for why.
+
+```ts
+import { readPageImage } from '@inkvero/pdf-tools';
+
+const page = await readPageImage(bytes, { pageIndex: 0 });
+if (page.ok) {
+  const { width, height, components, colorSpace, data } = page.image; // data: the JPEG file, as stored
+} else {
+  console.log(page.reason, page.detail); // for example 'OTHER_CONTENT', 'text'
+}
+```
+
+The form is narrow on purpose: one revision, no encryption, content made only of `q`, `Q`, `cm`, clips, `ri`, `g`
+and `Do`, one 8-bit `/DCTDecode` image in `/DeviceGray`, `/DeviceRGB` or an ICC colour space of one or three
+components (its alternate, if any, the device space; no `/ColorSpace` in the page's resources), placed to within 1 pt of what a reader shows of the page (the crop box, which must lie in the media box,
+else the media box), and at most one stencil mask. Of a mask this is all that is checked: its dictionary and the size its data says, that it is the only one and is painted after
+the image, that no clip cuts it (the image's clip rule; a clip with an out-of-range number is refused even when it holds the image or the mask),
+that it lies inside the crop box (what a reader shows: the crop box, else the media box), and that every `cm` it is painted under is only a scale and a move within the
+bounds below (a mask turned other than by a half turn, or skewed, is refused, also when the turn is undone later).
+Nothing else is: its place inside the page, its fill colour and its orientation (mirrored, or turned by a half turn) are neither checked nor reported,
+and each of these reads like a full upright black mask, so do not rebuild the page from the JPEG plus the mask. `ok` is also given for files that carry scripts or embedded files: the function reads one page
+image and judges nothing else. Every number is held to a range that pdf.js and poppler read alike
+(page boxes within ±14,400 pt and sides of 3 to 14,400 pt, `/Rotate` a multiple of 90 within ±360, `cm` only a scale and
+a move). When a page has this form, `readPageImage` returns its image, and the form is checked against pdf.js 6.5.438
+and poppler 26.11.0 by a differential that reads every generated accepted file with both; no other program is
+claimed. Everything else is refused with a reason, and the file is never "repaired" into the form.
+[docs/api.md](docs/api.md) lists every reason and `detail` in the order the checks run.
+
 ## Active content
 
 Each count is the number of dictionaries of that kind found in the file:
@@ -290,7 +323,7 @@ trailing data, so the two may then read such a file differently (nothing in the 
 file is never `complete` in `readEmbeddedFiles()`).
 
 Only the streams the library must read are decompressed: object streams, cross-reference streams, the XMP
-metadata stream, and embedded files (to measure them and check XML). Page contents, images and fonts are never decoded. Nothing is allocated from a count the file
+metadata stream, and embedded files (to measure them and check XML). The one exception is `readPageImage`, which decompresses a page's content streams (Flate only, at most 65,536 bytes of output, 262,144 stored bytes and 16 streams) to check what the page paints; image data, fonts and every other page stream are never decoded. Nothing is allocated from a count the file
 declares (`/Size`, `/Index`, `/N`, `/Count`); what the data holds is counted instead.
 
 The work runs in short steps and gives the event loop a turn every few milliseconds; the time limit is checked
@@ -353,7 +386,7 @@ that has it, so a file whose last trailer drops `/Encrypt` is still read, and re
 
 ## What it does not do
 
-- **It does not render.** It never decodes page contents, images or fonts, so it does not find malformed images or
+- **It does not render.** It reads page contents only in `readPageImage`, within fixed caps, and it never decodes images or fonts, so it does not find malformed images or
   fonts made to attack a viewer's decoders.
 - **It does not validate PDF/A.** `pdfa` is what the file claims in its XMP metadata. Use veraPDF to validate.
 - **It does not check signatures** (planned).

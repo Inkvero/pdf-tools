@@ -58,9 +58,16 @@ export class PdfDict {
    * where the data starts in the buffer it was read from.
    */
   stream: { data: Uint8Array; declaredLength: number | undefined; source: Uint8Array; start: number } | undefined;
+  /**
+   * The keys whose value is a number written in the dictionary itself in any form but a whole number in digits
+   * with an optional sign (`90.0`, `8.`, `.5`): readers that want an integer there read such a value differently.
+   * Undefined when there is none.
+   */
+  reals: string[] | undefined;
   constructor(entries: [string, PdfValue][]) {
     this.entries = entries;
     this.stream = undefined;
+    this.reals = undefined;
   }
   /** The last value of `key` (what a reader that keeps one value per key ends up with). */
   get(key: string): PdfValue | undefined {

@@ -1,10 +1,11 @@
 # API reference
 
 ```ts
-import { open, inspect, defaultLimits, PdfToolsError } from '@inkvero/pdf-tools';
+import { open, inspect, readPageImage, defaultLimits, PdfToolsError } from '@inkvero/pdf-tools';
 import type {
   PdfDoc, Inspection, Metadata, EInvoiceClaim, EmbeddedFiles, EmbeddedFile, XmlCheck, OpenOptions, Limits,
   ActiveKind, ActiveCounts, PageSize, InfoField, PdfToolsErrorCode, PdfToolsErrorDetails,
+  PageImage, PageImageOptions, PageImageRefusal, PageImageDetail, PageImageMaskFilter,
 } from '@inkvero/pdf-tools';
 ```
 
@@ -30,6 +31,152 @@ problem.
 ## `inspect(bytes, options?): Promise<Inspection>`
 
 `open(bytes, options)`, then `doc.inspect()`.
+
+## `readPageImage(bytes, options?): Promise<PageImage>`
+
+Describes the one image a page consists of, and returns that image's stored bytes, when the page is exactly that:
+a single picture, stored as a JPEG, laid over the whole page, and nothing else but at most one stencil mask. This is the form of a scanned page.
+Any other page is not an error: the call resolves to `{ ok: false, reason }`. The image is never decoded.
+
+**The promise.** `readPageImage` returns a page's image when the page has the accepted form below, and that form is
+checked against two readers: pdf.js 6.5.438 and poppler 26.11.0. Before a release, every generated file the call
+accepts (every fixture, and every accepted mutation of two seeds of 10,000) is read by both, and the call's answer
+(which image, its size, the page box, the rotation, that nothing else is painted) must agree with both, and the
+two with each other, within 1 pt. This says nothing about any other program that reads PDF files, and nothing about
+a file outside the form: such a file is refused.
+
+- `bytes`: as for `open`. It is copied first.
+- `options` (`PageImageOptions`, optional, a plain object; an unknown key, `password` included, is
+  `INVALID_ARGUMENT`):
+  - `pageIndex?: number`: the page, counted from 0; default 0. A value that is not a whole number of at least 0 is
+    `INVALID_ARGUMENT` with `details.path` `'options.pageIndex'`. A whole number the file has no page for is the
+    refusal `NO_PAGE`.
+  - `limits?: Partial<Limits>` and `signal?: AbortSignal`: as for `open`. Damage, limits, the time limit and an
+    abort reject with `PdfToolsError`, with the same codes as `open`. A content stream of the page whose
+    compressed data is damaged (cut off, not Flate data, or not exactly one whole zlib stream followed by at most
+    one end of line, for example followed by any other bytes) is damage like any other: the call rejects with
+    `DAMAGED`.
+
+An encrypted file is refused (`ENCRYPTED`), not opened; there is no password option.
+
+### The result
+
+```ts
+{
+  ok: true,
+  pageIndex: 0,
+  rotate: 0,                    // 0, 90, 180 or 270: the page's /Rotate, reported, not applied to the image
+  image: {
+    width: 2480, height: 3508,  // pixels, as the image dictionary says
+    components: 3,              // 1 or 3
+    colorSpace: 'DeviceRGB',    // 'DeviceGray' | 'DeviceRGB' | 'ICCBased'
+    filter: 'DCTDecode',
+    data: Uint8Array,           // the stored stream bytes: a JPEG file
+  },
+  mask: null,                   // or { width, height, filter }: see below
+}
+```
+
+`data` is a view of the library's own copy of the input, never of your buffer, so changing your buffer afterwards
+does not change it. The view keeps that whole copy alive (`data.buffer`) while you hold it; copy `data`
+(`data.slice()`) to free the input early. Bytes after the JPEG's end marker that lie inside the stream's `/Length`
+are returned as stored. `data` ends where the stream's `/Length` says. A reader that rebuilds a file's
+cross-reference table instead of using it reads a stream up to `endstream`, not to `/Length`: poppler does so for
+some files this call accepts (one with bytes before `%PDF-`, for instance) and then hands out the same image one
+end of line longer than `data`. Of the image data only the markers before the scan are read, and nothing is decoded: the
+data must begin as a JPEG and reach its scan header within 64 segments and its first 65,536 bytes (under the
+call's time limit and abort), with exactly one frame header on the way, of a baseline or a progressive frame, that
+says 8-bit samples and the same width, height and number of components as the image dictionary. Everything after
+that is not read: `ok: true` says the page has this form and where the image's bytes are, not that they are a JPEG
+a decoder accepts. A scan that is cut off or holds other bytes is returned as it is; check it when you decode it.
+
+`mask` is `null`, or describes a stencil mask the page paints over the image: `{ width, height, filter }`, with
+`filter` one of the standard filter names or `null` for none. The mask is described, not applied, and its data is
+not returned. A mask's data can say a size of its own, and readers differ on which size they paint, so where the
+data says one it must be the `/Width` and `/Height` reported here: the `/Columns` and `/Rows` of a `/CCITTFaxDecode`
+mask, the page information segment a `/JBIG2Decode` mask begins with (its later segments are not read), the frame
+header of a `/DCTDecode` mask. The header of a `/JPXDecode` mask is not read. Nor is a mask's data decoded, so
+data that does not match the dictionary is not detected: a `/CCITTFaxDecode` mask of `/Height 90` whose data ends
+after 45 rows is described as 90 rows all the same, and readers paint the missing rows differently; nor is data
+checked against `/K` (one-dimensional or mixed coding when `/K` is 0 or more). As for the image, check the data
+when you decode it.
+
+Of a mask this is all that is checked: its dictionary and the size its data says (check 16 below), that it is the only one and is painted after the image,
+that no clip cuts it (check 15 below, the image's rule; a clip whose rectangle has an out-of-range number is refused even
+when it holds the image or the mask), that it lies inside the crop box (what a reader shows: the crop box, else the media
+box), and that every `cm` it is painted under (also one undone later) is only a scale and a move within the bounds of check 15, so a mask
+turned other than by a half turn, or skewed, is refused. Nothing else is: its place inside the page, its fill colour
+and its orientation (mirrored, or turned by a half turn, upside down) are neither checked nor reported, and each of these
+reads like a full upright black mask (a white mask, a mask in a corner, a mirrored or upside-down mask).
+So do not rebuild the page from the JPEG plus the mask.
+
+`ok: true` is also given for files that carry scripts or embedded files. The function reads one page image and
+judges nothing else.
+
+A page that is not of this form gives `{ ok: false, pageIndex, reason, detail? }`. `reason` is one of the words
+below; `detail` is present only where the reason has more to say. Both are fixed words, never text from the file.
+
+### The checks and their order
+
+The checks run in this fixed order and the first that fails gives the answer, so a file always answers the same.
+
+| Order | Check | `reason` | `detail` |
+| --- | --- | --- | --- |
+| 1 | `pageIndex` is not a whole number of at least 0 | rejects: `INVALID_ARGUMENT` | |
+| 2 | the file cannot be read under the limits | rejects with the codes of `open` | |
+| 3 | `/Encrypt` in a trailer | `ENCRYPTED` | |
+| 4 | the file is linearized | `NOT_SINGLE_READING` | `'linearized'` (linearized files are refused in this version) |
+| 4 | the file has more than one revision | `NOT_SINGLE_READING` | `'revisions'` |
+| 4 | the file needed repair, or has an object defined twice or hidden (`inspect().structure.repaired`, `.shadowedObjects` and `.hiddenObjects`), or an action reference that cannot be followed (`inspect().active.unresolved`) | `NOT_SINGLE_READING` | |
+| 4 | the page tree is not strict: a node with kids whose `/Count` is not written as a whole number equal to the pages below it, a node reached twice, a page not typed `/Page` or with `/Kids`, a node with kids not typed `/Pages`, or a kid that is not a reference to a dictionary | `NOT_SINGLE_READING` | |
+| 5 | the file has no page `pageIndex` | `NO_PAGE` | |
+| 6 | an object read on the way (the page and what it inherits from, `/Resources`, its `/XObject` dictionary, each content stream, each XObject the content names, an ICC stream) has not exactly one definition, repeats a key, or has a `/Length` that is neither its data nor its data plus one end of line; a node on the page's way below the root whose `/Parent` is not a reference to the node above it, or a root that has a `/Parent`; `/Resources` or its `/XObject` present but not a dictionary; a name in the content that `/Resources` does not define; a reference that leads nowhere | `NOT_SINGLE_READING` | |
+| 7 | a page dictionary key outside the accepted ones; `/Rotate` that is not a whole number written in digits, a multiple of 90, from -360 to 360; `/UserUnit` not 1; no usable `/MediaBox`: not four numbers, a number beyond ±14,400, or a width or height under 3 or over 14,400 points | `OTHER_CONTENT` | `'page-keys'` |
+| 7 | `/Annots` that is not an empty array | `OTHER_CONTENT` | `'annotations'` |
+| 8 | `/CropBox` that is not four numbers within ±14,400, that lies outside the media box on any edge (even by a hair), that is more than 1 pt inside it on an edge, or whose width or height is under 3 points | `NOT_WHOLE_PAGE` | `'crop-box'` |
+| 9 | `/Contents` absent, empty or without a stream | `NO_IMAGE` | |
+| 9 | a content stream with a filter other than none or one `/FlateDecode`, or with decode parameters | `OTHER_CONTENT` | `'content-filter'` |
+| 9 | more than 16 content streams, 262,144 stored bytes or 65,536 decoded bytes | `OTHER_CONTENT` | `'content-limits'` |
+| 10 | the content holds, at its first token outside the accepted form: a text operator | `OTHER_CONTENT` | `'text'` |
+| | an inline image | `OTHER_CONTENT` | `'images'` |
+| | a path or shading painted | `OTHER_CONTENT` | `'paint'` |
+| | `Do` of a form XObject, or any other operator, operand or syntax; `Q` without `q`; a content stream other than the last (in the order `/Contents` lists them) that ends inside a comment, with no end of line after it in that stream (a comment that ends within its stream, or is left open in the last stream, is accepted) | `OTHER_CONTENT` | `'operators'` |
+| | a number over 32 or a name over 127 characters | `OTHER_CONTENT` | `'operators'` |
+| | more than 64 operators, or `q` nested deeper than 8 | `OTHER_CONTENT` | `'content-limits'` |
+| 11 | a second image, or a second stencil mask, painted | `MORE_THAN_ONE_IMAGE` | |
+| 12 | the image's filter is not exactly `/DCTDecode` | `UNSUPPORTED_FILTER` | `'JBIG2Decode'`, `'JPXDecode'`, `'CCITTFaxDecode'`, `'FlateDecode'`, `'LZWDecode'`, `'RunLengthDecode'`, `'other'`; `'filter-chain'` when `/DCTDecode` is in a chain |
+| 13 | the image dictionary has a key outside the accepted ones, decode parameters, a bit depth other than 8, a colour space other than `/DeviceGray`, `/DeviceRGB` or `/ICCBased` with `/N` 1 or 3; an ICC profile whose stream dictionary has a key other than `/N`, `/Length`, `/Filter` and `/Alternate`, a `/Filter` other than the name `/FlateDecode`, or an `/Alternate` other than the name `/DeviceGray` with `/N 1` or `/DeviceRGB` with `/N 3` (pdf.js can paint with the alternate where poppler paints with the profile); a `/ColorSpace` entry in the page's `/Resources`, whatever it holds (a `/DefaultGray`, `/DefaultRGB` or `/DefaultCMYK` there replaces the device colour space of the image, and of the grey a mask is filled with, in poppler and not in pdf.js; the form names its colour space in the image dictionary only); or a width or height that is not a direct integer | `UNSUPPORTED_IMAGE` | |
+| 14 | a side outside 1 to 20,000 pixels, or more than 40,000,000 pixels | `TOO_LARGE` | |
+| 14 | the image data does not begin as a JPEG whose scan header comes within 64 segments and 65,536 bytes; it has no frame header before the scan, more than one, or one that is not of a baseline or progressive frame; or the frame header does not say 8-bit samples and the width, height and number of components of the image dictionary | `UNSUPPORTED_IMAGE` | |
+| 15 | the image is not placed axis-aligned and unflipped, or is not within 1 pt, on every edge, of what a reader shows (the crop box where the page has one, else the media box); or a `cm` on the way is not only a scale and a move, or has a number beyond ±100,000, or leaves a scale outside 1/100,000 to 100,000 or a move beyond ±100,000 | `NOT_WHOLE_PAGE` | `'placement'` |
+| 15 | a clip in force does not contain the image rectangle, or was set under such a `cm`, or by a `re` with a number beyond ±100,000; the same for the stencil mask: a mask painted under a clip that cuts any of it, or under a turned clip, is refused here as the image is (a clip that contains the whole mask is fine); this is checked when the mask is painted, after the checks of check 16 on its dictionary and data and before those on its place | `NOT_WHOLE_PAGE` | `'clip'` |
+| 16 | the stencil mask is painted before the image, is not a 1-bit `/ImageMask` with the accepted keys, has a `/Decode`, has a filter that is not one standard filter name (alone or in an array of one), has a width or height that is not a direct whole number from 1 to 20,000 or more than 40,000,000 pixels, has `/DecodeParms` other than none or an empty dictionary (with `/CCITTFaxDecode`: direct whole numbers `/K` from -1 to 20,000, `/Columns` from 1 and `/Rows` from 0, each to 20,000, and the switches `/BlackIs1`, `/EndOfLine`, `/EncodedByteAlign`, `/EndOfBlock` as `true` or `false`; with `/JBIG2Decode`: only `/JBIG2Globals` as a reference), is a `/CCITTFaxDecode` mask whose `/Columns` (1,728 when absent, also when there is no `/DecodeParms`) is not its `/Width`, whose `/Rows` is present and not its `/Height`, or that has `/EndOfLine true` or `/EndOfBlock false`, is a `/JBIG2Decode` mask whose data does not begin with a page information segment (type 48, no referred segments, page 1, 19 bytes) of its `/Width` and `/Height`, is a JPEG whose frame header does not say its width and height and one component (read as for the image), or is painted under a `cm` that is not only a scale and a move within the bounds of check 15 (also one undone later: a mask turned other than by a half turn, or skewed, is refused; a mirrored one or one turned by a half turn is not), or not inside the crop box (what a reader shows: the crop box where the page has one, else the media box) | `OTHER_CONTENT` | `'images'` |
+| 17 | the content ends and no image was painted | `NO_IMAGE` | |
+
+The accepted content is made of `q`, `Q`, `cm`, `re` followed by `W n` (a clip), `ri`, `g` (with a value from 0
+to 1) and `Do`. Operands are plain numbers and names, and a name is made of letters, digits, `.`, `_` and `-`.
+The page dictionary may hold `/Type`, `/Parent`, `/Resources`, `/Contents`, `/MediaBox`, `/CropBox`, `/Rotate`,
+`/Thumb`, the other page boxes, `/Group`, `/StructParents`, `/Tabs`, `/Metadata`, `/PieceInfo`, `/LastModified`,
+`/ID`, `/PZ`, `/B`, `/Dur`, `/Trans`, `/Annots` (empty) and `/UserUnit` (1).
+
+The refusal of a file that needed repair (check 4) follows the file's structure and the objects of its pages:
+the call does not read the document's metadata, so a file whose only damage is there (an XMP metadata stream that
+cannot be decoded, which `inspect()` reports as `repaired`) is not refused for it.
+
+Pages, resources and lengths may be in object streams, and the cross-reference may be a stream: the file is read
+as `open` reads it, and the same rules apply to what is found there.
+
+Numbers, as the checks above state them, are bounded by what both pdf.js and poppler read the same way: the
+boxes' numbers (±14,400) and sides (3 to 14,400 points; ISO 32000-1:2008, Annex C.2 recommends sides of 3 to
+14,400 units, a recommendation, not a rule of the file format), `/Rotate` (a multiple of 90 within ±360), the
+operands of `cm` (only scale and move: `a 0 0 d e f`, each within ±100,000, and every `cm` leaving a scale of at least 1/100,000, the matrix in force after it) and of `re` (within ±100,000), the mask's sides and pixels (as the image's), and the
+mask's `/DecodeParms`, whose `/Columns` and `/Rows` are the mask's own size. A file with a number outside these is refused with the reason of the check it belongs to; it
+is not repaired into the form.
+
+`'text'` says only that the first thing outside the accepted form was a text operator: the call does not look at
+whether the text is visible. The caps (16 content streams, 262,144 and 65,536 bytes, 64 operators, nesting 8, 20,000
+pixels a side, 40,000,000 pixels) are fixed; no option changes them. Each loop over the content checks the time
+limit and the abort signal.
 
 ## `PdfDoc`
 

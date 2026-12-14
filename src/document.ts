@@ -12,7 +12,7 @@ import type { OptionsSnapshot } from './options.ts';
 import { pdfaClaim } from './pdfa.ts';
 import { Reader, type Definition } from './reader.ts';
 import type { EmbeddedFiles, InfoField, Inspection, Metadata, PageSize } from './types.ts';
-import { isName, PdfDict, PdfName, PdfString, type PdfValue } from './values.ts';
+import { isName, PdfDict, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import { stringBytes, textOf } from './text.ts';
 import type { Work } from './work.ts';
 import { eInvoiceClaim } from './xmp.ts';
@@ -44,14 +44,41 @@ const versionValue = (v: string): number => {
 
 // ---- pages ----
 
-function* readPages(reader: Reader, catalog: PdfDict): Generator<void, PageSize[], void> {
+/** A node of the page tree as the walk reached it. */
+export interface PageNode {
+  node: PdfDict;
+  /** The value that led to it, as written: the catalog's /Pages, or the entry of its parent's /Kids. */
+  via: PdfValue | undefined;
+  /** The node whose /Kids holds it; undefined for the root. */
+  up: PageNode | undefined;
+  box: number[] | undefined;
+  rotate: number;
+  /** The pages found below it so far (for a page: 0). */
+  leaves: number;
+}
+
+/**
+ * The size of every page, in the order of the page tree. With `pick`, also the page of that index (counted from
+ * 0) as the walk reached it, or undefined when the tree has no such page; and whether the tree is `regular`:
+ * whether every reader finds the same page under each index. Readers find a page by the /Count of the nodes they
+ * pass, tell pages from nodes by /Type or by /Kids, and some refuse a kid written in the array or a node met
+ * twice. So in a regular tree every node with kids is typed /Pages, has its /Kids as an array of references and a
+ * /Count written in it that is the number of pages below it; every page is typed /Page and has no /Kids; and no
+ * node is reached twice. (Without `pick` nothing of this is looked at.)
+ */
+export function* readPages(reader: Reader, catalog: PdfDict, pick?: number): Generator<void, { sizes: PageSize[]; picked: PageNode | undefined; regular: boolean }, void> {
   const { work } = reader;
-  const root = reader.resolve(catalog.get('Pages'));
+  const pages = catalog.get('Pages');
+  const root = reader.resolve(pages);
   if (!(root instanceof PdfDict)) throw damaged('the page tree is missing');
   const sizes: PageSize[] = [];
-  type Frame = { node: PdfDict; box: number[] | undefined; rotate: number } | { exit: PdfDict };
-  const stack: Frame[] = [{ node: root, box: undefined, rotate: 0 }];
+  let picked: PageNode | undefined;
+  type Frame = PageNode | { exit: PageNode };
+  const stack: Frame[] = [{ node: root, via: pages, up: undefined, box: undefined, rotate: 0, leaves: 0 }];
   const open = new Set<PdfDict>();
+  const strict = pick !== undefined;
+  let regular = true;
+  const met = strict ? new Set<PdfDict>() : undefined;
   let nodes = 0;
   const boxOf = (v: PdfValue | undefined): number[] | undefined => {
     const a = reader.resolve(v);
@@ -62,7 +89,13 @@ function* readPages(reader: Reader, catalog: PdfDict): Generator<void, PageSize[
   while (stack.length > 0) {
     const frame = stack.pop()!;
     if ('exit' in frame) {
-      open.delete(frame.exit);
+      const left = frame.exit;
+      open.delete(left.node);
+      if (strict) {
+        const count = left.node.get('Count');
+        if (typeof count !== 'number' || left.node.reals?.includes('Count') || count !== left.leaves) regular = false;
+      }
+      if (left.up) left.up.leaves += left.leaves;
       continue;
     }
     yield;
@@ -70,26 +103,36 @@ function* readPages(reader: Reader, catalog: PdfDict): Generator<void, PageSize[
     if (nodes > work.limits.maxObjects) throw limitError('maxObjects', work.limits.maxObjects, 'the page tree is too large');
     const { node } = frame;
     if (open.has(node)) throw damaged('page tree loop');
+    if (met) {
+      if (met.has(node)) regular = false;
+      met.add(node);
+    }
     const box = boxOf(node.get('MediaBox')) ?? frame.box;
     const r = reader.resolve(node.get('Rotate'));
     const rotate = typeof r === 'number' && Number.isFinite(r) ? r : frame.rotate;
     const kids = reader.resolve(node.get('Kids'));
-    if (!isName(reader.resolve(node.get('Type')), 'Page') && Array.isArray(kids)) {
+    const type = reader.resolve(node.get('Type'));
+    if (!isName(type, 'Page') && Array.isArray(kids)) {
+      if (strict && !isName(type, 'Pages')) regular = false;
       open.add(node);
-      stack.push({ exit: node });
+      stack.push({ exit: frame });
       for (let i = kids.length - 1; i >= 0; i -= 1) {
         const kid = reader.resolve(kids[i]);
-        if (kid instanceof PdfDict) stack.push({ node: kid, box, rotate });
+        if (strict && !(kids[i] instanceof PdfRef)) regular = false;
+        if (kid instanceof PdfDict) stack.push({ node: kid, via: kids[i], up: frame, box, rotate, leaves: 0 });
         else reader.pagesRepaired = true;
       }
       continue;
     }
+    if (strict && (!isName(type, 'Page') || node.has('Kids'))) regular = false;
+    if (frame.up) frame.up.leaves += 1;
     if (sizes.length >= work.limits.maxPages) throw limitError('maxPages', work.limits.maxPages, 'too many pages');
+    if (sizes.length === pick) picked = frame;
     const [x1, y1, x2, y2] = box ?? [0, 0, 612, 792];
     const turn = rotate % 90 === 0 ? (((rotate % 360) + 360) % 360) as PageSize['rotate'] : 0;
     sizes.push({ w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), rotate: turn });
   }
-  return sizes;
+  return { sizes, picked, regular };
 }
 
 // ---- metadata ----
@@ -135,7 +178,7 @@ function* readXmp(reader: Reader, catalog: PdfDict): Generator<void, { text: str
 // ---- the whole analysis ----
 
 /** The catalog: the trailer's /Root, or else the latest catalog in force. */
-function findCatalog(reader: Reader): PdfDict {
+export function findCatalog(reader: Reader): PdfDict {
   const { value: root, definition } = reader.resolveWithDefinition(reader.trailer.Root);
   if (root instanceof PdfDict && root.has('Pages')) return root;
   // /Root names an object that exists but cannot be read: no other catalog stands in for it.
@@ -150,8 +193,11 @@ function findCatalog(reader: Reader): PdfDict {
   return best.value as PdfDict;
 }
 
-export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void, Analysis, void> {
-  const { bytes } = snapshot;
+/**
+ * The structure of a file, read as far as the trailers: every object definition outside object streams, the
+ * cross-reference chain and the trailers. Encryption is not opened and no object stream is read yet.
+ */
+export function* readStructure(bytes: Uint8Array, work: Work): Generator<void, { reader: Reader; version: string }, void> {
   const header = findHeader(bytes);
   const reader = new Reader(bytes, work, header.offset);
 
@@ -176,13 +222,40 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
   yield* reader.classifyObjWords();
   yield* reader.buildChain();
   yield* reader.checkTrailers();
+  return { reader, version: header.version };
+}
+
+/**
+ * Whether the file says it is linearised (the first definition in its sequence of objects is a dictionary with
+ * /Linearized), and how many definitions were found only inside other objects' data or at a cross-reference
+ * offset. One pass over the definitions, in short steps.
+ */
+export function* surveyDefinitions(reader: Reader): Generator<void, { linearized: boolean; hidden: number }, void> {
+  let first: Definition | undefined;
+  let hidden = 0;
+  let steps = 0;
+  for (const d of reader.defs) {
+    if ((++steps & 4095) === 0) {
+      reader.work.checkpoint();
+      yield;
+    }
+    if (d.container) continue;
+    if (!d.hidden) {
+      if (!first || d.offset < first.offset) first = d;
+    } else if (!d.alternateOf) hidden += 1;
+  }
+  return { linearized: first !== undefined && first.value instanceof PdfDict && first.value.has('Linearized'), hidden };
+}
+
+export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void, Analysis, void> {
+  const { reader, version: headerVersion } = yield* readStructure(snapshot.bytes, work);
   // Encryption, before any object stream is read.
   const encrypted = reader.openEncryption(snapshot.password);
   // 3. Object streams.
   yield* reader.readObjectStreams();
 
   const catalog = findCatalog(reader);
-  const pageSizes = yield* readPages(reader, catalog);
+  const { sizes: pageSizes } = yield* readPages(reader, catalog);
   const info = readInfo(reader);
   const packet = yield* readXmp(reader, catalog);
   const xmp = packet?.text ?? null;
@@ -198,14 +271,13 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
     }
   });
 
-  let version = header.version;
+  let version = headerVersion;
   const catalogVersion = reader.resolve(catalog.get('Version'));
   if (catalogVersion instanceof PdfName && /^\d\.\d$/.test(catalogVersion.name) && versionValue(catalogVersion.name) > versionValue(version)) {
     version = catalogVersion.name;
   }
   const shadowedObjects = yield* reader.shadowedCount();
-  const first = reader.defs.filter((d) => !d.container && !d.hidden).reduce<Definition | undefined>((a, d) => (!a || d.offset < a.offset ? d : a), undefined);
-  const linearized = first !== undefined && first.value instanceof PdfDict && first.value.has('Linearized');
+  const { linearized, hidden: hiddenObjects } = yield* surveyDefinitions(reader);
 
   // The PDF/A claim, in short steps; at the same point of the work as before, so errors come in the same order.
   const pdfa = xmp === null ? null : yield* pdfaClaim(xmp, () => work.checkpoint());
@@ -221,7 +293,7 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
       objectStreams: reader.objectStreams,
       linearized,
       shadowedObjects,
-      hiddenObjects: reader.defs.filter((d) => d.hidden && !d.container && !d.alternateOf).length,
+      hiddenObjects,
       repaired: reader.repaired || reader.pagesRepaired,
     },
     metadata: { infoFields: info.fields, customInfoFields: info.custom, xmp: xmp !== null },
