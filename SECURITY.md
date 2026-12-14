@@ -79,7 +79,7 @@ Nothing in a file is executed, no file or network access happens, and nothing is
   definition and a `/Length` that matches its data (for compressed content, plus at most one end of line before `endstream`); the page has only the accepted keys; the content is made of a
   few operators with plain operands (no text, no path painting, no inline image, no form XObject); the image is one
   8-bit `/DCTDecode` image in a device grey, device RGB or ICC colour space (the ICC profile's dictionary holds only `/N`, `/Length`, no filter or `/FlateDecode`, and no `/Alternate` or the device space of as many components; the page's resources hold no `/ColorSpace` entry, so no default colour space changes what a device space means), placed within 1 pt, on every edge, of what a reader
-  shows (the crop box where the page has one, which must lie in the media box, else the media box) with every clip containing it. It reads the page tree strictly: each node below the root names the node above
+  shows (the crop box where the page has one, which must lie in the media box, else the media box) with every clip containing it (and every clip containing the whole stencil mask, if there is one). It reads the page tree strictly: each node below the root names the node above
   it as its `/Parent` and the root names none, every node with kids has a `/Count` equal to the pages below it,
   no node is reached twice, and every kid is a reference to a dictionary typed `/Page` (without kids) or `/Pages`
   (with kids), so that a reader that finds a page by `/Parent`, by `/Count` or by `/Type` finds the same one. A comment in a content stream must end, with an end of line, in the stream it began in, unless that is the last stream: readers that join the streams read on into the next as part of the comment, readers that read them apart do not, so a comment left open at the end of any other stream is refused as `OTHER_CONTENT`. A file that pdf.js and poppler could read differently is refused as
@@ -97,6 +97,11 @@ Nothing in a file is executed, no file or network access happens, and nothing is
   every generated file the call accepts is read by both readers, and the call's answer (the image, its size, the page
   box, the rotation, that nothing else is painted) must agree with both, within 1 pt. No other program that reads
   PDF files was run, and none is claimed.
+- **What `ok` and `mask` do not say.** `mask` says only that one unclipped stencil mask is painted inside the page's media box;
+  its place there, its fill colour and whether it is mirrored are neither checked nor reported (only a turned or skewed
+  mask is refused), so a host must not rebuild the page from the
+  JPEG plus the mask. `ok` is also given for files that carry scripts or embedded files: the call reads one page image
+  and judges nothing else.
 - **Fixed caps**, not changed by any option: 16 content streams, 262,144 stored and 65,536 decoded content bytes
   (decoding stops at the cap), 64 operators, `q` nesting 8, numbers of at most 32 and names of at most 127
   characters, 20,000 pixels a side and 40,000,000 pixels. Every loop over input-sized data checks the time limit and

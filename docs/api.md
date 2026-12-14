@@ -35,7 +35,7 @@ problem.
 ## `readPageImage(bytes, options?): Promise<PageImage>`
 
 Describes the one image a page consists of, and returns that image's stored bytes, when the page is exactly that:
-a single picture, stored as a JPEG, laid over the whole page, and nothing else. This is the form of a scanned page.
+a single picture, stored as a JPEG, laid over the whole page, and nothing else but at most one stencil mask. This is the form of a scanned page.
 Any other page is not an error: the call resolves to `{ ok: false, reason }`. The image is never decoded.
 
 **The promise.** `readPageImage` returns a page's image when the page has the accepted form below, and that form is
@@ -101,6 +101,15 @@ after 45 rows is described as 90 rows all the same, and readers paint the missin
 checked against `/K` (one-dimensional or mixed coding when `/K` is 0 or more). As for the image, check the data
 when you decode it.
 
+`mask` says only that one unclipped stencil mask is painted inside the page (its media box). Its place there, its
+fill colour and whether it is mirrored are neither checked nor reported (only a turned or skewed mask is refused): a
+white mask, a mask in a corner or a mirrored mask reads like a full black one.
+So do not rebuild the page from the JPEG plus the mask. The clip rule (check 15 below) covers the mask as it covers
+the image.
+
+`ok: true` is also given for files that carry scripts or embedded files. The function reads one page image and
+judges nothing else.
+
 A page that is not of this form gives `{ ok: false, pageIndex, reason, detail? }`. `reason` is one of the words
 below; `detail` is present only where the reason has more to say. Both are fixed words, never text from the file.
 
@@ -137,8 +146,8 @@ The checks run in this fixed order and the first that fails gives the answer, so
 | 14 | a side outside 1 to 20,000 pixels, or more than 40,000,000 pixels | `TOO_LARGE` | |
 | 14 | the image data does not begin as a JPEG whose scan header comes within 64 segments and 65,536 bytes; it has no frame header before the scan, more than one, or one that is not of a baseline or progressive frame; or the frame header does not say 8-bit samples and the width, height and number of components of the image dictionary | `UNSUPPORTED_IMAGE` | |
 | 15 | the image is not placed axis-aligned and unflipped, or is not within 1 pt, on every edge, of what a reader shows (the crop box where the page has one, else the media box); or a `cm` on the way is not only a scale and a move, or has a number beyond ±100,000, or leaves a scale outside 1/100,000 to 100,000 or a move beyond ±100,000 | `NOT_WHOLE_PAGE` | `'placement'` |
-| 15 | a clip in force does not contain the image rectangle, or was set under such a `cm`, or by a `re` with a number beyond ±100,000 | `NOT_WHOLE_PAGE` | `'clip'` |
-| 16 | the stencil mask is not a 1-bit `/ImageMask` with the accepted keys, has a `/Decode`, has an unknown filter, has a width or height that is not a direct whole number from 1 to 20,000 or more than 40,000,000 pixels, has `/DecodeParms` other than none or an empty dictionary (with `/CCITTFaxDecode`: direct whole numbers `/K` from -1 to 20,000, `/Columns` from 1 and `/Rows` from 0, each to 20,000, and the switches `/BlackIs1`, `/EndOfLine`, `/EncodedByteAlign`, `/EndOfBlock` as `true` or `false`; with `/JBIG2Decode`: only `/JBIG2Globals` as a reference), is a `/CCITTFaxDecode` mask whose `/Columns` (1,728 when absent, also when there is no `/DecodeParms`) is not its `/Width`, whose `/Rows` is present and not its `/Height`, or that has `/EndOfLine true` or `/EndOfBlock false`, is a `/JBIG2Decode` mask whose data does not begin with a page information segment (type 48, no referred segments, page 1, 19 bytes) of its `/Width` and `/Height`, is a JPEG whose frame header does not say its width and height and one component (read as for the image), or is placed outside the media box or not axis-aligned | `OTHER_CONTENT` | `'images'` |
+| 15 | a clip in force does not contain the image rectangle, or was set under such a `cm`, or by a `re` with a number beyond ±100,000; the same for the stencil mask: a mask painted under a clip that cuts any of it, or under a turned clip, is refused here as the image is (a clip that contains the whole mask is fine); this is checked when the mask is painted, after the checks of check 16 on its dictionary and data and before those on its place | `NOT_WHOLE_PAGE` | `'clip'` |
+| 16 | the stencil mask is painted before the image, is not a 1-bit `/ImageMask` with the accepted keys, has a `/Decode`, has an unknown filter, has a width or height that is not a direct whole number from 1 to 20,000 or more than 40,000,000 pixels, has `/DecodeParms` other than none or an empty dictionary (with `/CCITTFaxDecode`: direct whole numbers `/K` from -1 to 20,000, `/Columns` from 1 and `/Rows` from 0, each to 20,000, and the switches `/BlackIs1`, `/EndOfLine`, `/EncodedByteAlign`, `/EndOfBlock` as `true` or `false`; with `/JBIG2Decode`: only `/JBIG2Globals` as a reference), is a `/CCITTFaxDecode` mask whose `/Columns` (1,728 when absent, also when there is no `/DecodeParms`) is not its `/Width`, whose `/Rows` is present and not its `/Height`, or that has `/EndOfLine true` or `/EndOfBlock false`, is a `/JBIG2Decode` mask whose data does not begin with a page information segment (type 48, no referred segments, page 1, 19 bytes) of its `/Width` and `/Height`, is a JPEG whose frame header does not say its width and height and one component (read as for the image), or is painted under a `cm` that is not only a scale and a move within the bounds of check 15 (also one undone later: a turned or skewed mask is refused, a mirrored one is not), or not inside the media box | `OTHER_CONTENT` | `'images'` |
 | 17 | the content ends and no image was painted | `NO_IMAGE` | |
 
 The accepted content is made of `q`, `Q`, `cm`, `re` followed by `W n` (a clip), `ri`, `g` (with a value from 0

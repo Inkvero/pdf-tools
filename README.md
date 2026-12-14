@@ -70,7 +70,7 @@ The full API is in [docs/api.md](docs/api.md).
 ## A page that is one scanned image
 
 `readPageImage(bytes, options?)` answers one question about a page: is it exactly one JPEG picture laid over the
-whole page, and nothing else? If so, it resolves to the picture's description and its stored bytes, without decoding
+whole page, and nothing else but at most one stencil mask? If so, it resolves to the picture's description and its stored bytes, without decoding
 anything; if not, to `{ ok: false, reason }`, with a fixed word for why.
 
 ```ts
@@ -87,7 +87,10 @@ if (page.ok) {
 The form is narrow on purpose: one revision, no encryption, content made only of `q`, `Q`, `cm`, clips, `ri`, `g`
 and `Do`, one 8-bit `/DCTDecode` image in `/DeviceGray`, `/DeviceRGB` or an ICC colour space of one or three
 components (its alternate, if any, the device space; no `/ColorSpace` in the page's resources), placed to within 1 pt of what a reader shows of the page (the crop box, which must lie in the media box,
-else the media box), and at most one stencil mask. Every number is held to a range that pdf.js and poppler read alike
+else the media box), and at most one stencil mask (`mask` says only that one unclipped mask is painted inside the media box: its place
+there, its fill colour and whether it is mirrored are not checked, so do not rebuild the page from the JPEG plus the mask; the clip rule
+covers the mask too). `ok` is also given for files that carry scripts or embedded files: the function reads one page
+image and judges nothing else. Every number is held to a range that pdf.js and poppler read alike
 (page boxes within ±14,400 pt and sides of 3 to 14,400 pt, `/Rotate` a multiple of 90 within ±360, `cm` only a scale and
 a move). When a page has this form, `readPageImage` returns its image, and the form is checked against pdf.js 6.5.438
 and poppler 26.11.0 by a differential that reads every generated accepted file with both; no other program is
