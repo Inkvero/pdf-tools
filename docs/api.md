@@ -101,7 +101,7 @@ after 45 rows is described as 90 rows all the same, and readers paint the missin
 checked against `/K` (one-dimensional or mixed coding when `/K` is 0 or more). As for the image, check the data
 when you decode it.
 
-Of a mask this is all that is checked: its dictionary and data (check 16 below), that it is the only one and is painted after the image,
+Of a mask this is all that is checked: its dictionary and the size its data says (check 16 below), that it is the only one and is painted after the image,
 that no clip cuts it (check 15 below, the image's rule; a clip whose rectangle has an out-of-range number is refused even
 when it holds the image or the mask), that it lies inside the crop box (what a reader shows: the crop box, else the media
 box), and that every `cm` it is painted under (also one undone later) is only a scale and a move within the bounds of check 15, so a mask
