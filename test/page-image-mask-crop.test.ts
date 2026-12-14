@@ -10,7 +10,7 @@ import { readPageImage } from '../src/index.ts';
 import { buildPdf } from './support/build.ts';
 
 const IMAGE_DATA = new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 4, 0, 4, 1, 1, 0x11, 0, 0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0, 0xff, 0xd9]);
-// A 16 x 16 stencil without a filter, two bytes a row: the left half of every row painted.
+// A 16 x 16 stencil without a filter, two bytes a row: the right half of every row painted.
 const MASK_DATA = new Uint8Array(32).fill(0);
 for (let i = 0; i < 32; i += 2) MASK_DATA[i] = 0xff;
 

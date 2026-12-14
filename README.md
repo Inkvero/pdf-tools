@@ -87,7 +87,7 @@ if (page.ok) {
 The form is narrow on purpose: one revision, no encryption, content made only of `q`, `Q`, `cm`, clips, `ri`, `g`
 and `Do`, one 8-bit `/DCTDecode` image in `/DeviceGray`, `/DeviceRGB` or an ICC colour space of one or three
 components (its alternate, if any, the device space; no `/ColorSpace` in the page's resources), placed to within 1 pt of what a reader shows of the page (the crop box, which must lie in the media box,
-else the media box), and at most one stencil mask. Of a mask this is all that is checked: its dictionary and data, that it is the only one and is painted after
+else the media box), and at most one stencil mask. Of a mask this is all that is checked: its dictionary and the size its data says, that it is the only one and is painted after
 the image, that no clip cuts it (the image's clip rule; a clip with an out-of-range number is refused even when it holds the image or the mask),
 that it lies inside the crop box (what a reader shows: the crop box, else the media box), and that every `cm` it is painted under is only a scale and a move within the
 bounds below (a mask turned other than by a half turn, or skewed, is refused, also when the turn is undone later).

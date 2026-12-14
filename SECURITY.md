@@ -87,7 +87,7 @@ Nothing in a file is executed, no file or network access happens, and nothing is
 - **Every number is bounded** to a range that pdf.js and poppler both read the same way: the numbers of the page boxes
   within ±14,400 and the sides of the media box and of what is shown of it from 3 to 14,400 points (ISO 32000-1:2008,
   Annex C.2 recommends sides of 3 to 14,400 units; it is a recommendation), a crop box inside the media box on every edge, `/Rotate` a whole number that is a multiple
-  of 90 from -360 to 360, the operands of `cm` (only a scale and a move, within ±100,000, a scale of at least 1/100,000)
+  of 90 from -360 to 360, the operands of `cm` (only a scale and a move, within ±100,000, every `cm` leaving a scale of at least 1/100,000)
   and of `re` (within ±100,000), the stencil mask's sides and pixels under the image's caps and its `/DecodeParms` in a
   closed form (for `/CCITTFaxDecode`, `/Columns` equal to the mask's `/Width`, `/Rows` absent or equal to its `/Height`,
   `/EndOfLine` and `/EndOfBlock` at their defaults), a `/JBIG2Decode` mask that begins with a page information segment
@@ -97,11 +97,11 @@ Nothing in a file is executed, no file or network access happens, and nothing is
   every generated file the call accepts is read by both readers, and the call's answer (the image, its size, the page
   box, the rotation, that nothing else is painted) must agree with both, within 1 pt. No other program that reads
   PDF files was run, and none is claimed.
-- **What `ok` and `mask` do not say.** Of a stencil mask this is all that is checked: its dictionary and data, that it
+- **What `ok` and `mask` do not say.** Of a stencil mask this is all that is checked: its dictionary and the size its data says, that it
   is the only one and is painted after the image, that no clip cuts it (the image's clip rule; a clip whose rectangle has an out-of-range
   number is refused even when it holds the image or the mask), that it lies inside the crop box (what a reader shows: the
   crop box, else the media box), and that every `cm` it is painted under (also one undone later) is only a scale and a
-  move within ±100,000 with a scale of at least 1/100,000, so a mask turned other than by a half turn, or skewed, is
+  move within ±100,000, each leaving a scale of at least 1/100,000, so a mask turned other than by a half turn, or skewed, is
   refused. Nothing else is: its place inside
   the page, its fill colour and its orientation (mirrored, or turned by a half turn) are neither checked nor reported,
   and each of these reads like a full upright black mask, so a host must not rebuild the page from the

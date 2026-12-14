@@ -169,8 +169,7 @@ as `open` reads it, and the same rules apply to what is found there.
 Numbers, as the checks above state them, are bounded by what both pdf.js and poppler read the same way: the
 boxes' numbers (±14,400) and sides (3 to 14,400 points; ISO 32000-1:2008, Annex C.2 recommends sides of 3 to
 14,400 units, a recommendation, not a rule of the file format), `/Rotate` (a multiple of 90 within ±360), the
-operands of `cm` (only scale and move: `a 0 0 d e f`, each within ±100,000, a scale of at least 1/100,000, and the
-same for the product in force) and of `re` (within ±100,000), the mask's sides and pixels (as the image's), and the
+operands of `cm` (only scale and move: `a 0 0 d e f`, each within ±100,000, and every `cm` leaving a scale of at least 1/100,000, the matrix in force after it) and of `re` (within ±100,000), the mask's sides and pixels (as the image's), and the
 mask's `/DecodeParms`, whose `/Columns` and `/Rows` are the mask's own size. A file with a number outside these is refused with the reason of the check it belongs to; it
 is not repaired into the form.
 
