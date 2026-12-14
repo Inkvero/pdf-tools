@@ -796,7 +796,7 @@ export class PageReading {
    * The content, token by token: a small machine over the matrix, the clip and the images painted. The first
    * token outside the form is the answer, and nothing after it is read.
    */
-  *content(parts: Uint8Array[], xobjects: PdfDict | undefined, media: Rect, view: Rect): Generator<void, { image: ImageFound; mask: { width: number; height: number; filter: PageImageMaskFilter } | null }, void> {
+  *content(parts: Uint8Array[], xobjects: PdfDict | undefined, view: Rect): Generator<void, { image: ImageFound; mask: { width: number; height: number; filter: PageImageMaskFilter } | null }, void> {
     let operators = 0;
     const stack: GraphicsState[] = [];
     let state: GraphicsState = { ctm: [1, 0, 0, 1, 0, 0], loose: false, clip: null, clipTurned: false };
@@ -935,7 +935,9 @@ export class PageReading {
               // reader shows.
               if (cut(state, placed)) return refuse('NOT_WHOLE_PAGE', 'clip');
               if (state.loose) return refuse('OTHER_CONTENT', 'images');
-              if (!contains(media, placed)) return refuse('OTHER_CONTENT', 'images');
+              // Inside what a reader shows, as the image is held to it: the crop box where there is one. A mask in
+              // the band between it and the media box is one a reader cuts or leaves out.
+              if (!contains(view, placed)) return refuse('OTHER_CONTENT', 'images');
               mask = found;
             }
             break;
@@ -960,9 +962,9 @@ export class PageReading {
     try {
       const nearest = yield* this.way();
       const xobjects = this.xobjects(nearest);
-      const { rotate, media, view } = this.page(nearest);
+      const { rotate, view } = this.page(nearest);
       const parts = this.contents();
-      const { image, mask } = yield* this.content(parts, xobjects, media, view);
+      const { image, mask } = yield* this.content(parts, xobjects, view);
       return { ok: true, pageIndex, rotate, image: { width: image.width, height: image.height, components: image.components, colorSpace: image.colorSpace, filter: 'DCTDecode', data: image.data }, mask };
     } catch (error) {
       if (error instanceof Refused) return refusal(pageIndex, error.reason, error.detail);
