@@ -293,6 +293,12 @@ interface GraphicsState {
   clipTurned: boolean;
 }
 
+/**
+ * What is painted at `placed` is not shown whole and alike by every reader: a clip in force cuts it, or one was
+ * set where readers do not agree on its place.
+ */
+const cut = (state: GraphicsState, placed: Rect): boolean => state.clipTurned || (state.clip !== null && !contains(state.clip, placed));
+
 // ---- reading objects with one reading ----
 
 const isDigit = (c: number | undefined): boolean => c !== undefined && c >= 0x30 && c <= 0x39;
@@ -911,7 +917,7 @@ export class PageReading {
               if (c[1] !== 0 || c[2] !== 0 || !(c[0] > 0) || !(c[3] > 0)) return refuse('NOT_WHOLE_PAGE', 'placement');
               const placed: Rect = [c[4], c[5], c[4] + c[0], c[5] + c[3]];
               if (!near(placed, view)) return refuse('NOT_WHOLE_PAGE', 'placement');
-              if (state.clipTurned || (state.clip && !contains(state.clip, placed))) return refuse('NOT_WHOLE_PAGE', 'clip');
+              if (cut(state, placed)) return refuse('NOT_WHOLE_PAGE', 'clip');
               // Upright by the numbers here, through a matrix that is not the same for every reader (a turn undone,
               // a number out of bounds): the place is not one every reader gives it.
               if (state.loose) return refuse('NOT_WHOLE_PAGE', 'placement');
@@ -924,8 +930,12 @@ export class PageReading {
               if (found.filter === 'DCTDecode' && !(yield* this.frame(this.extents.get(dict)!, found.width, found.height, 1))) return refuse('OTHER_CONTENT', 'images');
               // A mask that is JBIG2: its page information says the size too.
               if (found.filter === 'JBIG2Decode' && !pageInformationSays(this.extents.get(dict)!, found.width, found.height)) return refuse('OTHER_CONTENT', 'images');
+              const placed = rect(c[4], c[5], c[4] + c[0], c[5] + c[3]);
+              // The clip rule of the image, before the matrix as there: a mask that a clip cuts is not the mask a
+              // reader shows.
+              if (cut(state, placed)) return refuse('NOT_WHOLE_PAGE', 'clip');
               if (state.loose) return refuse('OTHER_CONTENT', 'images');
-              if (!contains(media, rect(c[4], c[5], c[4] + c[0], c[5] + c[3]))) return refuse('OTHER_CONTENT', 'images');
+              if (!contains(media, placed)) return refuse('OTHER_CONTENT', 'images');
               mask = found;
             }
             break;
