@@ -98,9 +98,11 @@ Nothing in a file is executed, no file or network access happens, and nothing is
   box, the rotation, that nothing else is painted) must agree with both, within 1 pt. No other program that reads
   PDF files was run, and none is claimed.
 - **What `ok` and `mask` do not say.** Of a stencil mask this is all that is checked: its dictionary and data, that it
-  is painted after the image, that no clip cuts it (the image's clip rule; a clip whose rectangle has an out-of-range
+  is the only one and is painted after the image, that no clip cuts it (the image's clip rule; a clip whose rectangle has an out-of-range
   number is refused even when it holds the image or the mask), that it lies inside the crop box (what a reader shows: the
-  crop box, else the media box), and that it is not turned by a quarter turn or skewed. Nothing else is: its place inside
+  crop box, else the media box), and that every `cm` it is painted under (also one undone later) is only a scale and a
+  move within ±100,000 with a scale of at least 1/100,000, so a mask turned other than by a half turn, or skewed, is
+  refused. Nothing else is: its place inside
   the page, its fill colour and its orientation (mirrored, or turned by a half turn) are neither checked nor reported,
   and each of these reads like a full upright black mask, so a host must not rebuild the page from the
   JPEG plus the mask. `ok` is also given for files that carry scripts or embedded files: the call reads one page image
