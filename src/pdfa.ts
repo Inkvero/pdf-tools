@@ -162,8 +162,8 @@ function* readPrefixes(xmp: string, checkpoint: () => void): Generator<void, { o
   let mark = STRETCH;
   let i = 0;
   for (;;) {
-    // The next colon. The distance moved counts as work, and the colon itself counts too, so a run of colons
-    // gives way like any other text.
+    // The next colon. The distance moved and the colon itself count as work: the search gives way, and counts
+    // toward the time limit, at each stretch of it.
     const k = nextColon(xmp, i);
     work += k - i + 1;
     i = k;

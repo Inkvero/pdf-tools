@@ -5,7 +5,7 @@
 // that finds the properties) find the same colons as a search one character at a time, whatever stands between them
 // (no colon for a long way, a colon at every offset around the short look-ahead, a run of colons, colons in names),
 // and each gives a turn, and checks the time limit and the abort first, for every stretch of 1 024 characters of
-// work that includes the colons themselves: a run of colons gives as many turns as any other text.
+// work, the colons themselves included.
 
 import { pdfaClaim } from '../src/pdfa.ts';
 import { claimReference, claimRegex } from './support/claim-reference.ts';

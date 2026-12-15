@@ -1,10 +1,9 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// An XMP packet that is mostly colons (millions of them, in a comment) gives the reading a turn at least every 50 ms
-// whether or not a prefix is bound to the PDF/A namespace before them (so that the loop for the properties runs
-// over them too), and a stop (an abort, the time limit) that comes due while the reader runs over them takes effect
-// within one step. The time bounds are those of the reference machine; a slower machine (see support/pace.ts) gets
+// An XMP packet with many colons gives the reading a turn at least every 50 ms whether or not a prefix is bound
+// to the PDF/A namespace before them (so that the loop for the properties runs over them too), and a stop (an
+// abort, the time limit) that comes due while the reader runs over them takes effect within one step. The time bounds are those of the reference machine; a slower machine (see support/pace.ts) gets
 // proportionally more, up to a ceiling.
 //
 // Each test writes one line past the test runner's capture, pass or fail: the ratio of the measured time to its
@@ -20,8 +19,8 @@ import { allowance, sample, slowdown } from './support/pace.ts';
 
 const N = 19_000_000;
 const SHAPES: [string, () => string][] = [
-  [`${N} colons in a comment, no prefix bound`, () => COLONS.inComment(N)],
-  [`${N} colons in a comment after a prefix is bound to the PDF/A namespace`, () => COLONS.afterBinding(N)],
+  ['a packet with many colons in a comment, no prefix bound', () => COLONS.inComment(N)],
+  ['a packet with many colons in a comment after a prefix is bound to the PDF/A namespace', () => COLONS.afterBinding(N)],
 ];
 
 const report = (name: string, ratio: number, factor: number): void => {
@@ -40,7 +39,7 @@ function longestStep(text: string): number {
   }
 }
 
-describe('a packet of colons gives a turn at least every 50 ms', () => {
+describe('a packet with many colons gives a turn at least every 50 ms', () => {
   for (const [name, make] of SHAPES) {
     it(`${name}: the longest step is at most 50 ms on the reference machine`, () => {
       const text = make();
@@ -66,7 +65,7 @@ async function settle(text: string, limits: typeof DEFAULT_LIMITS, signal?: Abor
   }
 }
 
-describe('a stop that comes due while the reader runs over the colons takes effect within one step', () => {
+describe('a stop that comes due while the reader runs over the colons of a packet takes effect within one step', () => {
   for (const [name, make] of SHAPES) {
     it(`${name}: an abort due at a quarter of the time of the reading ends it with ABORTED within 50 ms of being due, on the reference machine`, async () => {
       const text = make();
