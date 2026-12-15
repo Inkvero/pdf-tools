@@ -12,6 +12,7 @@
 // with `yield*` is not counted. The count of the turns that the rest of the reading gives for a file of the same
 // size is taken away (a file of the same bytes with no run for the loop to pass).
 
+import { WINDOW } from '../src/bytes.ts';
 import { run } from './support/header-scan-drive.ts';
 import { FLOODS, LINE_ENDS, SPLIT, classic, embeddedLengthDict, hiddenSection, objectStreamDict, repeat, trailerDict, twoRevisions, xrefStreamDict } from './support/header-scan.ts';
 
@@ -43,6 +44,17 @@ describe('the walk up over separator lines gives a turn every 65 536 units', () 
   });
 });
 
+describe('the walk up over a line made of number characters gives a turn every 65 536 units', () => {
+  const WALK = 65_536;
+  const size = 3_000_000;
+  it(`gives at least ${floor(3 * size, WALK)} turns over a line of ${size} digits above the generation (three units a byte)`, () => {
+    expect(turns(SPLIT.numberRun(size)) - turns(SPLIT.numberRun(0))).toBeGreaterThanOrEqual(floor(3 * size, WALK));
+  });
+  it(`gives at least ${floor(4 * size, WALK)} turns over a line of a digit and ${size} spaces above the generation (four units a byte)`, () => {
+    expect(turns(SPLIT.numberThenSpaces(size)) - turns(SPLIT.numberThenSpaces(0))).toBeGreaterThanOrEqual(floor(4 * size, WALK));
+  });
+});
+
 describe('the skip over white space and comments gives a turn every 4 096 comments and every 1 MiB', () => {
   const M = 1_200_000;
   const walkUnits = 3 * M;
@@ -62,6 +74,15 @@ describe('the skip over white space and comments gives a turn every 4 096 commen
     const size = 16 << 20;
     const got = turns(SPLIT.spaceBeforeObj(size)) - turns(LINE_ENDS.lettersInStream(size));
     expect(got).toBeGreaterThanOrEqual(Math.floor(0.9 * 4 * ((size >> 20) - 1)));
+  });
+});
+
+describe('a header with white space longer than one bounded skip is read in steps', () => {
+  it('gives three turns more for white space between the number and the generation that is 2 bytes past one skip than for white space of exactly one skip', () => {
+    // Each place that reads such a header on to its end (the walk back from `obj`, the scan of the objects and the
+    // check of the offsets) gives one turn at the end of the first skip; the white space of both files is walked
+    // back in the same number of stretches.
+    expect(turns(SPLIT.spaceBeforeGeneration(WINDOW + 2)) - turns(SPLIT.spaceBeforeGeneration(WINDOW))).toBeGreaterThanOrEqual(3);
   });
 });
 
@@ -87,6 +108,9 @@ describe('the search for the places of a key gives a turn every 4 096 places', (
   }
   it(`gives at least ${floor(3 * P, 4096)} turns for ${P} places of /W with an array of one number (the occurrence, the place, the element), in the cross-reference stream dictionary`, () => {
     expect(turns(xrefStreamDict(FLOODS.array('W', P))) - turns(xrefStreamDict(FLOODS.array('W', 0)))).toBeGreaterThanOrEqual(floor(3 * P, 4096));
+  });
+  it(`gives at least ${floor(P, 4096)} turns for one array of ${P} numbers (the element), in the cross-reference stream dictionary`, () => {
+    expect(turns(xrefStreamDict(FLOODS.longArray('W', P))) - turns(xrefStreamDict(FLOODS.longArray('W', 0)))).toBeGreaterThanOrEqual(floor(P, 4096));
   });
   it('gives a turn at each trailer when two revisions each hold a flood (the walk reads both)', () => {
     const both = turns(twoRevisions(FLOODS.digits('Size', P), 'first')) - turns(twoRevisions(FLOODS.digits('Size', 0), 'first'));

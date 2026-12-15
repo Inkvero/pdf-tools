@@ -11,6 +11,9 @@
 //
 // The same is asked of the bounded white-space skip and of the generator that resumes it, when the library has them.
 
+import { Lexer, LONG } from '../src/lexer.ts';
+import { DEFAULT_LIMITS } from '../src/options.ts';
+import { Work } from '../src/work.ts';
 import { random } from './support/claim-packets.ts';
 
 const LINE_BYTES = [0x0a, 0x0d, 0x25] as const;
@@ -239,5 +242,56 @@ describe.runIf(skipSpaceBounded !== undefined && skipSpaceSteps !== undefined)('
       expect(turns).toBeGreaterThanOrEqual(1);
       expect(step.value).toBe(skipSpace(bytes, 0));
     }
+  });
+});
+
+/** Text made of the parts of an object header (numbers in several forms, `obj`, white space, comments) and of a few others. */
+function headerInput(r: () => number): Uint8Array {
+  const PARTS = ['1', '12', '0', '+4', '-3', '6.0', '.5', '1e3', '0obj', 'obj', 'obj ', ' ', '  ', '\n', '\r', '\r\n', '\t', '\0', '\f', '%c\n', '%', '%\r', '% 1 0 obj\n', 'x', '(', '/', '<<', '99999999999999999999'];
+  let text = '';
+  const count = 2 + Math.floor(r() * 12);
+  for (let i = 0; i < count; i += 1) text += PARTS[Math.floor(r() * PARTS.length)];
+  return new Uint8Array(Buffer.from(text, 'latin1'));
+}
+
+/** The header of `bytes` at `at` as `headerAt` reads it, and as the stepwise form and the quick form do. */
+function readings(bytes: Uint8Array, at: number): { want: unknown; steps: unknown; quick: unknown; long: boolean } {
+  const lexer = new Lexer(bytes, new Work({ ...DEFAULT_LIMITS }, undefined));
+  const want = lexer.headerAt(at);
+  const gen = lexer.headerSteps(at);
+  let step = gen.next();
+  while (!step.done) step = gen.next();
+  const quick = lexer.headerQuick(at);
+  return { want, steps: step.value, quick: quick === LONG ? undefined : quick, long: quick === LONG };
+}
+
+describe.runIf(typeof Lexer.prototype.headerSteps === 'function' && typeof Lexer.prototype.headerQuick === 'function')('the header read in steps and the quick header equal the header read at once', () => {
+  it('gives the header headerAt gives, from every offset of 3 000 generated inputs', () => {
+    const r = random(2005);
+    for (let n = 0; n < 3_000; n += 1) {
+      const bytes = headerInput(r);
+      for (let at = 0; at <= bytes.length; at += 1) {
+        const { want, steps, quick, long } = readings(bytes, at);
+        expect(steps).toEqual(want);
+        expect(long).toBe(false);
+        expect(quick).toEqual(want);
+      }
+    }
+  });
+  it('gives the header headerAt gives when a run of comments or white space is longer than one bounded skip, and says LONG for the quick form', () => {
+    const runs = [`${'%\n'.repeat(4097)}`, `${'%x\r'.repeat(4097)}`, ' '.repeat((1 << 20) + 5), '\n'.repeat((1 << 20) + 1)];
+    const shapes = (run: string): string[] => [`${run}7 0 obj`, `7${run}0 obj`, `7 0${run}obj`, `7 0${run}obj `, `${run}7 0 ${run}obj`, `${run}x`, `7${run}x`];
+    for (const run of runs) {
+      for (const text of shapes(run)) {
+        const bytes = new Uint8Array(Buffer.from(text, 'latin1'));
+        const { want, steps, quick, long } = readings(bytes, 0);
+        expect(steps).toEqual(want);
+        if (long) expect(quick).toBeUndefined();
+        else expect(quick).toEqual(want);
+      }
+    }
+    // Each run is long enough to stop the bounded skip, so that the quick form says so where it must.
+    expect(readings(new Uint8Array(Buffer.from(`7 0${runs[0]}obj`, 'latin1')), 0).long).toBe(true);
+    expect(readings(new Uint8Array(Buffer.from(`7${runs[2]}0 obj`, 'latin1')), 0).long).toBe(true);
   });
 });

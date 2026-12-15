@@ -77,7 +77,7 @@ const streamThenObject = (payload: Buffer): Piece[] => [
   { num: 5, data: '5 0 obj\n<< /A 1 >>\nendobj\n' },
 ];
 
-/** The line-end shapes of the scan for an object's header (rows 12 and 13 of the review, and the line ends inside a stream). */
+/** The line-end shapes of the scan for an object's header (line ends in a stream, before the first object, and comment lines). */
 export const LINE_ENDS = {
   /** A stream of line feeds, then another object: every one is a place the header scan has to pass. */
   lfInStream: (n: number): Uint8Array => classic([...base(), ...streamThenObject(repeat('\n', n))]),
@@ -102,6 +102,12 @@ export const SPLIT = {
   blankLines: (n: number): Uint8Array => classic([split(1, '1\n', repeat('\n', n), '0 obj'), ...rest()]),
   /** `1` LF, one comment line of `n` bytes, `0 obj`. */
   oneComment: (n: number): Uint8Array => classic([split(1, '1\n', Buffer.concat([latin1('%'), repeat('a', n), latin1('\n')]), '0 obj'), ...rest()]),
+  /** A line of `n` zeros and a 1, `0` LF, `obj` alone: the walk up from the generation passes a long run of number characters. */
+  numberRun: (n: number): Uint8Array => classic([split(1, '', Buffer.concat([repeat('0', n), latin1('1\n0\n')]), 'obj'), ...rest()]),
+  /** A line of `1` and `n` spaces, `0` LF, `obj` alone: the walk up passes white space after a number. */
+  numberThenSpaces: (n: number): Uint8Array => classic([split(1, '1', Buffer.concat([repeat(' ', n), latin1('\n0\n')]), 'obj'), ...rest()]),
+  /** `1` and `n` spaces, then `0 obj`: the white space is longer than one bounded skip when `n` is past one mebibyte. */
+  spaceBeforeGeneration: (n: number): Uint8Array => classic([split(1, '1', repeat(' ', n), '0 obj'), ...rest()]),
   /** `1` LF, lines, `0` LF, lines, `obj` alone: the walk up from `obj` and the walk up from the generation. */
   twoWalks: (n: number): Uint8Array => classic([split(1, '1\n', Buffer.concat([repeat('\n', n), latin1('0\n'), repeat('\n', n)]), 'obj'), ...rest()]),
   /** `1 0` LF, comment lines, `obj` alone: white space and comments between the generation and `obj`. */
@@ -124,6 +130,8 @@ export const FLOODS = {
   array: (key: string, n: number): string => repeat(`/${key} [1] `, n).toString('latin1'),
   /** `n` places of the key with a whole number, the one at index `at` written as `bad` instead (a real number, a sign, a reference). */
   badAt: (key: string, n: number, at: number, bad: string): string => repeat(`/${key} 1 `, at).toString('latin1') + `/${key} ${bad} ` + repeat(`/${key} 1 `, Math.max(0, n - at - 1)).toString('latin1'),
+  /** One place of the key with one array of `n` whole numbers. */
+  longArray: (key: string, n: number): string => `/${key} [${repeat('1 ', n).toString('latin1')}]`,
   /** The key and a line feed only (3 bytes a place). */
   bare: (key: string, n: number): string => repeat(`/${key}\n`, n).toString('latin1'),
 } as const;
