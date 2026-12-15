@@ -136,6 +136,20 @@ class ReversedTrie {
 }
 
 /**
+ * The offset of the first colon at `from` or after it, or the length of the text when there is none. Most colons are
+ * close: the first characters are looked at directly, then the rest is searched natively.
+ */
+function nextColon(xmp: string, from: number): number {
+  const len = xmp.length;
+  const near = Math.min(len, from + 16);
+  let k = from;
+  while (k < near && xmp.charCodeAt(k) !== 0x3a) k += 1;
+  if (k < near || k === len) return k;
+  const c = xmp.indexOf(':', k);
+  return c < 0 ? len : c;
+}
+
+/**
  * The prefixes bound to the pdfaid namespace, in order of first appearance, each once, and the trie of them reversed
  * (built here, its work charged with the rest).
  */
@@ -148,14 +162,15 @@ function* readPrefixes(xmp: string, checkpoint: () => void): Generator<void, { o
   let mark = STRETCH;
   let i = 0;
   for (;;) {
-    // The next colon, in stretches.
-    while (i < len && xmp.charCodeAt(i) !== 0x3a) {
-      i += 1;
-      if (++work >= mark) {
-        mark = work + STRETCH;
-        checkpoint();
-        yield;
-      }
+    // The next colon. The distance moved counts as work, and the colon itself counts too, so a run of colons
+    // gives way like any other text.
+    const k = nextColon(xmp, i);
+    work += k - i + 1;
+    i = k;
+    if (work >= mark) {
+      mark = work + STRETCH;
+      checkpoint();
+      yield;
     }
     if (i >= len) return { order, trie };
     const colon = i;
@@ -221,13 +236,14 @@ function* readFields(xmp: string, prefixes: string[], trie: ReversedTrie, checkp
   const lengths: number[] = [];
   let i = 0;
   for (;;) {
-    while (i < len && xmp.charCodeAt(i) !== 0x3a) {
-      i += 1;
-      if (++work >= mark) {
-        mark = work + STRETCH;
-        checkpoint();
-        yield;
-      }
+    // The next colon, counted as in readPrefixes.
+    const k = nextColon(xmp, i);
+    work += k - i + 1;
+    i = k;
+    if (work >= mark) {
+      mark = work + STRETCH;
+      checkpoint();
+      yield;
     }
     if (i >= len) return fields;
     const colon = i;

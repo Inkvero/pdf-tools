@@ -26,7 +26,7 @@
 // parser reads such an object without marking it: it sees more.) Every value counts against `maxValues` and `maxObjectValues`, nesting against `maxDepth`, and
 // long scans check the time limit. Nothing is kept in global state.
 
-import { commentEnd, firstAtLeast, isDigit, keywordAt, latin1, skipSpace, WINDOW } from './bytes.ts';
+import { commentEnd, firstAtLeast, isDigit, keywordAt, latin1, skipSpace, skipSpaceBounded, skipSpaceSteps, WINDOW } from './bytes.ts';
 import { gapForm, MAX_COMMENT, MAX_COMMENTS, MAX_GENERATION_DIGITS, MAX_NUMBER, MAX_OBJECT_DIGITS, MAX_SPACE, plainDigits, plainNumber } from './canonical.ts';
 import { limitError } from './errors.ts';
 import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
@@ -428,6 +428,9 @@ export function* streamEnds(b: Uint8Array, out: number[], count?: () => void): G
 }
 
 /** An object header: `valid` is false when its numbers are not a valid object number and generation. */
+/** What Lexer.headerQuick gives when a run of whitespace and comments is too long for one step. */
+export const LONG: unique symbol = Symbol('long');
+
 export interface Header {
   num: number;
   gen: number;
@@ -1412,23 +1415,60 @@ export class Lexer {
    * tokens are numbers but not a valid object number and generation has `valid` false.
    */
   headerAt(offset: number): Header | undefined {
+    return this.headerWith(offset, false) as Header | undefined;
+  }
+
+  /**
+   * As headerAt, but LONG when a run of whitespace and comments in it is longer than one bounded skip: the caller
+   * then reads the header with headerSteps, which gives way within the run.
+   */
+  headerQuick(offset: number): Header | undefined | typeof LONG {
+    return this.headerWith(offset, true);
+  }
+
+  /** headerAt, read with a yield within every long run of whitespace and comments. */
+  *headerSteps(offset: number): Generator<void, Header | undefined, void> {
     const b = this.bytes;
-    const start = skipSpace(b, offset);
+    const start = yield* skipSpaceSteps(b, offset);
+    if (!isNumberStart(b[start])) return undefined;
+    const n = pdfNumber(b, start);
+    if (Number.isNaN(n.value)) return undefined;
+    const at = yield* skipSpaceSteps(b, n.end);
+    if (!isNumberStart(b[at])) return undefined;
+    const g = pdfNumber(b, at);
+    if (Number.isNaN(g.value)) return undefined;
+    const o = yield* skipSpaceSteps(b, g.end);
+    return this.headerEnd(n.value, g.value, start, o);
+  }
+
+  /** The header at `offset`; with `bounded`, LONG when a skip stops before the end of its run. */
+  private headerWith(offset: number, bounded: boolean): Header | undefined | typeof LONG {
+    const b = this.bytes;
+    const start = bounded ? skipSpaceBounded(b, offset) : skipSpace(b, offset);
+    if (start < 0) return LONG;
     if (!isNumberStart(b[start])) return undefined;
     // Two number tokens as pdf.js's lexer reads them (a token ends at any byte that cannot continue it, so
     // `0obj` is 0 then obj, and `+4+0` is 4 then 0), whitespace and comments allowed between, then `obj`.
     const n = pdfNumber(b, start);
     if (Number.isNaN(n.value)) return undefined;
-    const at = skipSpace(b, n.end);
+    const at = bounded ? skipSpaceBounded(b, n.end) : skipSpace(b, n.end);
+    if (at < 0) return LONG;
     if (!isNumberStart(b[at])) return undefined;
     const g = pdfNumber(b, at);
     if (Number.isNaN(g.value)) return undefined;
-    const o = skipSpace(b, g.end);
+    const o = bounded ? skipSpaceBounded(b, g.end) : skipSpace(b, g.end);
+    if (o < 0) return LONG;
+    return this.headerEnd(n.value, g.value, start, o);
+  }
+
+  /** The end of a header whose numbers are `num` and `gen`: `obj` at `o`, then the end of that token. */
+  private headerEnd(num: number, gen: number, start: number, o: number): Header | undefined {
+    const b = this.bytes;
     if (!(b[o] === 0x6f && b[o + 1] === 0x62 && b[o + 2] === 0x6a)) return undefined;
     const next = b[o + 3];
     if (!(next === undefined || CLASS[next] !== 0 || next === 0x0b || isDigit(next))) return undefined;
-    const valid = Number.isSafeInteger(n.value) && n.value >= 0 && Number.isSafeInteger(g.value) && g.value >= 0;
-    return { num: n.value + 0, gen: g.value + 0, start, after: o + 3, valid };
+    const valid = Number.isSafeInteger(num) && num >= 0 && Number.isSafeInteger(gen) && gen >= 0;
+    return { num: num + 0, gen: gen + 0, start, after: o + 3, valid };
   }
 
   /** The indirect object at `offset`, or undefined when there is no object header there. */
