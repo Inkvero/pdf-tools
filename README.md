@@ -89,13 +89,14 @@ and `Do`, one 8-bit `/DCTDecode` image in `/DeviceGray`, `/DeviceRGB` or an ICC 
 components (its alternate, if any, the device space; no `/ColorSpace` in the page's resources), placed to within 1 pt of what a reader shows of the page (the crop box, which must lie in the media box,
 else the media box), and at most one stencil mask. Of a mask this is all that is checked: its dictionary and the size its data says, that it is the only one and is painted after
 the image, that no clip cuts it (the image's clip rule; a clip with an out-of-range number is refused even when it holds the image or the mask),
-that it lies inside the crop box (what a reader shows: the crop box, else the media box), and that every `cm` it is painted under is only a scale and a move within the
-bounds below (a mask turned other than by a half turn, or skewed, is refused, also when the turn is undone later).
-Nothing else is: its place inside the page, its fill colour and its orientation (mirrored, or turned by a half turn) are neither checked nor reported,
+that it lies inside the crop box (what a reader shows: the crop box, else the media box), and that the matrix it is painted under is only a scale and a move: every `cm` on the way has only a scale and a move, each number within ±100,000, and leaves a
+scale from 1/100,000 to 100,000 and a move within ±100,000. A mask turned other than by a half turn, or skewed, is refused, also when a later `cm` undoes the turn; a `cm` that a `Q`
+closes before the mask is painted is not counted.
+Nothing else is: its place and painted size inside the page, what its data paints, its fill colour and its orientation (mirrored, or turned by a half turn) are neither checked nor reported,
 and each of these reads like a full upright black mask, so do not rebuild the page from the JPEG plus the mask. `ok` is also given for files that carry scripts or embedded files: the function reads one page
 image and judges nothing else. Every number is held to a range that pdf.js and poppler read alike
 (page boxes within ±14,400 pt and sides of 3 to 14,400 pt, `/Rotate` a multiple of 90 within ±360, `cm` only a scale and
-a move). When a page has this form, `readPageImage` returns its image, and the form is checked against pdf.js 6.5.438
+a move within the bounds given above). When a page has this form, `readPageImage` returns its image, and the form is checked against pdf.js 6.5.438
 and poppler 26.11.0 by a differential that reads every generated accepted file with both; no other program is
 claimed. Everything else is refused with a reason, and the file is never "repaired" into the form.
 [docs/api.md](docs/api.md) lists every reason and `detail` in the order the checks run.
