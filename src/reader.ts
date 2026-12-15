@@ -506,6 +506,10 @@ export class Reader {
     const b = this.bytes;
     // The last line end and the last % before each obj (native searches, each byte searched once).
     const lastBefore = new LastBefore(b);
+    // Bytes walked back from the `obj` keywords over white space and number characters: a yield every WALK_STRETCH
+    // (a run before one `obj` may be as long as the file).
+    let back = 0;
+    let backMark = WALK_STRETCH;
     let seen = 0;
     // Each occurrence of `obj` is handled as it is found, in order, one window at a time with a yield between
     // windows (windows overlap by two bytes, so an occurrence across a border is found once, in the next).
@@ -533,9 +537,21 @@ export class Reader {
         let triedAt = -1;
         let tried: Header | undefined;
         for (let runs = 0; runs < 2 && j >= 0; runs += 1) {
-          while (j >= 0 && isWhite(b[j])) j -= 1;
+          while (j >= 0 && isWhite(b[j])) {
+            j -= 1;
+            if (++back >= backMark) {
+              backMark = back + WALK_STRETCH;
+              yield;
+            }
+          }
           const end = j;
-          while (j >= 0 && isNumberChar(b[j])) j -= 1;
+          while (j >= 0 && isNumberChar(b[j])) {
+            j -= 1;
+            if (++back >= backMark) {
+              backMark = back + WALK_STRETCH;
+              yield;
+            }
+          }
           if (j === end) break;
           let h = this.lexer.headerQuick(j + 1);
           if (h === LONG) h = yield* this.lexer.headerSteps(j + 1);
@@ -580,8 +596,17 @@ export class Reader {
     let over = false;
     // The generation: the number run right before obj on its own line, or runs on the lines above.
     const gens: Run[] = [];
+    // The white space walked back over within a line: a yield every WALK_STRETCH bytes.
+    let back = 0;
+    let backMark = WALK_STRETCH;
     let k = at - 1;
-    while (k >= 0 && isLineSpace(b[k])) k -= 1;
+    while (k >= 0 && isLineSpace(b[k])) {
+      k -= 1;
+      if (++back >= backMark) {
+        backMark = back + WALK_STRETCH;
+        yield;
+      }
+    }
     if (k >= 0 && isNumberChar(b[k])) gens.push(this.runEndingAt(k));
     else if (k < 0 || isEol(b[k])) {
       const w = yield* this.walkUp(k + 1, gens);
@@ -597,7 +622,13 @@ export class Reader {
       else {
         const runs: Run[] = [];
         let j = g.start - 1;
-        while (j >= 0 && isLineSpace(b[j])) j -= 1;
+        while (j >= 0 && isLineSpace(b[j])) {
+          j -= 1;
+          if (++back >= backMark) {
+            backMark = back + WALK_STRETCH;
+            yield;
+          }
+        }
         if (j >= 0 && isNumberChar(b[j])) runs.push(this.runEndingAt(j));
         else if (j < 0 || isEol(b[j])) {
           const w = yield* this.walkUp(j + 1, runs);
