@@ -50,11 +50,13 @@ describe('every colon is found, wherever it stands from the start of the search'
       expect(claimOf(spaced)).toEqual({ part: 1, conformance: null });
     }
   });
-  it('finds the same claim as the two slow readings in 20 000 packets of colons, names and borders, up to 3 000 characters long', () => {
+  it('finds the same claim as the two slow readings in generated packets of colons, names and borders', () => {
+    const PACKETS = 20_000;
+    const LONG_PACKET_PIECES = 1_500;
     const r = random(4001);
     const pieces = [':', ':', ':', 'a', 'b', ' ', '=', '"', "'", '<', '>', 'xmlns', 'xmlns:id', `xmlns:id="${PDFAID}"`, `xmlns:a.b="${PDFAID}"`, 'id:part', 'id:part="2"', 'id:conformance="B"', '<id:part>4</id:part>', 'a.b:part="1"', '::', 'part', 'pdfaid:'];
-    for (let n = 0; n < 20_000; n += 1) {
-      const count = Math.floor(r() * (r() < 0.05 ? 1_500 : 60));
+    for (let n = 0; n < PACKETS; n += 1) {
+      const count = Math.floor(r() * (r() < 0.05 ? LONG_PACKET_PIECES : 60));
       let text = '';
       for (let i = 0; i < count; i += 1) {
         const roll = r();

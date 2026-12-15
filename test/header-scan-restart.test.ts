@@ -72,3 +72,39 @@ describe('a run of white space that many cross-reference entries point at', () =
     expect(total - base).toBeLessThan(RATIO * unit);
   });
 });
+
+/** The nonzero generation number of the object that sits behind the run. */
+const GENERATION = 4;
+/** The run of white space between the generation and `obj`, longer than two bounded skips. */
+const LONG_RUN = 2 * WINDOW + 5;
+
+/** A file whose cross-reference entry for object 9 (generation `GENERATION`) points at its header, with `gap` between the generation and `obj`. */
+function withGap(gap: string): Uint8Array {
+  let s = '%PDF-1.7\n';
+  const offsets: number[] = [];
+  const add = (text: string): void => {
+    offsets.push(s.length);
+    s += text;
+  };
+  add('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+  add('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n');
+  add('3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Action 9 4 R >>\nendobj\n');
+  add(`9 ${GENERATION}${gap}obj\n<< /S /JavaScript /JS (x) >>\nendobj\n`);
+  const xrefAt = s.length;
+  let table = 'xref\n0 10\n0000000000 65535 f \n';
+  for (let n = 1; n <= 9; n += 1) {
+    const at = n <= 3 ? offsets[n - 1] : n === 9 ? offsets[3] : 0;
+    table += `${String(at).padStart(10, '0')} ${String(n === 9 ? GENERATION : 0).padStart(5, '0')} ${n <= 3 || n === 9 ? 'n' : 'f'} \n`;
+  }
+  s += `${table}trailer\n<< /Size 10 /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF\n`;
+  return latin1(s);
+}
+
+describe('a header read that resumes after a long skip', () => {
+  it('keeps the generation number when the white space before `obj` is longer than one skip', async () => {
+    const control = await (await open(withGap(' '), { limits: { timeoutMs: 60_000 } })).inspect();
+    const long = await (await open(withGap(' '.repeat(LONG_RUN)), { limits: { timeoutMs: 60_000 } })).inspect();
+    expect(control.active.javascript).toBe(1);
+    expect(long).toEqual(control);
+  });
+});
