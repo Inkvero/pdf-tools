@@ -76,6 +76,22 @@ describe('every colon is found, wherever it stands from the start of the search'
   });
 });
 
+describe('a colon two characters after a colon in a field name is still found', () => {
+  const packet = (body: string): string => `<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">${body}</rdf:RDF></x:xmpmeta><?xpacket end="w"?>`;
+  const claimOf = (text: string): unknown => read(text).claim;
+
+  it('reads a property written p:p:part, in a packet and bare', () => {
+    const bare = `<x xmlns:p="${PDFAID}" p:p:part="2" p:conformance="B"/>`;
+    expect(claimOf(bare)).toEqual({ part: 2, conformance: 'B' });
+    expect(claimOf(packet(`<rdf:Description xmlns:p="${PDFAID}" p:p:part="2" p:conformance="B"/>`))).toEqual({ part: 2, conformance: 'B' });
+  });
+  it('reads neighbours: the conformance after the same shape, and a colon one and three characters after', () => {
+    expect(claimOf(`<x xmlns:p="${PDFAID}" p:part="2" p:p:conformance="A"/>`)).toEqual({ part: 2, conformance: 'A' });
+    expect(claimOf(`<x xmlns:p="${PDFAID}" p:pp:part="1" p:conformance="B"/>`)).toEqual({ part: 1, conformance: 'B' });
+    expect(claimOf(`<x xmlns:p="${PDFAID}" p:ppp:part="4" p:conformance="U"/>`)).toEqual({ part: 4, conformance: 'U' });
+  });
+});
+
 describe('the colon search gives a turn for every stretch of work, the colons counted, and checks before each', () => {
   const N = 300_000;
   it(`gives at least ${floor(N)} turns over a run of ${N} colons before any binding, and checks before each`, () => {
