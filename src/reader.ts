@@ -12,12 +12,12 @@
 //      by scanning would find it): these are "hidden" definitions when step 1 did not find them;
 //   3. the objects inside every object stream, also those of replaced and hidden object streams.
 
-import { eachOffset, endsToken, firstAtLeast, intAt, isDelimiter, isDigit, isWhite, keywordAt, skipSpace, WINDOW } from './bytes.ts';
+import { eachOffset, endsToken, firstAtLeast, intAt, isDelimiter, isDigit, isWhite, keywordAt, skipSpace, skipSpaceBounded, WINDOW } from './bytes.ts';
 import { decryptStream, openSecurity, revisionOf, type SecurityHandler } from './crypt.ts';
 import { damaged, PdfToolsError } from './errors.ts';
 import { MAX_COMMENTS, plainObjectStreamHeader } from './canonical.ts';
 import { decode, filtersOf, flateIsWhole } from './filters.ts';
-import { digitsOnly, Lexer, pdfNumber, plainGap, spaceOnly, streamEnds, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
+import { digitsOnly, Lexer, LONG, pdfNumber, plainGap, spaceOnly, streamEnds, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
 import { isName, PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
@@ -58,45 +58,51 @@ const tokenEnds = (c: number | undefined): boolean =>
   c === undefined || c === 0x00 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d || c === 0x20 || c === 0x2f || c === 0x3c || c === 0x3e || c === 0x5b || c === 0x5d || c === 0x28 || c === 0x29 || c === 0x25;
 const isSpace = (c: number | undefined): boolean => c === 0x00 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d || c === 0x20;
 
+/** Places (and array elements) plainIntegers looks at between two yields; a power of two. */
+const PLACES_PER_STEP = 4096;
+
 /**
  * Whether the integers of dictionary `dict`, written as `text`, are written as every reader reads them: each of
  * `keys` present at most once, as a whole number in digits, directly (not a reference, not `6.0` or `+6`), and
  * each of `arrays` an array of such numbers. qpdf refuses a trailer whose /Size is a reference or a real
  * number; other readers read an offset or a count written otherwise differently, or not at all.
+ *
+ * It yields every PLACES_PER_STEP places looked at (a dictionary may repeat a key any number of times).
  */
-export function plainIntegers(dict: PdfDict, text: Uint8Array, keys: string[], arrays: string[] = []): boolean {
+export function* plainIntegers(dict: PdfDict, text: Uint8Array, keys: string[], arrays: string[] = []): Generator<void, boolean, void> {
   const buf = Buffer.from(text.buffer, text.byteOffset, text.length);
-  /** Each place `/key` is written, as a whole name: the offset after it and its white space. */
-  const places = (key: string): number[] => {
-    const out: number[] = [];
-    for (let i = buf.indexOf(`/${key}`, 0, 'latin1'); i >= 0; i = buf.indexOf(`/${key}`, i + 1, 'latin1')) {
-      let j = i + 1 + key.length;
-      if (!tokenEnds(buf[j])) continue;
-      while (isSpace(buf[j])) j += 1;
-      out.push(j);
-    }
-    return out;
-  };
+  let looked = 0;
   /** Whether the token at `at` is digits only, and where it ends. */
   const digitsAt = (at: number): number => {
     let j = at;
     while (j < buf.length && buf[j] >= 0x30 && buf[j] <= 0x39) j += 1;
     return j > at && tokenEnds(buf[j]) ? j : -1;
   };
-  for (const key of keys) {
+  // The keys, then the arrays.
+  for (let q = 0; q < keys.length + arrays.length; q += 1) {
+    const isArray = q >= keys.length;
+    const key = isArray ? arrays[q - keys.length] : keys[q];
     const all = dict.all(key);
     if (all.length === 0) continue;
-    if (all.length !== 1 || typeof all[0] !== 'number') return false;
-    const at = places(key);
-    if (at.length === 0 || at.some((x) => digitsAt(x) < 0)) return false;
-  }
-  for (const key of arrays) {
-    const all = dict.all(key);
-    if (all.length === 0) continue;
-    if (all.length !== 1 || !Array.isArray(all[0]) || !all[0].every((x) => typeof x === 'number')) return false;
-    const at = places(key);
+    if (isArray ? all.length !== 1 || !Array.isArray(all[0]) || !all[0].every((x) => typeof x === 'number') : all.length !== 1 || typeof all[0] !== 'number') return false;
+    // Each place `/key` is written, as a whole name: the offset after it and its white space. Every occurrence
+    // counts, also one that is the start of a longer name.
+    const at: number[] = [];
+    const word = `/${key}`;
+    for (let i = buf.indexOf(word, 0, 'latin1'); i >= 0; i = buf.indexOf(word, i + 1, 'latin1')) {
+      if ((++looked & (PLACES_PER_STEP - 1)) === 0) yield;
+      let j = i + 1 + key.length;
+      if (!tokenEnds(buf[j])) continue;
+      while (isSpace(buf[j])) j += 1;
+      at.push(j);
+    }
     if (at.length === 0) return false;
     for (const x of at) {
+      if ((++looked & (PLACES_PER_STEP - 1)) === 0) yield;
+      if (!isArray) {
+        if (digitsAt(x) < 0) return false;
+        continue;
+      }
       if (buf[x] !== 0x5b) return false;
       let j = x + 1;
       for (;;) {
@@ -105,6 +111,7 @@ export function plainIntegers(dict: PdfDict, text: Uint8Array, keys: string[], a
         const e = digitsAt(j);
         if (e < 0) return false;
         j = e;
+        if ((++looked & (PLACES_PER_STEP - 1)) === 0) yield;
       }
     }
   }
@@ -175,6 +182,37 @@ interface Reading {
 
 /** NUL, HT, VT, FF and SP: whitespace for some reader, within a line. */
 const isLineSpace = (c: number): boolean => c === 0x00 || c === 0x09 || c === 0x0b || c === 0x0c || c === 0x20;
+
+/** Bytes (and lines) the walk up from an `obj` covers between two yields. */
+const WALK_STRETCH = 1 << 16;
+
+/** LF, CR and `%`, the bytes LastBefore looks for. */
+const LINE_BYTES = [0x0a, 0x0d, 0x25] as const;
+
+/**
+ * For each of LF, CR and `%` (k = 0, 1, 2): the offset of the last such byte before `at`, or -1, for a sequence of
+ * calls whose `at` never decreases. Each part of the data is searched once, natively, whatever the calls.
+ */
+export class LastBefore {
+  private readonly whole: Buffer;
+  private readonly last = [-1, -1, -1];
+  /** Every byte before searched[k] has been searched for the k-th byte. */
+  private readonly searched = [0, 0, 0];
+
+  constructor(bytes: Uint8Array) {
+    this.whole = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  }
+
+  of(k: 0 | 1 | 2, at: number): number {
+    const from = this.searched[k];
+    if (at > from) {
+      const r = this.whole.subarray(from, at).lastIndexOf(LINE_BYTES[k]);
+      if (r >= 0) this.last[k] = from + r;
+      this.searched[k] = at;
+    }
+    return this.last[k];
+  }
+}
 
 /**
  * Limits on a value two trailers are compared by (/Encrypt written directly, the first string of /ID): how deep
@@ -466,18 +504,12 @@ export class Reader {
    */
   private *headerReadings(starts: number[]): Generator<void, void, void> {
     const b = this.bytes;
-    // Forward pointers over the file for the last line end and the last % before each obj (native searches,
-    // each occurrence visited once).
-    const last = [-1, -1, -1];
-    const nextOf = [0x0a, 0x0d, 0x25].map((c) => b.indexOf(c));
-    const lastBefore = (k: number, at: number): number => {
-      const c = [0x0a, 0x0d, 0x25][k];
-      while (nextOf[k] >= 0 && nextOf[k] < at) {
-        last[k] = nextOf[k];
-        nextOf[k] = b.indexOf(c, nextOf[k] + 1);
-      }
-      return last[k];
-    };
+    // The last line end and the last % before each obj (native searches, each byte searched once).
+    const lastBefore = new LastBefore(b);
+    // Bytes walked back from the `obj` keywords over white space and number characters: a yield every WALK_STRETCH
+    // (a run before one `obj` may be as long as the file).
+    let back = 0;
+    let backMark = WALK_STRETCH;
     let seen = 0;
     // Each occurrence of `obj` is handled as it is found, in order, one window at a time with a yield between
     // windows (windows overlap by two bytes, so an occurrence across a border is found once, in the next).
@@ -505,21 +537,35 @@ export class Reader {
         let triedAt = -1;
         let tried: Header | undefined;
         for (let runs = 0; runs < 2 && j >= 0; runs += 1) {
-          while (j >= 0 && isWhite(b[j])) j -= 1;
+          while (j >= 0 && isWhite(b[j])) {
+            j -= 1;
+            if (++back >= backMark) {
+              backMark = back + WALK_STRETCH;
+              yield;
+            }
+          }
           const end = j;
-          while (j >= 0 && isNumberChar(b[j])) j -= 1;
+          while (j >= 0 && isNumberChar(b[j])) {
+            j -= 1;
+            if (++back >= backMark) {
+              backMark = back + WALK_STRETCH;
+              yield;
+            }
+          }
           if (j === end) break;
-          const h = this.lexer.headerAt(j + 1);
+          let h = this.lexer.headerQuick(j + 1);
+          if (h === LONG) h = yield* this.lexer.headerSteps(j + 1);
           triedAt = j + 1;
           tried = h;
           if (h && h.after === at + 3 && starts[starts.length - 1] !== h.start) starts.push(h.start);
         }
-        const { list, pct, over } = this.readingsOf(at);
+        const { list, pct, over } = yield* this.readingsOf(at);
         if (list.length === 0) continue;
         // Readings the lexer confirms forwards are read by readScannedHeaders from `starts`; only the others are kept.
         let others: Reading[] | undefined;
         for (const r of list) {
-          const h = r.start === triedAt ? tried : this.lexer.headerAt(r.start);
+          let h = r.start === triedAt ? tried : this.lexer.headerQuick(r.start);
+          if (h === LONG) h = yield* this.lexer.headerSteps(r.start);
           const confirmed = h !== undefined && h.after === at + 3 && h.num === r.num && h.gen === r.gen;
           if (h && h.after === at + 3 && starts[starts.length - 1] !== h.start) starts.push(h.start);
           if (!confirmed) (others ??= []).push(r);
@@ -529,7 +575,7 @@ export class Reader {
           this.readingObjs.add(at);
         }
         let percent = pct;
-        if (!percent) percent = lastBefore(2, at) > Math.max(lastBefore(0, at), lastBefore(1, at));
+        if (!percent) percent = lastBefore.of(2, at) > Math.max(lastBefore.of(0, at), lastBefore.of(1, at));
         let distinct = false;
         for (const r of list) if (r.num !== list[0].num || r.gen !== list[0].gen) distinct = true;
         if (distinct || percent || over) {
@@ -543,18 +589,27 @@ export class Reader {
   }
 
   /** The readings of the header before the `obj` at `at`, whether a `%` was on the lines walked, and whether the cap was hit. */
-  private readingsOf(at: number): { list: Reading[]; pct: boolean; over: boolean } {
+  private *readingsOf(at: number): Generator<void, { list: Reading[]; pct: boolean; over: boolean }, void> {
     const b = this.bytes;
     const list: Reading[] = [];
     let pct = false;
     let over = false;
     // The generation: the number run right before obj on its own line, or runs on the lines above.
     const gens: Run[] = [];
+    // The white space walked back over within a line: a yield every WALK_STRETCH bytes.
+    let back = 0;
+    let backMark = WALK_STRETCH;
     let k = at - 1;
-    while (k >= 0 && isLineSpace(b[k])) k -= 1;
+    while (k >= 0 && isLineSpace(b[k])) {
+      k -= 1;
+      if (++back >= backMark) {
+        backMark = back + WALK_STRETCH;
+        yield;
+      }
+    }
     if (k >= 0 && isNumberChar(b[k])) gens.push(this.runEndingAt(k));
     else if (k < 0 || isEol(b[k])) {
-      const w = this.walkUp(k + 1, gens);
+      const w = yield* this.walkUp(k + 1, gens);
       pct ||= w.pct;
       over ||= w.over;
     }
@@ -567,10 +622,16 @@ export class Reader {
       else {
         const runs: Run[] = [];
         let j = g.start - 1;
-        while (j >= 0 && isLineSpace(b[j])) j -= 1;
+        while (j >= 0 && isLineSpace(b[j])) {
+          j -= 1;
+          if (++back >= backMark) {
+            backMark = back + WALK_STRETCH;
+            yield;
+          }
+        }
         if (j >= 0 && isNumberChar(b[j])) runs.push(this.runEndingAt(j));
         else if (j < 0 || isEol(b[j])) {
-          const w = this.walkUp(j + 1, runs);
+          const w = yield* this.walkUp(j + 1, runs);
           pct ||= w.pct;
           over ||= w.over;
         }
@@ -622,29 +683,58 @@ export class Reader {
    * up to the line end or up to some `%` (a number that may end the line) goes to `out`; the walk goes on while
    * the line may be only separators and stops after the first line that may not.
    */
-  private walkUp(lineStart: number, out: Run[]): { pct: boolean; over: boolean } {
+  private *walkUp(lineStart: number, out: Run[]): Generator<void, { pct: boolean; over: boolean }, void> {
     const b = this.bytes;
     let pct = false;
     let over = false;
+    // Every byte visited, and every line, counts: a yield every WALK_STRETCH (a line may be long, and lines many).
+    let walked = 0;
+    let mark = WALK_STRETCH;
     // The runs of the lines that may be only separators, and of the first line that may not (the earliest
     // start, which goes first so that the cap never drops it).
     const mid: Run[] = [];
     const top: Run[] = [];
     let end = lineStart - 1;
     while (end >= 0) {
+      if (++walked >= mark) {
+        mark = walked + WALK_STRETCH;
+        yield;
+      }
       let s = end;
-      while (s > 0 && !isEol(b[s - 1])) s -= 1;
+      while (s > 0 && !isEol(b[s - 1])) {
+        s -= 1;
+        if (++walked >= mark) {
+          mark = walked + WALK_STRETCH;
+          yield;
+        }
+      }
       let first = -1;
       const line: Run[] = [];
       for (let i = s; i < end; ) {
+        if (++walked >= mark) {
+          mark = walked + WALK_STRETCH;
+          yield;
+        }
         const c = b[i];
         if (first < 0 && !isLineSpace(c)) first = c;
         if (c === 0x25) pct = true;
         if (isNumberChar(c)) {
           const rs = i;
-          while (i < end && isNumberChar(b[i])) i += 1;
+          while (i < end && isNumberChar(b[i])) {
+            i += 1;
+            if (++walked >= mark) {
+              mark = walked + WALK_STRETCH;
+              yield;
+            }
+          }
           let q = i;
-          while (q < end && isLineSpace(b[q])) q += 1;
+          while (q < end && isLineSpace(b[q])) {
+            q += 1;
+            if (++walked >= mark) {
+              mark = walked + WALK_STRETCH;
+              yield;
+            }
+          }
           if (q === end || b[q] === 0x25) {
             if (line.length < MAX_READINGS) line.push({ start: rs, end: i });
             else over = true;
@@ -705,16 +795,23 @@ export class Reader {
     let pos = this.headerOffset;
     while (pos < bytes.length) {
       yield;
-      pos = skipSpace(bytes, pos);
+      // White space and comments, in bounded steps with a yield between them.
+      pos = skipSpaceBounded(bytes, pos);
+      while (pos < 0) {
+        yield;
+        pos = skipSpaceBounded(bytes, -pos - 1);
+      }
       if (pos >= bytes.length) break;
-      const header = isNumberChar(bytes[pos]) ? this.lexer.headerAt(pos) : undefined;
+      let header = isNumberChar(bytes[pos]) ? this.lexer.headerQuick(pos) : undefined;
+      if (header === LONG) header = yield* this.lexer.headerSteps(pos);
       if (header) {
         if (!header.valid) throw damaged('an object header has no valid object number', pos);
         this.work.object();
         this.tried.add(pos);
         let parsed: ParsedObject;
         try {
-          parsed = this.lexer.objectAt(pos)!;
+          // The header is read already: the object after it.
+          parsed = this.lexer.objectWith(header);
         } catch (error) {
           if (error instanceof PdfToolsError) throw error;
           // The object is there but cannot be parsed (a truncated file, a broken value): it is kept as an
@@ -734,7 +831,7 @@ export class Reader {
         continue;
       }
       if (keywordAt(bytes, pos, 'trailer')) {
-        pos = this.readTrailer(pos);
+        pos = yield* this.readTrailer(pos);
         continue;
       }
       if (keywordAt(bytes, pos, 'startxref')) {
@@ -833,7 +930,7 @@ export class Reader {
   }
 
   /** A trailer dictionary at `at` (the `trailer` keyword); returns the offset after it. */
-  private readTrailer(at: number, standalone = false): number {
+  private *readTrailer(at: number, standalone = false): Generator<void, number, void> {
     // Noted for readAllTrailers, the only place this set is read. Its own readings (`standalone`) need no note:
     // it runs once and passes each offset once, in order, and what reads trailers after it never asks the set.
     if (!standalone) this.trailersRead.add(at);
@@ -842,7 +939,7 @@ export class Reader {
       const { value, end, alternate, odd, irregular, valueEnd } = this.lexer.valueAt(start);
       // Syntax readers read differently, or that pdf.js gives up on: noted for the description.
       if (alternate !== undefined || odd || irregular || !plainGap(this.bytes, at + 7, start)) this.trailerSyntax = true;
-      if (value instanceof PdfDict && (!value.has('Size') || !plainIntegers(value, this.bytes.subarray(at, valueEnd), ['Size', 'Prev', 'XRefStm']))) this.trailerSize = true;
+      if (value instanceof PdfDict && (!value.has('Size') || !(yield* plainIntegers(value, this.bytes.subarray(at, valueEnd), ['Size', 'Prev', 'XRefStm'])))) this.trailerSize = true;
       if (value instanceof PdfDict) {
         const table = this.sections.at(-1);
         if (!standalone && table && table.kind === 'table' && !table.trailer && table.offset < at) {
@@ -878,7 +975,8 @@ export class Reader {
         let other: Header | undefined;
         for (const offset of this.headerOffset > 0 ? [e.offset, e.offset + this.headerOffset] : [e.offset]) {
           if (offset < 0 || offset >= this.bytes.length) continue;
-          const h = this.lexer.headerAt(offset);
+          let h = this.lexer.headerQuick(offset);
+          if (h === LONG) h = yield* this.lexer.headerSteps(offset);
           if (h && (!h.valid || h.num === num)) {
             header = h;
             break;
@@ -954,7 +1052,7 @@ export class Reader {
     for (const at of this.trailerWords) {
       if (this.trailersRead.has(at)) continue;
       yield;
-      this.readTrailer(at, true);
+      yield* this.readTrailer(at, true);
     }
   }
 
@@ -1172,7 +1270,7 @@ export class Reader {
     if (this.readXrefStreamDefs.has(d)) return;
     this.readXrefStreamDefs.add(d);
     this.xrefStreams = true;
-    if (d.container || !dict.stream || !dict.has('Size') || !plainIntegers(dict, this.bytes.subarray(d.offset, dict.stream.start), ['Size', 'Prev', 'Length'], ['W', 'Index'])) this.trailerSize = true;
+    if (d.container || !dict.stream || !dict.has('Size') || !(yield* plainIntegers(dict, this.bytes.subarray(d.offset, dict.stream.start), ['Size', 'Prev', 'Length'], ['W', 'Index']))) this.trailerSize = true;
     // /Index in pairs: qpdf reports damage for a number left over, pdf.js ignores it.
     const index = dict.get('Index');
     if (Array.isArray(index) && index.length % 2 !== 0) this.trailerSize = true;
@@ -1214,7 +1312,7 @@ export class Reader {
       if (keywordAt(this.bytes, at, 'xref')) {
         // A table the sequence of objects did not reach (inside other data): read it and its trailer.
         const end = skipSpace(this.bytes, yield* this.readTable(at));
-        if (keywordAt(this.bytes, end, 'trailer')) this.readTrailer(end);
+        if (keywordAt(this.bytes, end, 'trailer')) yield* this.readTrailer(end);
         return;
       }
       const h = this.lexer.headerAt(offset);
@@ -1707,7 +1805,7 @@ export class Reader {
       yield;
       this.objectStreams = true;
       if (!isName(dict.get('Type'), 'ObjStm') || dict.all('Type').length !== 1) this.objectStreamForm = true;
-      if (d.container || !plainIntegers(dict, this.bytes.subarray(d.offset, dict.stream.start), ['N', 'First'])) this.trailerSize = true;
+      if (d.container || !(yield* plainIntegers(dict, this.bytes.subarray(d.offset, dict.stream.start), ['N', 'First']))) this.trailerSize = true;
       const variants = this.variants(d, dict);
       for (let c = 0; c < combos.length; c += 1) {
         for (let v = 0; v < variants.length; v += 1) {

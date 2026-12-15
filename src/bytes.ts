@@ -23,6 +23,38 @@ export function skipSpace(bytes: Uint8Array, at: number): number {
   }
 }
 
+/** How many comments one bounded skip passes before it stops. */
+const SKIP_COMMENTS = 4096;
+
+/**
+ * As skipSpace, but it stops after SKIP_COMMENTS comments or once it has passed WINDOW bytes: then it returns
+ * -(i + 1), where `i` is the offset it stopped at. It stops only between whole white-space bytes or at the end of
+ * a comment, so skipSpace from `i` gives the same end as skipSpace from `at`.
+ */
+export function skipSpaceBounded(bytes: Uint8Array, at: number): number {
+  const end = Math.min(bytes.length, at + WINDOW);
+  let i = at;
+  let comments = 0;
+  for (;;) {
+    while (i < end && isWhite(bytes[i])) i += 1;
+    if (i < bytes.length && isWhite(bytes[i])) return -(i + 1);
+    if (bytes[i] !== 0x25) return i;
+    if (comments === SKIP_COMMENTS || i >= end) return -(i + 1);
+    comments += 1;
+    i = commentEnd(bytes, i);
+  }
+}
+
+/** skipSpace in bounded steps, with a yield between two steps. */
+export function* skipSpaceSteps(bytes: Uint8Array, at: number): Generator<void, number, void> {
+  let p = skipSpaceBounded(bytes, at);
+  while (p < 0) {
+    yield;
+    p = skipSpaceBounded(bytes, -p - 1);
+  }
+  return p;
+}
+
 /** How much of the data one step of a comment search covers. */
 const COMMENT_WINDOW = 1 << 16;
 

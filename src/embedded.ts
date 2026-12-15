@@ -561,9 +561,11 @@ function* readAssociated(w: Walk, catalog: PdfDict, catalogHolder: Definition | 
 
 /**
  * Whether the /Length of stream definition `d` is written as a whole number in digits, directly or in the
- * object a reference leads to: qpdf ignores another (13.0, +13) and looks for `endstream`.
+ * object a reference leads to: qpdf ignores another (13.0, +13) and looks for `endstream`. Undefined when it is
+ * written directly: the caller then checks the dictionary's text with plainIntegers, which gives way on a long
+ * dictionary (no generator runs for the other definitions).
  */
-function integerLength(reader: Reader, d: Definition): boolean {
+function integerLength(reader: Reader, d: Definition): boolean | undefined {
   const dict = d.value;
   if (!(dict instanceof PdfDict) || !dict.stream || d.container) return true;
   const v = dict.get('Length');
@@ -576,8 +578,8 @@ function integerLength(reader: Reader, d: Definition): boolean {
     const body = /^\d+[ \t\r\n]+\d+[ \t\r\n]+obj([\s\S]*?)endobj/.exec(text(target.offset, target.offset + 64));
     return body !== null && /^\s*\d+\s*$/.test(body[1]);
   }
-  // The dictionary's text, from the header to the stream data: every /Length in it followed by digits only.
-  return dict.has('Length') && plainIntegers(dict, reader.bytes.subarray(d.offset, dict.stream.start), ['Length']);
+  // Written directly: the dictionary's text is checked by the caller.
+  return dict.has('Length') ? undefined : false;
 }
 
 /**
@@ -663,7 +665,11 @@ function* scanDefinitions(w: Walk, values: Values): Generator<void, { specs: Spe
     // Generation 65535 marks a free entry: qpdf does not read an object in use with it.
     if (def.gen >= 65535) incomplete('generation');
     // A stream /Length not written as a whole number: qpdf looks for endstream instead.
-    if (!integerLength(reader, def)) incomplete('extent');
+    let lengthOk = integerLength(reader, def);
+    // Written directly: every /Length in the dictionary's text, from the header to the stream data, followed by
+    // digits only.
+    if (lengthOk === undefined) lengthOk = yield* plainIntegers(def.value as PdfDict, reader.bytes.subarray(def.offset, (def.value as PdfDict).stream!.start), ['Length']);
+    if (!lengthOk) incomplete('extent');
     // A stream longer than the longest /Length pypdf accepts.
     if (def.value instanceof PdfDict && def.value.stream && Math.max(def.value.stream.data.length, def.value.stream.declaredLength ?? 0) > PYPDF_FILE) incomplete('pypdf-size');
     // A header written as every reader reads it: the numbers, then `obj`, with only spaces, tabs and ends of
