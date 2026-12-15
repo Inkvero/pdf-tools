@@ -13,7 +13,7 @@
 // size is taken away (a file of the same bytes with no run for the loop to pass).
 
 import { run } from './support/header-scan-drive.ts';
-import { FLOODS, LINE_ENDS, SPLIT, embeddedLengthDict, hiddenSection, objectStreamDict, trailerDict, twoRevisions, xrefStreamDict } from './support/header-scan.ts';
+import { FLOODS, LINE_ENDS, SPLIT, classic, embeddedLengthDict, hiddenSection, objectStreamDict, repeat, trailerDict, twoRevisions, xrefStreamDict } from './support/header-scan.ts';
 
 /** The turns `bytes` gives. */
 const turns = (bytes: Uint8Array): number => run(bytes).turns;
@@ -93,5 +93,36 @@ describe('the search for the places of a key gives a turn every 4 096 places', (
     expect(both).toBeGreaterThanOrEqual(floor(2 * P, 4096));
     const second = turns(twoRevisions(FLOODS.digits('Size', P), 'second')) - turns(twoRevisions(FLOODS.digits('Size', 0), 'second'));
     expect(second).toBeGreaterThanOrEqual(floor(2 * P, 4096));
+  });
+});
+
+describe('the walk back from `obj` over white space and number characters gives a turn every 65 536 bytes', () => {
+  const WALK = 65_536;
+  const size = 1_000_000;
+  // Whole stretches in a run of `size` bytes: each is a turn the walk gives. The count of the turns the rest of the
+  // reading gives for a file of the same size with nothing to walk over is the yardstick (a stream of letters).
+  const stretches = Math.floor(size / WALK);
+  const others = turns(LINE_ENDS.lettersInStream(size));
+  const tail = '\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n';
+  const rest = [
+    { num: 2, data: '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n' },
+    { num: 3, data: '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\n' },
+  ];
+  const first = (...parts: (string | Buffer)[]): Uint8Array => classic([{ num: 1, data: Buffer.concat(parts.map((p) => (typeof p === 'string' ? Buffer.from(p, 'latin1') : p))) }, ...rest]);
+
+  it(`gives at least ${stretches} turns more than a file of the same size with nothing to pass, for 1 000 000 empty lines between the number and \`0 obj\` (the walk back over white space)`, () => {
+    // Without the turn in the white space walk the file gives the yardstick plus nine turns; with it, fifteen more.
+    expect(turns(SPLIT.blankLines(size))).toBeGreaterThanOrEqual(others + stretches);
+  });
+  it(`gives at least ${stretches} turns more than a file of the same size with nothing to pass, for 1 000 000 spaces between the generation and \`obj\` (the walk back within the line)`, () => {
+    expect(turns(SPLIT.spaceBeforeObj(size))).toBeGreaterThanOrEqual(others + stretches);
+  });
+  it(`gives at least ${Math.floor(stretches / 2)} turns more than a file of the same size with nothing to pass, for a number of 1 000 000 digits before \`obj\` (the walk back over a number run)`, () => {
+    // Nothing else in this file walks a line, so the file gives fewer turns than the yardstick without the walk's
+    // turns (the yardstick less six); the half of the stretches is above that and below what the stretches add.
+    expect(turns(first('1 ', repeat('0', size), ` obj${tail}`))).toBeGreaterThanOrEqual(others + Math.floor(stretches / 2));
+  });
+  it(`gives at least ${stretches} turns more than a file of the same size with nothing to pass, for 1 000 000 spaces between the number and the generation of \`0 obj\` (the walk back within the line from the generation)`, () => {
+    expect(turns(first('1', repeat(' ', size), `0 obj${tail}`))).toBeGreaterThanOrEqual(others + stretches);
   });
 });
