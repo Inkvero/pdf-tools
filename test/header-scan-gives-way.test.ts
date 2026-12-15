@@ -51,13 +51,8 @@ const SHAPES: [string, () => Uint8Array][] = [
   ['3 000 000 places of /Size in a trailer found by the scan for the keyword', () => hiddenSection(FLOODS.bare('Size', 3_000_000), false)],
 ];
 
-/**
- * The files for the stop tests. Two of the above are left out: in each, the loop's own step is under 100 ms on the
- * reference machine at the largest size the limits allow (the rest of the call is made of steps that are short on
- * their own), so that a stop due in the middle of the call falls between steps whether or not the loop gives way;
- * the turn counts (header-scan-turns.test.ts) are their test.
- */
-const STOPS = SHAPES.filter(([name]) => name !== COMMENT_RUN && !name.startsWith('2 000 000 places of /Length'));
+/** The files for the stop tests: all but the comment run, which has its own (a step the size limit bounds). */
+const STOPS = SHAPES.filter(([name]) => name !== COMMENT_RUN);
 
 const report = (name: string, ratio: number, factor: number): void => {
   writeSync(1, `scan-timed test="${name}" points=1 max-ratio=${ratio.toFixed(3)} factor=${factor.toFixed(2)}\n`);
