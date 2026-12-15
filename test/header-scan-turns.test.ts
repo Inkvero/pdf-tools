@@ -22,24 +22,27 @@ const floor = (units: number, stretch: number): number => Math.floor((0.9 * unit
 
 describe('the walk up over separator lines gives a turn every 65 536 units', () => {
   const WALK = 65_536;
-  it(`gives at least ${floor(3_000_000, WALK)} turns over 3 000 000 empty lines (one unit a line), before the number of an object`, () => {
-    const lines = 3_000_000;
+  const EMPTY_LINES = 3_000_000;
+  const COMMENT_LINES = 1_000_000;
+  const COMMENT_BYTES = 4_000_000;
+  it('gives a turn for each stretch of empty lines (one unit a line) after the number of an object', () => {
+    const lines = EMPTY_LINES;
     expect(turns(SPLIT.blankLines(lines)) - turns(SPLIT.blankLines(0))).toBeGreaterThanOrEqual(floor(lines, WALK));
   });
-  it(`gives at least ${floor(3 * 1_000_000, WALK)} turns over 1 000 000 comment lines (three units a line: the backward step, the forward step, the line)`, () => {
-    const lines = 1_000_000;
+  it('gives a turn for each stretch of comment lines (three units a line: the backward step, the forward step, the line)', () => {
+    const lines = COMMENT_LINES;
     expect(turns(SPLIT.commentLines(lines)) - turns(SPLIT.commentLines(0))).toBeGreaterThanOrEqual(floor(3 * lines, WALK));
   });
-  it(`gives at least ${floor(3 * 1_000_000, WALK)} turns over 1 000 000 comment lines ended by CR LF`, () => {
-    const lines = 1_000_000;
+  it('gives a turn for each stretch of comment lines ended by CR LF', () => {
+    const lines = COMMENT_LINES;
     expect(turns(SPLIT.commentLinesCrlf(lines)) - turns(SPLIT.commentLinesCrlf(0))).toBeGreaterThanOrEqual(floor(3 * lines, WALK));
   });
-  it(`gives at least ${floor(2 * 4_000_000, WALK)} turns inside one comment line of 4 000 000 bytes (a unit a byte, in each direction)`, () => {
-    const size = 4_000_000;
+  it('gives a turn for each stretch inside one long comment line (a unit a byte, in each direction)', () => {
+    const size = COMMENT_BYTES;
     expect(turns(SPLIT.oneComment(size)) - turns(SPLIT.oneComment(0))).toBeGreaterThanOrEqual(floor(2 * size, WALK));
   });
-  it(`gives at least ${floor(2 * 3_000_000, WALK)} turns when the walk up from \`obj\` and the walk up from the generation each pass 3 000 000 lines`, () => {
-    const lines = 3_000_000;
+  it('gives a turn for each stretch when the walk up from `obj` and the walk up from the generation each pass empty lines', () => {
+    const lines = EMPTY_LINES;
     expect(turns(SPLIT.twoWalks(lines)) - turns(SPLIT.twoWalks(0))).toBeGreaterThanOrEqual(floor(2 * lines, WALK));
   });
 });
@@ -47,10 +50,10 @@ describe('the walk up over separator lines gives a turn every 65 536 units', () 
 describe('the walk up over a line made of number characters gives a turn every 65 536 units', () => {
   const WALK = 65_536;
   const size = 3_000_000;
-  it(`gives at least ${floor(3 * size, WALK)} turns over a line of ${size} digits above the generation (three units a byte)`, () => {
+  it('gives a turn for each stretch of a line of digits above the generation (three units a byte)', () => {
     expect(turns(SPLIT.numberRun(size)) - turns(SPLIT.numberRun(0))).toBeGreaterThanOrEqual(floor(3 * size, WALK));
   });
-  it(`gives at least ${floor(4 * size, WALK)} turns over a line of a digit and ${size} spaces above the generation (four units a byte)`, () => {
+  it('gives a turn for each stretch of a line of a digit and spaces above the generation (four units a byte)', () => {
     expect(turns(SPLIT.numberThenSpaces(size)) - turns(SPLIT.numberThenSpaces(0))).toBeGreaterThanOrEqual(floor(4 * size, WALK));
   });
 });
@@ -58,15 +61,15 @@ describe('the walk up over a line made of number characters gives a turn every 6
 describe('the skip over white space and comments gives a turn every 4 096 comments and every 1 MiB', () => {
   const M = 1_200_000;
   const walkUnits = 3 * M;
-  it(`gives at least ${floor(3 * M, 4096) + floor(walkUnits, 65_536)} turns over ${M} comment lines between the generation and \`obj\` (three skips: the readings, the walk, the check of the offsets; and the walk up over the lines)`, () => {
+  it('gives a turn for each stretch of comment lines between the generation and `obj` (three skips: the readings, the walk, the check of the offsets; and the walk up over the lines)', () => {
     const got = turns(SPLIT.commentsBeforeObj(M)) - turns(SPLIT.commentsBeforeObj(0));
     expect(got).toBeGreaterThanOrEqual(floor(3 * M, 4096) + floor(walkUnits, 65_536));
   });
-  it(`gives at least ${floor(M, 4096)} turns over ${M} comment lines between two objects (the skip in the walk)`, () => {
+  it('gives a turn for each stretch of comment lines between two objects (the skip in the walk)', () => {
     const got = turns(SPLIT.commentsBetween(M)) - turns(SPLIT.commentsBetween(0));
     expect(got).toBeGreaterThanOrEqual(floor(M, 4096));
   });
-  it(`gives at least ${floor(3 * M, 4096)} turns over ${M} comment lines inside the header of an object (the same three skips)`, () => {
+  it('gives a turn for each stretch of comment lines inside the header of an object (the same three skips)', () => {
     const got = turns(SPLIT.commentsInHeader(M)) - turns(SPLIT.commentsInHeader(0));
     expect(got).toBeGreaterThanOrEqual(floor(3 * M, 4096));
   });
@@ -99,17 +102,17 @@ describe('the search for the places of a key gives a turn every 4 096 places', (
     ['the trailer found by the scan for the keyword', (flood) => hiddenSection(flood, false), 'Size'],
   ];
   for (const [name, make, key] of SITES) {
-    it(`gives at least ${floor(P, 4096)} turns for ${P} occurrences of /${key} that begin a longer name, in ${name}`, () => {
+    it(`gives a turn for each stretch of occurrences of /${key} that begin a longer name, in ${name}`, () => {
       expect(turns(make(FLOODS.prefix(key, P))) - turns(make(FLOODS.prefix(key, 0)))).toBeGreaterThanOrEqual(floor(P, 4096));
     });
-    it(`gives at least ${floor(2 * P, 4096)} turns for ${P} places of /${key} with a whole number (the occurrence, then the place), in ${name}`, () => {
+    it(`gives a turn for each stretch of places of /${key} with a whole number (the occurrence, then the place), in ${name}`, () => {
       expect(turns(make(FLOODS.digits(key, P))) - turns(make(FLOODS.digits(key, 0)))).toBeGreaterThanOrEqual(floor(2 * P, 4096));
     });
   }
-  it(`gives at least ${floor(3 * P, 4096)} turns for ${P} places of /W with an array of one number (the occurrence, the place, the element), in the cross-reference stream dictionary`, () => {
+  it('gives a turn for each stretch of places of /W with an array of one number (the occurrence, the place, the element), in the cross-reference stream dictionary', () => {
     expect(turns(xrefStreamDict(FLOODS.array('W', P))) - turns(xrefStreamDict(FLOODS.array('W', 0)))).toBeGreaterThanOrEqual(floor(3 * P, 4096));
   });
-  it(`gives at least ${floor(P, 4096)} turns for one array of ${P} numbers (the element), in the cross-reference stream dictionary`, () => {
+  it('gives a turn for each stretch of one long array of numbers (the element), in the cross-reference stream dictionary', () => {
     expect(turns(xrefStreamDict(FLOODS.longArray('W', P))) - turns(xrefStreamDict(FLOODS.longArray('W', 0)))).toBeGreaterThanOrEqual(floor(P, 4096));
   });
   it('gives a turn at each trailer when two revisions each hold a flood (the walk reads both)', () => {
@@ -134,19 +137,19 @@ describe('the walk back from `obj` over white space and number characters gives 
   ];
   const first = (...parts: (string | Buffer)[]): Uint8Array => classic([{ num: 1, data: Buffer.concat(parts.map((p) => (typeof p === 'string' ? Buffer.from(p, 'latin1') : p))) }, ...rest]);
 
-  it(`gives at least ${stretches} turns more than a file of the same size with nothing to pass, for 1 000 000 empty lines between the number and \`0 obj\` (the walk back over white space)`, () => {
+  it('gives a turn more for each stretch than a file of the same size with nothing to pass, for empty lines between the number and `0 obj` (the walk back over white space)', () => {
     // Without the turn in the white space walk the file gives the yardstick plus nine turns; with it, fifteen more.
     expect(turns(SPLIT.blankLines(size))).toBeGreaterThanOrEqual(others + stretches);
   });
-  it(`gives at least ${stretches} turns more than a file of the same size with nothing to pass, for 1 000 000 spaces between the generation and \`obj\` (the walk back within the line)`, () => {
+  it('gives a turn more for each stretch than a file of the same size with nothing to pass, for spaces between the generation and `obj` (the walk back within the line)', () => {
     expect(turns(SPLIT.spaceBeforeObj(size))).toBeGreaterThanOrEqual(others + stretches);
   });
-  it(`gives at least ${Math.floor(stretches / 2)} turns more than a file of the same size with nothing to pass, for a number of 1 000 000 digits before \`obj\` (the walk back over a number run)`, () => {
+  it('gives a turn more for every second stretch than a file of the same size with nothing to pass, for a long number before `obj` (the walk back over a number run)', () => {
     // Nothing else in this file walks a line, so the file gives fewer turns than the yardstick without the walk's
     // turns (the yardstick less six); the half of the stretches is above that and below what the stretches add.
     expect(turns(first('1 ', repeat('0', size), ` obj${tail}`))).toBeGreaterThanOrEqual(others + Math.floor(stretches / 2));
   });
-  it(`gives at least ${stretches} turns more than a file of the same size with nothing to pass, for 1 000 000 spaces between the number and the generation of \`0 obj\` (the walk back within the line from the generation)`, () => {
+  it('gives a turn more for each stretch than a file of the same size with nothing to pass, for spaces between the number and the generation of `0 obj` (the walk back within the line from the generation)', () => {
     expect(turns(first('1', repeat(' ', size), `0 obj${tail}`))).toBeGreaterThanOrEqual(others + stretches);
   });
 });

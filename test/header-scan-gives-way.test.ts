@@ -3,7 +3,7 @@
 
 // The loops that run over line ends, comments, separator lines and repeated keys give way within a short step, and
 // stop at an abort or at the time limit within one step: for each loop, a file in which that loop runs over a long
-// stretch (millions of line ends, lines or places).
+// stretch.
 //
 //  - The longest step of the reading (the time between two turns, the reading run by hand) is at most 50 ms on the
 //    reference machine longer than that of a file of the same size with nothing for the loops to pass.
@@ -21,34 +21,46 @@ import { best } from './support/header-scan-drive.ts';
 import { FLOODS, LINE_ENDS, SPLIT, embeddedLengthDict, hiddenSection, objectStreamDict, trailerDict, xrefStreamDict } from './support/header-scan.ts';
 import { allowance, sample, slowdown } from './support/pace.ts';
 
-/** The recorded exception: one lexer step runs over a whole run of comments, as long as the size limit allows. */
-const COMMENT_RUN = '3 000 000 comment lines between two objects (a lexer step: bounded by the size limit, not by a turn)';
-const makeCommentRun = (): Uint8Array => SPLIT.commentsBetween(3_000_000);
+/** The sizes of the files, in units of what the loop passes (line ends, lines, bytes or places). */
+const LINE_ENDS_N = 10_000_000;
+const LINE_END_PAIRS = 5_000_000;
+const LINES_BEFORE = 4_000_000;
+const EMPTY_LINES = 10_000_000;
+const COMMENT_LINES = 3_000_000;
+const CRLF_COMMENT_LINES = 2_500_000;
+const COMMENT_BYTES = 10_000_000;
+const WALK_LINES = 5_000_000;
+const PLACES = 3_000_000;
+const LENGTH_PLACES = 2_000_000;
 
-/** The files: a name, and how it is made. Each makes the loop it is for run over several million units. */
+/** One lexer step runs over the whole comment run between two objects, as long as the size limit allows. */
+const COMMENT_RUN = 'comment lines between two objects (a lexer step: bounded by the size limit, not by a turn)';
+const makeCommentRun = (): Uint8Array => SPLIT.commentsBetween(COMMENT_LINES);
+
+/** The files: a name, and how it is made. Each makes the loop it is for run over a long stretch. */
 const SHAPES: [string, () => Uint8Array][] = [
   // The search for the last line end and the last % before an object (line ends the scan never decodes).
-  ['10 000 000 line feeds in a stream', () => LINE_ENDS.lfInStream(10_000_000)],
-  ['10 000 000 carriage returns in a stream', () => LINE_ENDS.crInStream(10_000_000)],
-  ['5 000 000 carriage return line feed pairs in a stream', () => LINE_ENDS.crlfInStream(5_000_000)],
-  ['10 000 000 % in a stream', () => LINE_ENDS.percentInStream(10_000_000)],
-  ['10 000 000 empty lines (CR) before the first object', () => LINE_ENDS.blankCrBefore(10_000_000)],
-  ['4 000 000 comment lines before the first object', () => LINE_ENDS.commentLinesBefore(4_000_000)],
+  ['line feeds in stream data', () => LINE_ENDS.lfInStream(LINE_ENDS_N)],
+  ['carriage returns in stream data', () => LINE_ENDS.crInStream(LINE_ENDS_N)],
+  ['carriage return line feed pairs in stream data', () => LINE_ENDS.crlfInStream(LINE_END_PAIRS)],
+  ['percent signs in stream data', () => LINE_ENDS.percentInStream(LINE_ENDS_N)],
+  ['empty lines (CR) before the first object', () => LINE_ENDS.blankCrBefore(EMPTY_LINES)],
+  ['comment lines before the first object', () => LINE_ENDS.commentLinesBefore(LINES_BEFORE)],
   // The walk up over separator lines, and the skip over comments, between an object's number and its `obj`.
-  ['an object number, 10 000 000 empty lines, then `0 obj`', () => SPLIT.blankLines(10_000_000)],
-  ['an object number, 3 000 000 comment lines, then `0 obj`', () => SPLIT.commentLines(3_000_000)],
-  ['an object number, 2 500 000 comment lines ended by CR LF, then `0 obj`', () => SPLIT.commentLinesCrlf(2_500_000)],
-  ['an object number, one comment line of 10 000 000 bytes, then `0 obj`', () => SPLIT.oneComment(10_000_000)],
-  ['an object number and generation each above 5 000 000 empty lines, then `obj`', () => SPLIT.twoWalks(5_000_000)],
-  ['an object number, 3 000 000 comment lines, then `obj` alone after the generation', () => SPLIT.commentsBeforeObj(3_000_000)],
+  ['empty lines between the object number and the generation', () => SPLIT.blankLines(EMPTY_LINES)],
+  ['comment lines between the object number and the generation', () => SPLIT.commentLines(COMMENT_LINES)],
+  ['comment lines ended by CR LF between the object number and the generation', () => SPLIT.commentLinesCrlf(CRLF_COMMENT_LINES)],
+  ['one comment line between the object number and the generation', () => SPLIT.oneComment(COMMENT_BYTES)],
+  ['empty lines above the generation and above `obj`', () => SPLIT.twoWalks(WALK_LINES)],
+  ['comment lines between the generation and `obj`', () => SPLIT.commentsBeforeObj(COMMENT_LINES)],
   [COMMENT_RUN, makeCommentRun],
   // The search for the places of a key in a dictionary, at each of its four sites (the trailer through each of its three readers).
-  ['3 000 000 places of /N in an object stream dictionary', () => objectStreamDict(FLOODS.bare('N', 3_000_000))],
-  ['3 000 000 places of /W in a cross-reference stream dictionary', () => xrefStreamDict(FLOODS.bare('W', 3_000_000))],
-  ['2 000 000 places of /Length in an embedded file stream dictionary', () => embeddedLengthDict(FLOODS.bare('Length', 2_000_000))],
-  ['3 000 000 places of /Size in a trailer read by the walk', () => trailerDict(FLOODS.bare('Size', 3_000_000))],
-  ['3 000 000 places of /Size in a trailer read from an offset in other data', () => hiddenSection(FLOODS.bare('Size', 3_000_000), true)],
-  ['3 000 000 places of /Size in a trailer found by the scan for the keyword', () => hiddenSection(FLOODS.bare('Size', 3_000_000), false)],
+  ['places of /N in an object stream dictionary', () => objectStreamDict(FLOODS.bare('N', PLACES))],
+  ['places of /W in a cross-reference stream dictionary', () => xrefStreamDict(FLOODS.bare('W', PLACES))],
+  ['places of /Length in an embedded file stream dictionary', () => embeddedLengthDict(FLOODS.bare('Length', LENGTH_PLACES))],
+  ['places of /Size in a trailer read by the walk', () => trailerDict(FLOODS.bare('Size', PLACES))],
+  ['places of /Size in a trailer read from an offset in other data', () => hiddenSection(FLOODS.bare('Size', PLACES), true)],
+  ['places of /Size in a trailer found by the scan for the keyword', () => hiddenSection(FLOODS.bare('Size', PLACES), false)],
 ];
 
 /** The files for the stop tests: all but the comment run, which has its own (a step the size limit bounds). */
