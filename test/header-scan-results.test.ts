@@ -6,23 +6,13 @@
 // each loop gives way, read to the same results as release 0.3.1 gave. The expected values were recorded from
 // that release (see support/header-scan-expected.ts).
 
-import { createHash } from 'node:crypto';
 import { open } from '../src/index.ts';
 import { pdfaClaim } from '../src/pdfa.ts';
 import { CASES, PACKETS } from './support/header-scan-cases.ts';
 import { CLAIMS, RESULTS } from './support/header-scan-expected.ts';
+import { result as resultOf } from './support/header-scan-result.ts';
 
-/** What the table holds for a file: a digest of everything the three readers report, and the fields that tell files apart. */
-async function result(bytes: Uint8Array): Promise<string> {
-  try {
-    const doc = await open(bytes);
-    const text = JSON.stringify({ i: doc.inspect(), m: doc.readMetadata(), e: doc.readEmbeddedFiles() });
-    const i = doc.inspect().structure;
-    return `${createHash('sha1').update(text).digest('hex').slice(0, 12)} rep=${i.repaired} sh=${i.shadowedObjects} hid=${i.hiddenObjects} rev=${i.revisions} cplx=${doc.readEmbeddedFiles().complete}`;
-  } catch (error) {
-    return `error ${(error as { code?: string }).code}`;
-  }
-}
+const result = (bytes: Uint8Array): Promise<string> => resultOf(open, bytes);
 
 describe('files with long runs read to the results of release 0.3.1', () => {
   it('has a recorded result for every file', () => {
