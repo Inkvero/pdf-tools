@@ -295,3 +295,59 @@ describe.runIf(typeof Lexer.prototype.headerSteps === 'function' && typeof Lexer
     expect(readings(new Uint8Array(Buffer.from(`7${runs[2]}0 obj`, 'latin1')), 0).long).toBe(true);
   });
 });
+
+// A quick read that stops in a long run remembers where, for the stepwise read at the same offset. A stepwise read
+// at any other offset must not use it: it reads from its own offset and gives what the read at once gives there.
+// Between two offsets in the same run, a stop before the object number gives the same header either way; the cases
+// that tell them apart are those in another run, and those where the stop holds a number already read.
+describe.runIf(typeof Lexer.prototype.headerSteps === 'function' && typeof Lexer.prototype.headerQuick === 'function')('a stop remembered at one offset is not used at another', () => {
+  const run = ' '.repeat((1 << 20) + 50);
+  const text = `x\n${run}12 34 obj\n${run}56${run}78 obj\n`;
+  const bytes = new Uint8Array(Buffer.from(text, 'latin1'));
+  const first = 2;
+  const second = text.indexOf('56') - run.length;
+  const third = text.indexOf('56') + 2;
+  const at = {
+    firstStart: first,
+    firstEarly: first + 20,
+    firstLate: first + run.length - 10,
+    secondStart: second,
+    secondLate: second + run.length - 10,
+    thirdStart: third,
+    thirdLate: third + run.length - 10,
+  };
+  const lexer = (): Lexer => new Lexer(bytes, new Work({ ...DEFAULT_LIMITS }, undefined));
+  const steps = (l: Lexer, offset: number): unknown => {
+    const gen = l.headerSteps(offset);
+    let step = gen.next();
+    while (!step.done) step = gen.next();
+    return step.value;
+  };
+  const cases: [string, number, number][] = [
+    ['in the same run, later', at.firstStart, at.firstLate],
+    ['in the same run, earlier', at.firstEarly, at.firstStart],
+    ['in a second run after the first', at.firstStart, at.secondStart],
+    ['in a second run before the first', at.secondStart, at.firstStart],
+    ['in the run where the quick read stopped before the generation', at.secondLate, at.thirdLate],
+    ['in a run before one where the quick read stopped before the object number', at.thirdStart, at.secondLate],
+  ];
+  it.each(cases)('reads at its own offset after a quick read elsewhere: %s', (_name, a, b) => {
+    const want = lexer().headerAt(b);
+    const l = lexer();
+    expect(l.headerQuick(a)).toBe(LONG);
+    expect(steps(l, b)).toEqual(want);
+  });
+  it.each(cases)('reads at its own offset after a later quick read elsewhere: %s', (_name, a, b) => {
+    const want = lexer().headerAt(a);
+    const l = lexer();
+    expect(l.headerQuick(a)).toBe(LONG);
+    l.headerQuick(b);
+    expect(steps(l, a)).toEqual(want);
+  });
+  it('reads different headers at the offsets it is asked about', () => {
+    const l = lexer();
+    expect(l.headerAt(at.firstStart)).toMatchObject({ num: 12, gen: 34 });
+    expect(l.headerAt(at.secondStart)).toMatchObject({ num: 56, gen: 78 });
+    expect(l.headerAt(at.thirdLate)).toBeUndefined();
+  });
+});
