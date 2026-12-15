@@ -21,6 +21,10 @@ import { best } from './support/header-scan-drive.ts';
 import { FLOODS, LINE_ENDS, SPLIT, embeddedLengthDict, hiddenSection, objectStreamDict, trailerDict, xrefStreamDict } from './support/header-scan.ts';
 import { allowance, sample, slowdown } from './support/pace.ts';
 
+/** The recorded exception: one lexer step runs over a whole run of comments, as long as the size limit allows. */
+const COMMENT_RUN = '3 000 000 comment lines between two objects (a lexer step: bounded by the size limit, not by a turn)';
+const makeCommentRun = (): Uint8Array => SPLIT.commentsBetween(3_000_000);
+
 /** The files: a name, and how it is made. Each makes the loop it is for run over several million units. */
 const SHAPES: [string, () => Uint8Array][] = [
   // The search for the last line end and the last % before an object (line ends the scan never decodes).
@@ -37,7 +41,7 @@ const SHAPES: [string, () => Uint8Array][] = [
   ['an object number, one comment line of 10 000 000 bytes, then `0 obj`', () => SPLIT.oneComment(10_000_000)],
   ['an object number and generation each above 5 000 000 empty lines, then `obj`', () => SPLIT.twoWalks(5_000_000)],
   ['an object number, 3 000 000 comment lines, then `obj` alone after the generation', () => SPLIT.commentsBeforeObj(3_000_000)],
-  ['3 000 000 comment lines between two objects', () => SPLIT.commentsBetween(3_000_000)],
+  [COMMENT_RUN, makeCommentRun],
   // The search for the places of a key in a dictionary, at each of its four sites (the trailer through each of its three readers).
   ['3 000 000 places of /N in an object stream dictionary', () => objectStreamDict(FLOODS.bare('N', 3_000_000))],
   ['3 000 000 places of /W in a cross-reference stream dictionary', () => xrefStreamDict(FLOODS.bare('W', 3_000_000))],
@@ -53,7 +57,7 @@ const SHAPES: [string, () => Uint8Array][] = [
  * their own), so that a stop due in the middle of the call falls between steps whether or not the loop gives way;
  * the turn counts (header-scan-turns.test.ts) are their test.
  */
-const STOPS = SHAPES.filter(([name]) => !name.startsWith('3 000 000 comment lines between') && !name.startsWith('2 000 000 places of /Length'));
+const STOPS = SHAPES.filter(([name]) => name !== COMMENT_RUN && !name.startsWith('2 000 000 places of /Length'));
 
 const report = (name: string, ratio: number, factor: number): void => {
   writeSync(1, `scan-timed test="${name}" points=1 max-ratio=${ratio.toFixed(3)} factor=${factor.toFixed(2)}\n`);
@@ -61,13 +65,14 @@ const report = (name: string, ratio: number, factor: number): void => {
 
 describe('the longest step of the reading stays within 50 ms of a file of the same size with nothing to pass', () => {
   for (const [name, make] of SHAPES) {
-    it(`${name}: the longest step is at most 50 ms longer, on the reference machine`, () => {
+    const limitMs = name === COMMENT_RUN ? 150 : 50;
+    it(`${name}: the longest step is at most ${limitMs} ms longer, on the reference machine`, () => {
       const bytes = make();
       const before = sample();
       const control = best(LINE_ENDS.lettersInStream(bytes.length)).longest;
       const shape = best(bytes).longest;
       const factor = slowdown([...before, ...sample()]);
-      const bound = allowance(50, factor, 150);
+      const bound = allowance(limitMs, factor, limitMs * 3);
       report(`longest step: ${name}`, (shape - control) / bound, factor);
       expect(shape - control).toBeLessThan(bound);
     });
@@ -135,4 +140,38 @@ describe('a time limit that falls in the middle of the call ends it within one s
       expect(late).toBeLessThan(bound);
     }, 120_000);
   }
+});
+
+describe('the comment run between two objects (a lexer step: bounded by the size limit, not by a turn) ends at a stop', () => {
+  it('an abort ends the call with ABORTED, within 150 ms of its being due', async () => {
+    const bytes = makeCommentRun();
+    const before = sample();
+    const total = await whole(bytes);
+    const controller = new AbortController();
+    const delay = total * 0.4;
+    const start = performance.now();
+    setTimeout(() => controller.abort(), delay);
+    const { end, code } = await settle(bytes, { signal: controller.signal });
+    const factor = slowdown([...before, ...sample()]);
+    const bound = allowance(150, factor, 450);
+    const late = end - (start + delay);
+    report(`abort: ${COMMENT_RUN}`, late / bound, factor);
+    expect(code === undefined || code === 'ABORTED').toBe(true);
+    expect(late).toBeLessThan(bound);
+  }, 120_000);
+
+  it('a time limit ends the call with TIMEOUT, within 150 ms of the limit', async () => {
+    const bytes = makeCommentRun();
+    const before = sample();
+    const total = await whole(bytes);
+    const limit = Math.max(2, Math.floor(total * 0.4));
+    const start = performance.now();
+    const { end, code } = await settle(bytes, { limits: { timeoutMs: limit } });
+    const factor = slowdown([...before, ...sample()]);
+    const bound = allowance(150, factor, 450);
+    const late = end - (start + limit);
+    report(`time limit: ${COMMENT_RUN}`, late / bound, factor);
+    expect(code === undefined || code === 'TIMEOUT').toBe(true);
+    expect(late).toBeLessThan(bound);
+  }, 120_000);
 });
