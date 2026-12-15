@@ -1,5 +1,11 @@
 # @inkvero/pdf-tools
 
+## 0.3.2
+
+### Patch Changes
+
+- e2a4132: Some loops over large inputs now give way to other work and stay under the time limit and an abort: the scan for object headers, the check of integers written directly in dictionaries, and the search in the PDF/A conformance claim of an XMP packet. The results of `open()`, `inspect()`, `readMetadata()` and `readEmbeddedFiles()` are unchanged. General speed on ordinary files is unchanged or better.
+
 ## 0.3.1
 
 ### Patch Changes
