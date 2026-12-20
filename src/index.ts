@@ -9,6 +9,7 @@ import type { EmbeddedFiles, Inspection, Limits, Metadata, OpenOptions, PageImag
 import { drive, Work } from './work.ts';
 
 export { PdfToolsError } from './errors.ts';
+export { merge } from './merge.ts';
 export type { PdfToolsErrorCode, PdfToolsErrorDetails } from './errors.ts';
 export type {
   ActiveCounts,
@@ -19,6 +20,10 @@ export type {
   InfoField,
   Inspection,
   Limits,
+  MergeLimits,
+  MergeOptions,
+  MergeReport,
+  MergeResult,
   Metadata,
   OpenOptions,
   PageImage,

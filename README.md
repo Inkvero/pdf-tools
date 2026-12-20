@@ -23,8 +23,8 @@ try {
 }
 ```
 
-Version 0.1 inspects only. Merging, page operations, stamping and removing metadata or active content are planned
-for later versions.
+It also merges whole documents into one file to print (see [Merging documents](#merging-documents)). Page
+operations, stamping and removing metadata or active content are planned for later versions.
 
 ## Install
 
@@ -100,6 +100,32 @@ a move within the bounds given above). When a page has this form, `readPageImage
 and poppler 26.11.0 by a differential that reads every generated accepted file with both; no other program is
 claimed. Everything else is refused with a reason, and the file is never "repaired" into the form.
 [docs/api.md](docs/api.md) lists every reason and `detail` in the order the checks run.
+
+## Merging documents
+
+`merge(inputs, options?)` appends whole documents, in order, into one new file: for printing a day's letters as one
+job, for example. Objects that several inputs hold alike (a shop's logo, a font) are kept once, and with
+`padToEven` each input with an odd number of pages gets a blank A4 page after it, so that every input starts on a
+new sheet when printed on both sides.
+
+```ts
+import { merge } from '@inkvero/pdf-tools';
+
+const { bytes, report } = await merge([letter, invoice, terms], { padToEven: true, timeoutMs: 30_000 });
+for (const [i, input] of report.inputs.entries()) {
+  console.log(i, input.pages, input.padded, input.dropped); // for example [{ kind: 'outline', reason: 'document-level', count: 1 }]
+}
+```
+
+Each input is read as `open` reads it, under its own limits, and checked against the form a merge accepts:
+encrypted, signed, damaged or ambiguous files, forms with fields, active content, optional content and actions
+other than links to the web or within the document are refused with `PdfToolsError` (`NOT_MERGEABLE`, `DAMAGED`,
+`ENCRYPTED`; `details.input` names the input). What a print file does not need, such as outlines, page labels,
+named destinations, attachments, viewer settings, metadata and the logical structure, is left out, and the report
+says what was left out of each input, and the names of its attachments. Nothing is repaired. One input alone is
+checked the same way, then given back byte for byte. The merged file has no PDF/A claim in this version. The limits
+of the merged file (`maxInputs`, `maxMergedPages`, `maxMergedObjects`, `maxMergedBytes`) and the whole accepted form
+are in [docs/api.md](docs/api.md#mergeinputs-options-promisemergeresult).
 
 ## Active content
 
@@ -360,6 +386,7 @@ Every failure is a `PdfToolsError` with a `code` and bounded `details` (numbers 
 | `ENCRYPTED`, `WRONG_PASSWORD`, `UNSUPPORTED_SECURITY` | see above |
 | `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED` | a limit, the time limit or the abort signal |
 | `INVALID_ARGUMENT` | the input is not a `Uint8Array`, or an option is wrong (`details.path` names it) |
+| `NOT_MERGEABLE` | an input of `merge` holds something outside the form a merge accepts (`details.reason` says what) |
 | `INTERNAL` | a defect in this library: please report it |
 
 The library **fails closed** where something could hide, and reads damaged files where nothing can. Nothing
@@ -395,7 +422,8 @@ that has it, so a file whose last trailer drops `/Encrypt` is still read, and re
   decoded to measure its size; an XML file is checked for well-formedness. Nothing else inside an embedded file is
   inspected.
 - **It does not run or analyse scripts.** A script is counted, whatever it does.
-- **It does not change the file.** Removing active content comes in a later version.
+- **It does not change a file.** `merge` writes a new file from the inputs' pages and leaves the inputs as they
+  are; removing active content from a file comes in a later version.
 
 ## How a file is read
 

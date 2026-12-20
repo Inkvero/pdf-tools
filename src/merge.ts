@@ -1,0 +1,60 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// `merge`: every input added to a merger in order, then the merged file written, all under one time limit and one
+// abort signal. One input alone is checked as every input is, then given back as it was.
+
+import { limitError, PdfToolsError, reported, type PdfToolsErrorCode } from './errors.ts';
+import { Merger, type Clock } from './merger.ts';
+import { readArguments, readMergeArguments } from './options.ts';
+import type { MergeInputReport, MergeOptions, MergeResult } from './types.ts';
+
+/** The errors that are about one input: they name it in `details.input`. */
+const ABOUT_AN_INPUT = new Set<PdfToolsErrorCode>(['NOT_PDF', 'DAMAGED', 'ENCRYPTED', 'WRONG_PASSWORD', 'UNSUPPORTED_SECURITY', 'LIMIT_EXCEEDED', 'NOT_MERGEABLE']);
+
+/** `error` with `details.input` set to `input` when it is about that input. */
+function aboutInput(error: unknown, input: number): PdfToolsError {
+  const e = reported(error);
+  if (!ABOUT_AN_INPUT.has(e.code) || e.details.input !== undefined) return e;
+  return new PdfToolsError(e.code, e.message, { ...e.details, input });
+}
+
+export async function merge(inputs: readonly Uint8Array[], options?: MergeOptions): Promise<MergeResult> {
+  const snapshot = readMergeArguments(inputs, options);
+  const started = performance.now();
+  const clock: Clock | undefined = snapshot.timeoutMs === undefined ? undefined : { started, timeoutMs: snapshot.timeoutMs };
+  const call = { signal: snapshot.signal };
+
+  if (snapshot.inputs.length === 1) {
+    // One input: checked as every input is, then returned as it was (no padding, nothing left out).
+    let own: Uint8Array;
+    try {
+      own = readArguments(snapshot.inputs[0], { limits: snapshot.limits }).bytes;
+      if (own.length > snapshot.merge.maxMergedBytes) throw limitError('maxMergedBytes', snapshot.merge.maxMergedBytes, 'the merged file would be too large');
+    } catch (error) {
+      throw aboutInput(error, 0);
+    }
+    const m = new Merger({ limits: snapshot.limits, merge: { ...snapshot.merge, maxMergedBytes: Number.MAX_SAFE_INTEGER } });
+    let pages: number;
+    try {
+      ({ pages } = await m.add(own, call, clock));
+    } catch (error) {
+      throw aboutInput(error, 0);
+    }
+    const report: MergeInputReport = { pages, padded: false, unchanged: true, dropped: [], attachments: [], replacedDefinitions: 0 };
+    return { bytes: own, pdfa: null, report: { inputs: [report], pdfaReason: 'unchanged' } };
+  }
+
+  const m = new Merger({ padToEven: snapshot.padToEven, limits: snapshot.limits, merge: snapshot.merge });
+  const reports: MergeInputReport[] = [];
+  for (let i = 0; i < snapshot.inputs.length; i += 1) {
+    try {
+      const { pages, padded, findings } = await m.add(snapshot.inputs[i], call, clock);
+      reports.push({ pages, padded, unchanged: false, dropped: findings.dropped(), attachments: findings.attachments, replacedDefinitions: findings.replaced });
+    } catch (error) {
+      throw aboutInput(error, i);
+    }
+  }
+  const bytes = await m.finish(call, clock);
+  return { bytes, pdfa: null, report: { inputs: reports, pdfaReason: 'not-supported' } };
+}
