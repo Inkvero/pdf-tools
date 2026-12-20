@@ -198,6 +198,30 @@ export function checkDefinition(reader: Reader, d: Definition): void {
 }
 
 /**
+ * A reference must name the generation of the definition in force for its number: readers that check the
+ * generation find no object where this reading finds one.
+ */
+export function checkReference(ref: PdfRef, d: Definition): void {
+  if (d.gen !== ref.gen) throw damaged('wrong generation');
+}
+
+/**
+ * `v` with references followed to the definitions in force, as `Reader.resolveWithDefinition` follows them, each
+ * reference on the way checked by `checkReference`.
+ */
+export function resolveChecked(reader: Reader, v: PdfValue | undefined): { value: PdfValue; definition: Definition | undefined } {
+  let definition: Definition | undefined;
+  let value: PdfValue = v ?? null;
+  for (let hops = 0; value instanceof PdfRef; hops += 1) {
+    if (hops >= reader.work.limits.maxDepth) return { value: null, definition: undefined };
+    definition = reader.inForce(value.num);
+    if (definition !== undefined) checkReference(value, definition);
+    value = definition ? definition.value : null;
+  }
+  return { value, definition };
+}
+
+/**
  * The data a stream's `/Length` gives: a whole number written in the dictionary, which must be the data's length,
  * or a reference to a whole number, after which the data may hold one end of line before `endstream` (left out
  * here). Any other `/Length` gives data whose extent readers find differently.
@@ -210,7 +234,7 @@ export function streamData(reader: Reader, dict: PdfDict): Uint8Array {
     return data;
   }
   if (!(declared instanceof PdfRef)) throw damaged('stream length');
-  const { value, definition } = reader.resolveWithDefinition(declared);
+  const { value, definition } = resolveChecked(reader, declared);
   if (definition !== undefined) checkDefinition(reader, definition);
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > data.length) throw damaged('stream length');
   const rest = data.length - value;
@@ -259,7 +283,7 @@ export function* checkDocument(reader: Reader, analysis: Analysis, catalog: PdfD
   if (reader.undecodable.size > 0) throw damaged('undecodable object');
   if (!regular) throw damaged('irregular page tree');
   // The catalog and every node of the page tree decide which pages there are: each has one reading.
-  const { definition: root } = reader.resolveWithDefinition(reader.trailer.Root);
+  const { definition: root } = resolveChecked(reader, reader.trailer.Root);
   if (root !== undefined) checkDefinition(reader, root);
   if (repeatedKey(catalog)) throw damaged('more than one reading');
   const nodes = new Set<PageNode>();
@@ -267,7 +291,7 @@ export function* checkDocument(reader: Reader, analysis: Analysis, catalog: PdfD
   for (const n of nodes) {
     yield;
     if (n.via instanceof PdfRef) {
-      const { definition } = reader.resolveWithDefinition(n.via);
+      const { definition } = resolveChecked(reader, n.via);
       if (definition !== undefined) checkDefinition(reader, definition);
     }
     if (repeatedKey(n.node)) throw damaged('more than one reading');
@@ -345,6 +369,7 @@ export function* checkDocument(reader: Reader, analysis: Analysis, catalog: PdfD
  * The checks of each object the pages reach, as the copy reaches it, and the value it writes: the object's own,
  * or one with entries left out. Every dictionary in it is checked, also those written inside another object:
  *
+ * - a reference whose generation is not that of the definition in force for its number: damaged;
  * - a key written twice, or a reference to the catalog or a page tree node: refused;
  * - optional content (`/OC`, an optional content group), a signature, a form field or widget, an attachment (a
  *   file specification with embedded files, an embedded file, a file attachment annotation), additional actions
@@ -362,6 +387,11 @@ export class InputRules {
     this.reader = reader;
     this.pages = new Set(leaves.map((l) => l.node));
     this.findings = findings;
+  }
+
+  /** Each reference the copy follows, before the definition it leads to is used. */
+  reference(ref: PdfRef, d: Definition): void {
+    checkReference(ref, d);
   }
 
   /** Each definition the copy reaches, before its value is used. */

@@ -7,8 +7,8 @@
 
 import { merge, type MergeOptions } from '../src/index.ts';
 import { CATALOG_KEYS, PAGE_KEYS } from '../src/mergeable.ts';
-import { PdfDict, PdfRef, type PdfValue } from '../src/values.ts';
-import { appendUpdate, text, type PdfObject } from './support/build.ts';
+import { PdfDict, PdfName, PdfRef, type PdfValue } from '../src/values.ts';
+import { appendUpdate, buildPdf, text, type PdfObject } from './support/build.ts';
 import { attachmentDoc } from './support/attachments.ts';
 import { readBack } from './support/letters.ts';
 import { LETTER, pageNum, shop } from './support/shop.ts';
@@ -369,6 +369,31 @@ describe('damage, updates and object streams', () => {
     await refused(contentWith({ length: '11 0 R' }, [{ num: 11, body: '30' }]), 'DAMAGED', { reason: 'more than one reading' });
     // A /Length that is no number.
     await refused(contentWith({ length: '11 0 R' }, [{ num: 11, body: '/Long' }]), 'DAMAGED', { reason: 'stream length' });
+  });
+
+  it('refuses a reference under another generation than the object in force, and merges the same file with matching ones', async () => {
+    const font = (ref: string, tree: string): Uint8Array =>
+      buildPdf({
+        objects: [
+          { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+          { num: 2, body: `<< /Type /Pages /Kids [${tree}] /Count 1 >>` },
+          { num: 3, gen: 1, body: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 ${ref} >> >> /Contents 4 0 R >>` },
+          { num: 4, dict: '', stream: 'BT /F1 12 Tf 72 760 Td (Example Shop) Tj ET\n' },
+          { num: 5, gen: 2, body: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>' },
+        ],
+      });
+    // An object the page reaches, and the page itself in the page tree.
+    await refused(font('5 0 R', '3 1 R'), 'DAMAGED', { reason: 'wrong generation' });
+    await refused(font('5 2 R', '3 0 R'), 'DAMAGED', { reason: 'wrong generation' });
+    // A stream's /Length given by reference.
+    await refused(contentWith({ length: '11 0 R' }, [{ num: 11, gen: 1, body: '44' }]), 'DAMAGED', { reason: 'wrong generation' });
+    const result = await between(font('5 2 R', '3 1 R'));
+    expect(result.report.inputs[1].dropped).toEqual([]);
+    const { page, back } = await pageOf(result.bytes, 1);
+    const f1 = ((back.reader.resolve(page.get('Resources')) as PdfDict).get('Font') as PdfDict).get('F1');
+    expect((back.reader.resolve(f1) as PdfDict).get('BaseFont')).toEqual(new PdfName('Helvetica'));
+    // A real where a whole number is wanted is the same value, and is taken as it is.
+    expect(await dropped(shop({ page: '/Rotate 90.0' }))).toEqual([]);
   });
 
   it('copies the data a /Length given by reference gives, without the end of line before endstream', async () => {

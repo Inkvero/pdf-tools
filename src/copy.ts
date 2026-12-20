@@ -68,6 +68,8 @@ export interface KeptIndex {
 
 /** What decides what is copied: the checks of each definition and object, and the values written. */
 export interface CopyRules {
+  /** Each reference the copy follows, with the definition in force for its number, before that definition is used; throws to refuse the input. */
+  reference(ref: PdfRef, d: Definition): void;
   /** Each definition the copy meets (also one whose value is null), once, before its value is used; throws to refuse the input. */
   definition(d: Definition): void;
   /** A reference that leads to the catalog or to a page tree node above the pages: throws to refuse the input, or returns, and the reference is written null. */
@@ -193,18 +195,25 @@ class InputCopy {
 
   /**
    * The node of the object `ref` leads to, following a chain of references as `Reader.resolve` does, each
-   * definition on the way checked; undefined when it leads to nothing (written as null).
+   * reference and definition on the way checked; undefined when it leads to nothing (written as null).
    */
   private target(ref: PdfRef): number | undefined {
     const { reader } = this;
     let definition = reader.inForce(ref.num);
     let value: PdfValue = definition ? definition.value : null;
-    if (definition) this.met(definition);
+    if (definition) {
+      this.rules.reference(ref, definition);
+      this.met(definition);
+    }
     for (let hops = 1; value instanceof PdfRef; hops += 1) {
       if (hops >= this.work.limits.maxDepth) return undefined;
-      definition = reader.inForce(value.num);
+      const next: PdfRef = value;
+      definition = reader.inForce(next.num);
       value = definition ? definition.value : null;
-      if (definition) this.met(definition);
+      if (definition) {
+        this.rules.reference(next, definition);
+        this.met(definition);
+      }
     }
     if (definition === undefined || value === null) return undefined;
     let t = this.byDef.get(definition);
