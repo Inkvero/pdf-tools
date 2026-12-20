@@ -63,3 +63,11 @@ export const limitError = (limit: keyof Limits, value: number, what: string): Pd
 /** A `DAMAGED` error with a reason from a fixed list. */
 export const damaged = (reason: string, offset?: number): PdfToolsError =>
   new PdfToolsError('DAMAGED', `the file is damaged: ${reason}${offset === undefined ? '' : ` at byte ${offset}`}`, offset === undefined ? { reason } : { reason, offset });
+
+/** A `PdfToolsError` as it is; anything else as `INTERNAL`. */
+export function reported(error: unknown): PdfToolsError {
+  if (error instanceof PdfToolsError) return error;
+  // The message of an error from a dependency may hold text from the file; only its class name is kept.
+  const reason = error instanceof Error ? error.constructor.name : typeof error;
+  return new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason });
+}

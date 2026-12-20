@@ -64,9 +64,10 @@ export interface PageNode {
  * pass, tell pages from nodes by /Type or by /Kids, and some refuse a kid written in the array or a node met
  * twice. So in a regular tree every node with kids is typed /Pages, has its /Kids as an array of references and a
  * /Count written in it that is the number of pages below it; every page is typed /Page and has no /Kids; and no
- * node is reached twice. (Without `pick` nothing of this is looked at.)
+ * node is reached twice. (Without `pick` nothing of this is looked at.) With `leaves`, every page as the walk reached
+ * it is added to it, in order.
  */
-export function* readPages(reader: Reader, catalog: PdfDict, pick?: number): Generator<void, { sizes: PageSize[]; picked: PageNode | undefined; regular: boolean }, void> {
+export function* readPages(reader: Reader, catalog: PdfDict, pick?: number, leaves?: PageNode[]): Generator<void, { sizes: PageSize[]; picked: PageNode | undefined; regular: boolean }, void> {
   const { work } = reader;
   const pages = catalog.get('Pages');
   const root = reader.resolve(pages);
@@ -128,6 +129,7 @@ export function* readPages(reader: Reader, catalog: PdfDict, pick?: number): Gen
     if (frame.up) frame.up.leaves += 1;
     if (sizes.length >= work.limits.maxPages) throw limitError('maxPages', work.limits.maxPages, 'too many pages');
     if (sizes.length === pick) picked = frame;
+    if (leaves) leaves.push(frame);
     const [x1, y1, x2, y2] = box ?? [0, 0, 612, 792];
     const turn = rotate % 90 === 0 ? (((rotate % 360) + 360) % 360) as PageSize['rotate'] : 0;
     sizes.push({ w: Math.abs(x2 - x1), h: Math.abs(y2 - y1), rotate: turn });
@@ -247,7 +249,19 @@ export function* surveyDefinitions(reader: Reader): Generator<void, { linearized
   return { linearized: first !== undefined && first.value instanceof PdfDict && first.value.has('Linearized'), hidden };
 }
 
+/** What `analyse` reads, with the reader and the catalog it read it from, for work that goes on with the file. */
+export interface Reading {
+  analysis: Analysis;
+  reader: Reader;
+  catalog: PdfDict;
+}
+
 export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void, Analysis, void> {
+  return (yield* analyseWith(snapshot, work)).analysis;
+}
+
+/** `analyse`, with the reader and the catalog (the same steps). */
+export function* analyseWith(snapshot: OptionsSnapshot, work: Work): Generator<void, Reading, void> {
   const { reader, version: headerVersion } = yield* readStructure(snapshot.bytes, work);
   // Encryption, before any object stream is read.
   const encrypted = reader.openEncryption(snapshot.password);
@@ -311,5 +325,5 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void,
   // The e-invoice declaration is read from the packet's own bytes (see xmp.ts); the metadata fields above read the
   // packet as 0.1.0 did.
   const eInvoice = yield* eInvoiceClaim(packet?.bytes ?? null, () => work.checkpoint());
-  return { inspection, metadata: { info: info.values, xmp, eInvoice }, embeddedFiles };
+  return { analysis: { inspection, metadata: { info: info.values, xmp, eInvoice }, embeddedFiles }, reader, catalog };
 }

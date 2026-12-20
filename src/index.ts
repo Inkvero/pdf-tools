@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { analyse, type Analysis } from './document.ts';
-import { PdfToolsError } from './errors.ts';
+import { reported } from './errors.ts';
 import { DEFAULT_LIMITS, readArguments, readPageImageArguments } from './options.ts';
 import { readImagePage } from './page-image.ts';
 import type { EmbeddedFiles, Inspection, Limits, Metadata, OpenOptions, PageImage, PageImageOptions, PdfDoc } from './types.ts';
@@ -74,14 +74,6 @@ export async function open(bytes: Uint8Array, options?: OpenOptions): Promise<Pd
   } catch (error) {
     throw reported(error);
   }
-}
-
-/** A `PdfToolsError` as it is; anything else as `INTERNAL`. */
-function reported(error: unknown): PdfToolsError {
-  if (error instanceof PdfToolsError) return error;
-  // The message of an error from a dependency may hold text from the file; only its class name is kept.
-  const reason = error instanceof Error ? error.constructor.name : typeof error;
-  return new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason });
 }
 
 /** `open(bytes, options)`, then `inspect()`. */

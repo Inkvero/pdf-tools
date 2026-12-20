@@ -105,7 +105,7 @@ function readSignal(value: unknown): AbortSignal | undefined {
   return value as AbortSignal;
 }
 
-function readLimits(value: unknown): Limits {
+export function readLimits(value: unknown): Limits {
   const limits: Limits = { ...DEFAULT_LIMITS };
   if (value === undefined) return limits;
   const keys = read('options.limits', () => (isPlain(value) ? Object.keys(value) : undefined));
@@ -121,6 +121,24 @@ function readLimits(value: unknown): Limits {
     limits[key as keyof Limits] = limit;
   }
   return limits;
+}
+
+/** What one call of a longer piece of work takes: its abort signal and its time limit. */
+export interface CallSnapshot {
+  limits: Limits;
+  signal: AbortSignal | undefined;
+}
+
+const CALL_KEYS = ['signal', 'timeoutMs'];
+
+/** Reads and checks the options of one call (`signal`, `timeoutMs`); `limits` with the call's time limit in force. */
+export function readCallOptions(options: unknown, limits: Limits): CallSnapshot {
+  const o = readOptions(options, CALL_KEYS);
+  if (o === undefined) return { limits, signal: undefined };
+  const t = read('options.timeoutMs', () => o.timeoutMs);
+  if (t !== undefined && (typeof t !== 'number' || !Number.isSafeInteger(t) || t < 1)) throw invalid('options.timeoutMs', 'must be a whole number of at least 1');
+  const signal = readSignal(read('options.signal', () => o.signal));
+  return { limits: t === undefined ? limits : { ...limits, timeoutMs: t }, signal };
 }
 
 const OPTION_KEYS = ['limits', 'signal', 'password'];
