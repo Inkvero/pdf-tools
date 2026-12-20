@@ -1,0 +1,185 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Values written back in PDF syntax, in one fixed form that every reader reads alike:
+//
+// - integers in digits, reals in digits with a point and never an exponent (`0.0000001`, not `1e-7`): the
+//   shortest text that reads back as the same number;
+// - names with every byte outside `!` to `~`, and `#` and the delimiters, written as `#xx`;
+// - strings as hex strings (`<48656C6C6F>`), so that no escape is needed and none can be read otherwise;
+// - arrays and dictionaries with one space where two tokens would otherwise run together, and none elsewhere.
+//
+// A reference is not written here: the caller is given it and writes it (or notes where it goes).
+
+import { damaged, PdfToolsError } from './errors.ts';
+import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
+
+/** Bytes written one after another into a buffer that grows as needed. */
+export class ByteWriter {
+  bytes: Uint8Array;
+  length = 0;
+
+  constructor(capacity = 4096) {
+    this.bytes = new Uint8Array(capacity);
+  }
+
+  /** Makes room for `n` more bytes. */
+  room(n: number): void {
+    const need = this.length + n;
+    if (need <= this.bytes.length) return;
+    let size = this.bytes.length * 2;
+    while (size < need) size *= 2;
+    const next = new Uint8Array(size);
+    next.set(this.bytes.subarray(0, this.length));
+    this.bytes = next;
+  }
+
+  byte(c: number): void {
+    if (this.length === this.bytes.length) this.room(1);
+    this.bytes[this.length++] = c;
+  }
+
+  /** Text of characters below 256, one byte each. */
+  text(s: string): void {
+    this.room(s.length);
+    const b = this.bytes;
+    let at = this.length;
+    for (let i = 0; i < s.length; i += 1) b[at++] = s.charCodeAt(i);
+    this.length = at;
+  }
+
+  raw(data: Uint8Array): void {
+    this.room(data.length);
+    this.bytes.set(data, this.length);
+    this.length += data.length;
+  }
+
+  /** A copy of the bytes from `start` to `end`, in a buffer of its own. */
+  copy(start = 0, end = this.length): Uint8Array {
+    return this.bytes.slice(start, end);
+  }
+}
+
+/**
+ * The text of a number: the shortest decimal that reads back as the same number (JavaScript's own), written in digits
+ * with a point and never an exponent (`0.0000001`, not `1e-7`). This library's parser, which reads numbers as pdf.js
+ * does, reads it back as the same number whenever it has at most 15 significant digits and at most 22 places, as
+ * producers write numbers; beyond that its running products round, and it reads within a few units in the last
+ * place. Not a number or infinite: `DAMAGED` (the parser gives such a value only for a token it reads as no number).
+ */
+export function numberText(n: number): string {
+  if (!Number.isFinite(n)) throw damaged('a number that cannot be written');
+  const s = String(n);
+  const e = s.indexOf('e');
+  if (e < 0) return s;
+  const sign = s.charCodeAt(0) === 0x2d ? '-' : '';
+  const digits = s.slice(sign.length, e).replace('.', '');
+  const exponent = Number(s.slice(e + 1));
+  // From 1e21 up (always a whole number): the digits, then zeros. Below 1e-6: a point, zeros, then the digits.
+  if (exponent > 0) return `${sign}${digits}${'0'.repeat(exponent + 1 - digits.length)}`;
+  return `${sign}0.${'0'.repeat(-exponent - 1)}${digits}`;
+}
+
+const HEX = '0123456789ABCDEF';
+
+/** The bytes a name writes as they are: `!` to `~`, except `#` and the delimiters `( ) < > [ ] { } / %`. */
+const NAME_PLAIN = new Uint8Array(256);
+for (let c = 0x21; c <= 0x7e; c += 1) NAME_PLAIN[c] = 1;
+for (const c of '#()<>[]{}/%') NAME_PLAIN[c.charCodeAt(0)] = 0;
+
+/** `/` and the name, its bytes outside the plain ones as `#xx`. */
+export function writeName(w: ByteWriter, name: string): void {
+  w.room(1 + name.length * 3);
+  const b = w.bytes;
+  let at = w.length;
+  b[at++] = 0x2f;
+  for (let i = 0; i < name.length; i += 1) {
+    const c = name.charCodeAt(i);
+    if (c > 0xff) throw new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason: 'name' });
+    if (NAME_PLAIN[c] === 1) {
+      b[at++] = c;
+    } else {
+      b[at++] = 0x23;
+      b[at++] = HEX.charCodeAt(c >> 4);
+      b[at++] = HEX.charCodeAt(c & 15);
+    }
+  }
+  w.length = at;
+}
+
+/** The bytes as a hex string. */
+export function writeHexString(w: ByteWriter, bytes: Uint8Array): void {
+  w.room(2 + bytes.length * 2);
+  const b = w.bytes;
+  let at = w.length;
+  b[at++] = 0x3c;
+  for (let i = 0; i < bytes.length; i += 1) {
+    const c = bytes[i];
+    b[at++] = HEX.charCodeAt(c >> 4);
+    b[at++] = HEX.charCodeAt(c & 15);
+  }
+  b[at++] = 0x3e;
+  w.length = at;
+}
+
+/** Writes a reference: its text, or a note of where it goes. */
+export type RefWriter = (w: ByteWriter, ref: PdfRef) => void;
+
+/** Whether a value's text starts with a delimiter, so that no space is needed before it. */
+const startsWithDelimiter = (v: PdfValue): boolean => v instanceof PdfName || v instanceof PdfString || v instanceof PdfDict || Array.isArray(v);
+
+/**
+ * A value. A dictionary that holds stream data is written only as the object itself (see `writeStreamDict`); one
+ * inside another value is `DAMAGED`, as is a word that is not a value (`PdfKeyword`).
+ */
+export function writeValue(w: ByteWriter, v: PdfValue, ref: RefWriter): void {
+  if (v === null) w.text('null');
+  else if (v === true) w.text('true');
+  else if (v === false) w.text('false');
+  else if (typeof v === 'number') w.text(numberText(v));
+  else if (v instanceof PdfName) writeName(w, v.name);
+  else if (v instanceof PdfString) writeHexString(w, v.bytes());
+  else if (v instanceof PdfRef) ref(w, v);
+  else if (Array.isArray(v)) {
+    w.byte(0x5b);
+    for (let i = 0; i < v.length; i += 1) {
+      if (i > 0) w.byte(0x20);
+      writeValue(w, v[i], ref);
+    }
+    w.byte(0x5d);
+  } else if (v instanceof PdfDict) {
+    if (v.stream) throw damaged('a stream inside another object');
+    writeEntries(w, v.entries, ref);
+  } else if (v instanceof PdfKeyword) {
+    throw damaged('a word that is not a value');
+  } else {
+    throw new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason: 'value' });
+  }
+}
+
+/** One entry of a dictionary: the key, a space when the value would run into it, the value. */
+export function writeEntry(w: ByteWriter, key: string, value: PdfValue, ref: RefWriter): void {
+  writeName(w, key);
+  if (!startsWithDelimiter(value)) w.byte(0x20);
+  writeValue(w, value, ref);
+}
+
+/** `<<`, the entries in order, `>>`. */
+export function writeEntries(w: ByteWriter, entries: readonly [string, PdfValue][], ref: RefWriter): void {
+  w.byte(0x3c);
+  w.byte(0x3c);
+  for (const [key, value] of entries) writeEntry(w, key, value, ref);
+  w.byte(0x3e);
+  w.byte(0x3e);
+}
+
+/**
+ * The dictionary of a stream whose data is `length` bytes: its entries in order without `/Length`, then `/Length`
+ * as that number (a `/Length` given by reference is not carried over).
+ */
+export function writeStreamDict(w: ByteWriter, dict: PdfDict, length: number, ref: RefWriter): void {
+  w.byte(0x3c);
+  w.byte(0x3c);
+  for (const [key, value] of dict.entries) if (key !== 'Length') writeEntry(w, key, value, ref);
+  w.text(`/Length ${length}>>`);
+}
