@@ -1,0 +1,482 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// One input's pages, copied for a merged file: every object its pages reach, written with the serialiser, each
+// reference noted as a slot (where it goes in the object's bytes and which object it points to) rather than as a
+// number. Numbers are given only when the merged file is written, so that the objects of one input never depend on
+// what was added before or after it.
+//
+// Objects are visited depth first, from each page in order, following references in the order they are written;
+// that order is the order in which the merged file numbers them. The same walk finds the cycles (Tarjan's strongly
+// connected components), so that each object's content key is made after the keys of everything it points to:
+//
+// - an object in no cycle gets a key from its own bytes, where its slots point, the keys of their targets and its
+//   stream data (SHA-256). Objects with equal keys are written once: an object equal to one kept already (from this
+//   input or an earlier one) is not kept again, and references to it lead to the one kept;
+// - pages, annotations and every object in a cycle are kept as they are, by identity: each is its own object.
+
+import { createHash } from 'node:crypto';
+import type { PageNode } from './document.ts';
+import { PdfToolsError } from './errors.ts';
+import type { Definition, Reader } from './reader.ts';
+import { ByteWriter, writeEntry, writeName, writeStreamDict, writeValue, type RefWriter } from './serialise.ts';
+import { PdfDict, PdfRef, type PdfValue } from './values.ts';
+import type { Work } from './work.ts';
+
+/** A slot's target that is the merged file's page tree, which belongs to no input. */
+export const ROOT = -1;
+
+/** The objects one input adds: ids `first` to `first + count - 1`. */
+export interface Chunk {
+  readonly first: number;
+  readonly count: number;
+  /** The objects' bytes one after another: object `k` (id `first + k`) from `bodyAt[k]` to `bodyAt[k + 1]`. */
+  readonly bodies: Uint8Array;
+  readonly bodyAt: Int32Array;
+  /**
+   * The slots, two numbers each: the offset in the object's bytes where the reference goes, and the id it points
+   * to (or ROOT). Object `k`'s are the numbers from `slotAt[k]` to `slotAt[k + 1]`.
+   */
+  readonly slots: Int32Array;
+  readonly slotAt: Int32Array;
+  /** Each object's stream data (a copy of its own), or undefined. */
+  readonly data: (Uint8Array | undefined)[];
+  /** Each object's content key, or undefined for one kept by identity. */
+  readonly keys: (string | undefined)[];
+}
+
+/** What one input adds to a merger. */
+export interface CopiedInput {
+  chunk: Chunk;
+  /** Every object the input reaches, by id, each once, in the order of the walk (the padding page last). */
+  order: Int32Array;
+  /** The input's pages by id, in order, then the padding page if there is one. */
+  pages: Int32Array;
+  padded: boolean;
+}
+
+/** The objects kept already, as `copyInput` looks them up. */
+export interface KeptIndex {
+  /** The next id to give. */
+  readonly count: number;
+  /** The id of the object kept with content key `key`. */
+  find(key: string): number | undefined;
+}
+
+export interface CopySettings {
+  /** Add a blank A4 portrait page after an input with an odd number of pages. */
+  padToEven: boolean;
+  /** The page entries that are not copied (besides `/Parent`, which is written anew). */
+  pageDrops: ReadonlySet<string>;
+}
+
+/** The page entries that are not copied: data no print needs, and `/StructParents`, whose structure is not carried. */
+export const PAGE_DROPS: ReadonlySet<string> = new Set(['StructParents', 'Thumb', 'PieceInfo', 'Metadata', 'B']);
+
+/** The page attributes a page may inherit from the nodes above it: written on each page of the copy. */
+const INHERITED = ['Resources', 'MediaBox', 'CropBox', 'Rotate'];
+
+/** The blank A4 portrait page, before and after its slot for `/Parent`. */
+const BLANK_HEAD = new Uint8Array(Buffer.from('<</Type/Page/Parent ', 'latin1'));
+const BLANK_TAIL = new Uint8Array(Buffer.from('/MediaBox[0 0 595.28 841.89]/Resources<<>>>>', 'latin1'));
+
+/** How much stream data is hashed between two steps. */
+const HASH_STEP = 64 * 1024;
+
+const PLAIN = 0;
+/** An annotation: kept by identity. */
+const IDENTITY = 1;
+/** A page: kept by identity, written with its attributes made explicit. */
+const PAGE = 2;
+
+/** Writes a whole number as 4 bytes (little-endian) into a hash's input. */
+function int32(w: ByteWriter, n: number): void {
+  w.room(4);
+  const b = w.bytes;
+  const at = w.length;
+  b[at] = n & 0xff;
+  b[at + 1] = (n >>> 8) & 0xff;
+  b[at + 2] = (n >>> 16) & 0xff;
+  b[at + 3] = (n >>> 24) & 0xff;
+  w.length = at + 4;
+}
+
+const internal = (reason: string): PdfToolsError => new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason });
+
+/** The copy of one input: its objects as local nodes, numbered in the order the walk first meets them. */
+class InputCopy {
+  private readonly reader: Reader;
+  private readonly work: Work;
+  private readonly kept: KeptIndex;
+  private readonly settings: CopySettings;
+  /** Page tree nodes above the pages, and the catalog: a reference to one from what the pages reach is written null. */
+  private readonly cut = new Set<PdfDict>();
+
+  // ---- the local nodes, by index ----
+  private readonly values: PdfValue[] = [];
+  private readonly kinds: number[] = [];
+  private readonly frames: (PageNode | undefined)[] = [];
+  private readonly byDef = new Map<Definition, number>();
+  private readonly bodyStart: number[] = [];
+  private readonly bodyEnd: number[] = [];
+  private readonly slotStart: number[] = [];
+  private readonly slotEnd: number[] = [];
+  private readonly data: (Uint8Array | undefined)[] = [];
+  /** The id each node is kept as (or leads to). */
+  private readonly result: number[] = [];
+  /** Each node's content key, or its identity (`I` and its id). */
+  private readonly key: string[] = [];
+
+  /** Every node's bytes, one after another; and the slots, two numbers each (offset in the node's bytes, target node). */
+  private readonly writer = new ByteWriter(1 << 16);
+  private readonly slots: number[] = [];
+  /** Where the bytes of the node being written start. */
+  private current = 0;
+
+  // ---- what is kept ----
+  /** The nodes kept as new objects, in the order of their ids. */
+  private readonly fresh: number[] = [];
+  private readonly freshKeys: (string | undefined)[] = [];
+  private readonly local = new Map<string, number>();
+  private readonly hashInput = new ByteWriter(1024);
+
+  constructor(reader: Reader, work: Work, kept: KeptIndex, settings: CopySettings) {
+    this.reader = reader;
+    this.work = work;
+    this.kept = kept;
+    this.settings = settings;
+  }
+
+  /** A new local node. */
+  private node(value: PdfValue, kind: number, frame: PageNode | undefined): number {
+    const v = this.values.length;
+    this.values.push(value);
+    this.kinds.push(kind);
+    this.frames.push(frame);
+    this.bodyStart.push(0);
+    this.bodyEnd.push(0);
+    this.slotStart.push(0);
+    this.slotEnd.push(0);
+    this.data.push(undefined);
+    this.result.push(-1);
+    this.key.push('');
+    return v;
+  }
+
+  /** The node of the object `ref` leads to; undefined when it leads to nothing (written as null). */
+  private target(ref: PdfRef): number | undefined {
+    const { value, definition } = this.reader.resolveWithDefinition(ref);
+    if (definition === undefined || value === null) return undefined;
+    if (value instanceof PdfDict && this.cut.has(value)) return undefined;
+    let t = this.byDef.get(definition);
+    if (t === undefined) {
+      t = this.node(value, PLAIN, undefined);
+      this.byDef.set(definition, t);
+    }
+    return t;
+  }
+
+  /** References in the bytes being written: a slot, or `null` for a reference that leads to nothing kept. */
+  private readonly ref: RefWriter = (w, r) => {
+    const t = this.target(r);
+    if (t === undefined) w.text('null');
+    else this.slots.push(w.length - this.current, t);
+  };
+
+  /** The pages as local nodes, in order, with their annotations marked to be kept by identity; one step per page. */
+  *pages(catalog: PdfDict, leaves: PageNode[]): Generator<void, number[], void> {
+    this.cut.add(catalog);
+    for (const leaf of leaves) {
+      for (let up = leaf.up; up && !this.cut.has(up.node); up = up.up) this.cut.add(up.node);
+      yield;
+    }
+    const pages: number[] = [];
+    for (const leaf of leaves) {
+      yield;
+      const definition = leaf.via instanceof PdfRef ? this.reader.resolveWithDefinition(leaf.via).definition : undefined;
+      const known = definition === undefined ? undefined : this.byDef.get(definition);
+      // A page the tree lists twice is copied twice: each place in the tree is a page of its own (references to it
+      // lead to the first).
+      const v = this.node(leaf.node, PAGE, leaf);
+      if (definition !== undefined && known === undefined) this.byDef.set(definition, v);
+      pages.push(v);
+    }
+    let steps = 0;
+    for (const leaf of leaves) {
+      yield;
+      const annots = this.reader.resolve(leaf.node.get('Annots'));
+      if (!Array.isArray(annots)) continue;
+      for (const a of annots) {
+        if ((++steps & 4095) === 0) yield;
+        if (!(a instanceof PdfRef)) continue;
+        const t = this.target(a);
+        if (t !== undefined && this.kinds[t] === PLAIN) this.kinds[t] = IDENTITY;
+      }
+    }
+    return pages;
+  }
+
+  /** Writes node `v`'s bytes and notes its slots. */
+  private write(v: number): void {
+    const w = this.writer;
+    this.current = w.length;
+    this.bodyStart[v] = w.length;
+    this.slotStart[v] = this.slots.length;
+    const value = this.values[v];
+    if (this.kinds[v] === PAGE) {
+      this.writePage(w, this.frames[v]!);
+    } else if (value instanceof PdfDict && value.stream) {
+      const data = value.stream.data;
+      writeStreamDict(w, value, data.length, this.ref);
+      this.data[v] = data;
+    } else {
+      writeValue(w, value, this.ref);
+    }
+    this.bodyEnd[v] = w.length;
+    this.slotEnd[v] = this.slots.length;
+  }
+
+  /**
+   * A page: its entries in order, `/Parent` leading to the merged page tree, the dropped entries left out; then each
+   * inherited attribute the page does not have itself, from the nearest node above it that has it.
+   */
+  private writePage(w: ByteWriter, frame: PageNode): void {
+    const page = frame.node;
+    let parent = false;
+    const writeParent = (): void => {
+      writeName(w, 'Parent');
+      w.byte(0x20);
+      this.slots.push(w.length - this.current, ROOT);
+      parent = true;
+    };
+    w.byte(0x3c);
+    w.byte(0x3c);
+    for (const [key, value] of page.entries) {
+      if (key === 'Parent') {
+        if (!parent) writeParent();
+        continue;
+      }
+      if (this.settings.pageDrops.has(key)) continue;
+      writeEntry(w, key, value, this.ref);
+    }
+    if (!parent) writeParent();
+    for (const key of INHERITED) {
+      if (page.has(key)) continue;
+      for (let up = frame.up; up; up = up.up) {
+        if (!up.node.has(key)) continue;
+        const value = up.node.get(key)!;
+        if (value !== null) writeEntry(w, key, value, this.ref);
+        break;
+      }
+    }
+    w.byte(0x3e);
+    w.byte(0x3e);
+  }
+
+  /**
+   * The walk: depth first from each page in order, each node written when it is first met (a checkpoint and a step
+   * each), each strongly connected component settled when the walk leaves it, after everything it points to.
+   */
+  *walk(roots: number[], order: number[]): Generator<void, void, void> {
+    const index: number[] = [];
+    const low: number[] = [];
+    const onStack: boolean[] = [];
+    const selfLoop: boolean[] = [];
+    const cursor: number[] = [];
+    const stack: number[] = [];
+    const calls: number[] = [];
+    let counter = 0;
+    const visit = (v: number): void => {
+      index[v] = counter;
+      low[v] = counter;
+      counter += 1;
+      order.push(v);
+      stack.push(v);
+      onStack[v] = true;
+      this.work.checkpoint();
+      this.write(v);
+      cursor[v] = this.slotStart[v];
+      calls.push(v);
+    };
+    for (const root of roots) {
+      if (index[root] !== undefined) continue;
+      visit(root);
+      yield;
+      while (calls.length > 0) {
+        const v = calls[calls.length - 1];
+        if (cursor[v] < this.slotEnd[v]) {
+          const w = this.slots[cursor[v] + 1];
+          cursor[v] += 2;
+          if (w === ROOT) continue;
+          if (index[w] === undefined) {
+            visit(w);
+            yield;
+          } else if (onStack[w]) {
+            if (w === v) selfLoop[v] = true;
+            if (index[w] < low[v]) low[v] = index[w];
+          }
+          continue;
+        }
+        calls.pop();
+        if (low[v] === index[v]) {
+          const members: number[] = [];
+          let m: number;
+          do {
+            m = stack.pop()!;
+            onStack[m] = false;
+            members.push(m);
+          } while (m !== v);
+          if (members.length === 1 && !selfLoop[v] && this.kinds[v] === PLAIN) yield* this.settleByContent(v);
+          else for (const member of members) this.keep(member, undefined);
+        }
+        if (calls.length > 0) {
+          const u = calls[calls.length - 1];
+          if (low[v] < low[u]) low[u] = low[v];
+        }
+      }
+    }
+  }
+
+  /** Node `v` as a new object (with its content key, or by identity). */
+  private keep(v: number, key: string | undefined): void {
+    const id = this.kept.count + this.fresh.length;
+    this.fresh.push(v);
+    this.freshKeys.push(key);
+    this.result[v] = id;
+    this.key[v] = key ?? `I${id};`;
+    if (key !== undefined) this.local.set(key, id);
+  }
+
+  /** Node `v`, in no cycle: its content key, then the object kept with that key, or itself as a new one. */
+  private *settleByContent(v: number): Generator<void, void, void> {
+    const h = this.hashInput;
+    h.length = 0;
+    const start = this.bodyStart[v];
+    const length = this.bodyEnd[v] - start;
+    int32(h, length);
+    h.raw(this.writer.bytes.subarray(start, start + length));
+    int32(h, (this.slotEnd[v] - this.slotStart[v]) / 2);
+    for (let s = this.slotStart[v]; s < this.slotEnd[v]; s += 2) {
+      int32(h, this.slots[s]);
+      const t = this.slots[s + 1];
+      h.text(t === ROOT ? 'R' : this.key[t]);
+    }
+    const hash = createHash('sha256');
+    hash.update(h.bytes.subarray(0, h.length));
+    const data = this.data[v];
+    if (data === undefined) {
+      hash.update('N');
+    } else {
+      hash.update('S');
+      for (let at = 0; at < data.length; at += HASH_STEP) {
+        hash.update(data.subarray(at, Math.min(data.length, at + HASH_STEP)));
+        this.work.checkpoint();
+        yield;
+      }
+    }
+    const key = `H${hash.digest('latin1')}`;
+    const found = this.kept.find(key) ?? this.local.get(key);
+    if (found !== undefined) {
+      this.result[v] = found;
+      this.key[v] = key;
+    } else {
+      this.keep(v, key);
+    }
+  }
+
+  /** The padding page: a blank A4 portrait page, kept by identity. */
+  pad(): number {
+    const v = this.node(null, PAGE, undefined);
+    const w = this.writer;
+    this.bodyStart[v] = w.length;
+    this.slotStart[v] = this.slots.length;
+    w.raw(BLANK_HEAD);
+    this.slots.push(w.length - this.bodyStart[v], ROOT);
+    w.raw(BLANK_TAIL);
+    this.bodyEnd[v] = w.length;
+    this.slotEnd[v] = this.slots.length;
+    this.keep(v, undefined);
+    return v;
+  }
+
+  /** The new objects packed into one chunk, each stream's data copied; one step per object. */
+  *pack(): Generator<void, Chunk, void> {
+    const n = this.fresh.length;
+    let bodyBytes = 0;
+    let slotNumbers = 0;
+    for (const v of this.fresh) {
+      bodyBytes += this.bodyEnd[v] - this.bodyStart[v];
+      slotNumbers += this.slotEnd[v] - this.slotStart[v];
+    }
+    const bodies = new Uint8Array(bodyBytes);
+    const bodyAt = new Int32Array(n + 1);
+    const slots = new Int32Array(slotNumbers);
+    const slotAt = new Int32Array(n + 1);
+    const data: (Uint8Array | undefined)[] = [];
+    let b = 0;
+    let s = 0;
+    for (let k = 0; k < n; k += 1) {
+      const v = this.fresh[k];
+      bodyAt[k] = b;
+      slotAt[k] = s;
+      bodies.set(this.writer.bytes.subarray(this.bodyStart[v], this.bodyEnd[v]), b);
+      b += this.bodyEnd[v] - this.bodyStart[v];
+      for (let i = this.slotStart[v]; i < this.slotEnd[v]; i += 2) {
+        const t = this.slots[i + 1];
+        const id = t === ROOT ? ROOT : this.result[t];
+        if (id < 0 && id !== ROOT) throw internal('slot');
+        slots[s] = this.slots[i];
+        slots[s + 1] = id;
+        s += 2;
+      }
+      // (A copy, never a view: a view would keep the whole input in memory.)
+      const d = this.data[v];
+      data.push(d === undefined ? undefined : d.slice());
+      this.work.checkpoint();
+      yield;
+    }
+    bodyAt[n] = b;
+    slotAt[n] = s;
+    return { first: this.kept.count, count: n, bodies, bodyAt, slots, slotAt, data, keys: this.freshKeys };
+  }
+
+  /** Every object the input reaches, by id, each once, in the order of the walk; one step per 4,096. */
+  *ids(order: number[], extra: number | undefined): Generator<void, Int32Array, void> {
+    const seen = new Set<number>();
+    const out: number[] = [];
+    let steps = 0;
+    for (const v of order) {
+      if ((++steps & 4095) === 0) yield;
+      const id = this.result[v];
+      if (!seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    if (extra !== undefined) out.push(this.result[extra]);
+    return Int32Array.from(out);
+  }
+
+  idOf(v: number): number {
+    return this.result[v];
+  }
+}
+
+/**
+ * Copies what the pages of an input reach, as the objects a merger adds. `leaves` are its pages as `readPages`
+ * found them. Nothing of the input's buffer is kept: bytes are written anew, stream data copied. A checkpoint of
+ * `work` and a step per object written, per object packed, and per 64 KB of stream data hashed.
+ */
+export function* copyInput(reader: Reader, work: Work, catalog: PdfDict, leaves: PageNode[], kept: KeptIndex, settings: CopySettings): Generator<void, CopiedInput, void> {
+  const copy = new InputCopy(reader, work, kept, settings);
+  const roots = yield* copy.pages(catalog, leaves);
+  const order: number[] = [];
+  yield* copy.walk(roots, order);
+  const padded = settings.padToEven && roots.length % 2 === 1;
+  const blank = padded ? copy.pad() : undefined;
+  const chunk = yield* copy.pack();
+  const pages = new Int32Array(roots.length + (blank === undefined ? 0 : 1));
+  for (let i = 0; i < roots.length; i += 1) pages[i] = copy.idOf(roots[i]);
+  if (blank !== undefined) pages[roots.length] = copy.idOf(blank);
+  return { chunk, order: yield* copy.ids(order, blank), pages, padded };
+}
