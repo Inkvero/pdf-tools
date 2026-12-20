@@ -14,10 +14,13 @@
 //   stream data (SHA-256). Objects with equal keys are written once: an object equal to one kept already (from this
 //   input or an earlier one) is not kept again, and references to it lead to the one kept;
 // - pages, annotations and every object in a cycle are kept as they are, by identity: each is its own object.
+//
+// What is copied is decided by the rules a merge accepts inputs by (mergeable.ts): each definition met is checked,
+// each object's value may come back with entries left out, and a stream's data is what its /Length gives.
 
 import { createHash } from 'node:crypto';
 import type { PageNode } from './document.ts';
-import { PdfToolsError } from './errors.ts';
+import { limitError, PdfToolsError } from './errors.ts';
 import type { Definition, Reader } from './reader.ts';
 import { ByteWriter, writeEntry, writeName, writeStreamDict, writeValue, type RefWriter } from './serialise.ts';
 import { PdfDict, PdfRef, type PdfValue } from './values.ts';
@@ -63,15 +66,29 @@ export interface KeptIndex {
   find(key: string): number | undefined;
 }
 
+/** What decides what is copied: the checks of each definition and object, and the values written. */
+export interface CopyRules {
+  /** Each definition the copy meets (also one whose value is null), once, before its value is used; throws to refuse the input. */
+  definition(d: Definition): void;
+  /** A reference that leads to the catalog or to a page tree node above the pages: throws to refuse the input, or returns, and the reference is written null. */
+  cut(): void;
+  /** The value to write for an object the pages reach (or an attribute a page inherits). */
+  object(value: PdfValue): PdfValue;
+  /** The value to write for a page dictionary. */
+  page(page: PdfDict): PdfDict;
+  /** The data to write for a stream. */
+  data(dict: PdfDict): Uint8Array;
+}
+
 export interface CopySettings {
   /** Add a blank A4 portrait page after an input with an odd number of pages. */
   padToEven: boolean;
   /** The page entries that are not copied (besides `/Parent`, which is written anew). */
   pageDrops: ReadonlySet<string>;
+  rules: CopyRules;
+  /** How many new objects the input may add (`room`), and the limit that bounds it (`maxMergedObjects`). */
+  objects: { room: number; limit: number };
 }
-
-/** The page entries that are not copied: data no print needs, and `/StructParents`, whose structure is not carried. */
-export const PAGE_DROPS: ReadonlySet<string> = new Set(['StructParents', 'Thumb', 'PieceInfo', 'Metadata', 'B']);
 
 /** The page attributes a page may inherit from the nodes above it: written on each page of the copy. */
 const INHERITED = ['Resources', 'MediaBox', 'CropBox', 'Rotate'];
@@ -109,8 +126,11 @@ class InputCopy {
   private readonly work: Work;
   private readonly kept: KeptIndex;
   private readonly settings: CopySettings;
-  /** Page tree nodes above the pages, and the catalog: a reference to one from what the pages reach is written null. */
+  /** Page tree nodes above the pages, and the catalog: a reference to one from what the pages reach is `rules.cut`. */
   private readonly cut = new Set<PdfDict>();
+  /** The definitions checked by `rules.definition`. */
+  private readonly checked = new Set<Definition>();
+  private readonly rules: CopyRules;
 
   // ---- the local nodes, by index ----
   private readonly values: PdfValue[] = [];
@@ -145,6 +165,7 @@ class InputCopy {
     this.work = work;
     this.kept = kept;
     this.settings = settings;
+    this.rules = settings.rules;
   }
 
   /** A new local node. */
@@ -163,16 +184,37 @@ class InputCopy {
     return v;
   }
 
-  /** The node of the object `ref` leads to; undefined when it leads to nothing (written as null). */
+  /** `rules.definition`, once for each definition. */
+  private met(d: Definition): void {
+    if (this.checked.has(d)) return;
+    this.checked.add(d);
+    this.rules.definition(d);
+  }
+
+  /**
+   * The node of the object `ref` leads to, following a chain of references as `Reader.resolve` does, each
+   * definition on the way checked; undefined when it leads to nothing (written as null).
+   */
   private target(ref: PdfRef): number | undefined {
-    const { value, definition } = this.reader.resolveWithDefinition(ref);
-    if (definition === undefined || value === null) return undefined;
-    if (value instanceof PdfDict && this.cut.has(value)) return undefined;
-    let t = this.byDef.get(definition);
-    if (t === undefined) {
-      t = this.node(value, PLAIN, undefined);
-      this.byDef.set(definition, t);
+    const { reader } = this;
+    let definition = reader.inForce(ref.num);
+    let value: PdfValue = definition ? definition.value : null;
+    if (definition) this.met(definition);
+    for (let hops = 1; value instanceof PdfRef; hops += 1) {
+      if (hops >= this.work.limits.maxDepth) return undefined;
+      definition = reader.inForce(value.num);
+      value = definition ? definition.value : null;
+      if (definition) this.met(definition);
     }
+    if (definition === undefined || value === null) return undefined;
+    let t = this.byDef.get(definition);
+    if (t !== undefined) return t;
+    if (value instanceof PdfDict && this.cut.has(value)) {
+      this.rules.cut();
+      return undefined;
+    }
+    t = this.node(this.rules.object(value), PLAIN, undefined);
+    this.byDef.set(definition, t);
     return t;
   }
 
@@ -194,10 +236,11 @@ class InputCopy {
     for (const leaf of leaves) {
       yield;
       const definition = leaf.via instanceof PdfRef ? this.reader.resolveWithDefinition(leaf.via).definition : undefined;
+      if (definition !== undefined) this.met(definition);
       const known = definition === undefined ? undefined : this.byDef.get(definition);
       // A page the tree lists twice is copied twice: each place in the tree is a page of its own (references to it
       // lead to the first).
-      const v = this.node(leaf.node, PAGE, leaf);
+      const v = this.node(this.rules.page(leaf.node), PAGE, leaf);
       if (definition !== undefined && known === undefined) this.byDef.set(definition, v);
       pages.push(v);
     }
@@ -224,9 +267,9 @@ class InputCopy {
     this.slotStart[v] = this.slots.length;
     const value = this.values[v];
     if (this.kinds[v] === PAGE) {
-      this.writePage(w, this.frames[v]!);
+      this.writePage(w, this.frames[v]!, value as PdfDict);
     } else if (value instanceof PdfDict && value.stream) {
-      const data = value.stream.data;
+      const data = this.rules.data(value);
       writeStreamDict(w, value, data.length, this.ref);
       this.data[v] = data;
     } else {
@@ -237,11 +280,14 @@ class InputCopy {
   }
 
   /**
-   * A page: its entries in order, `/Parent` leading to the merged page tree, the dropped entries left out; then each
-   * inherited attribute the page does not have itself, from the nearest node above it that has it.
+   * A page (`page`, the value to write for `frame.node`): its entries in order, `/Parent` leading to the merged
+   * page tree, the dropped entries left out; then each inherited attribute the page does not have itself, from the
+   * nearest node above it that has it, and `/Resources<<>>` when none has resources. An attribute given as null (or
+   * as a reference to nothing) counts as not given.
    */
-  private writePage(w: ByteWriter, frame: PageNode): void {
-    const page = frame.node;
+  private writePage(w: ByteWriter, frame: PageNode, page: PdfDict): void {
+    const { reader } = this;
+    const given = (node: PdfDict, key: string): boolean => node.has(key) && reader.resolve(node.get(key)) !== null;
     let parent = false;
     const writeParent = (): void => {
       writeName(w, 'Parent');
@@ -257,17 +303,20 @@ class InputCopy {
         continue;
       }
       if (this.settings.pageDrops.has(key)) continue;
+      if (INHERITED.includes(key) && !given(page, key)) continue;
       writeEntry(w, key, value, this.ref);
     }
     if (!parent) writeParent();
     for (const key of INHERITED) {
-      if (page.has(key)) continue;
-      for (let up = frame.up; up; up = up.up) {
-        if (!up.node.has(key)) continue;
-        const value = up.node.get(key)!;
-        if (value !== null) writeEntry(w, key, value, this.ref);
-        break;
+      if (given(page, key)) continue;
+      let found = false;
+      for (let up = frame.up; up && !found; up = up.up) {
+        if (!given(up.node, key)) continue;
+        writeEntry(w, key, this.rules.object(up.node.get(key)!), this.ref);
+        found = true;
       }
+      // (No resources anywhere: an empty dictionary, which readers take as the default anyway.)
+      if (!found && key === 'Resources') w.text('/Resources<<>>');
     }
     w.byte(0x3e);
     w.byte(0x3e);
@@ -339,6 +388,8 @@ class InputCopy {
 
   /** Node `v` as a new object (with its content key, or by identity). */
   private keep(v: number, key: string | undefined): void {
+    const { room, limit } = this.settings.objects;
+    if (this.fresh.length >= room) throw limitError('maxMergedObjects', limit, 'the merged file would have too many objects');
     const id = this.kept.count + this.fresh.length;
     this.fresh.push(v);
     this.freshKeys.push(key);

@@ -135,7 +135,7 @@ describe('the merger', () => {
     const m = new Merger({ padToEven: true });
     const added = [];
     for (const input of inputs) added.push(await m.add(input));
-    expect(added).toEqual([
+    expect(added).toMatchObject([
       { id: 0, pages: 1, padded: true },
       { id: 1, pages: 2, padded: false },
       { id: 2, pages: 3, padded: true },
@@ -186,7 +186,7 @@ describe('the merger', () => {
 
   it('keeps every object in a cycle by identity, with the cycle as it was', async () => {
     // A made-up shop's invoice whose page shows a stamp, a form that uses the page's own resources (resources 3,
-    // form 41, resources again); and an entry of the page that names itself (42).
+    // form 41, resources again); and a property list in the resources that names itself (42).
     const objects = [
       { num: 41, dict: '/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources 3 0 R', stream: 'BT /F1 9 Tf 0 0 Td (Paid) Tj ET\n' },
       { num: 42, body: '<< /Note (kept as it is) /Self 42 0 R >>' },
@@ -196,9 +196,9 @@ describe('the merger', () => {
         objects: [
           { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
           { num: 2, body: '<< /Type /Pages /Kids [10 0 R] /Count 1 >>' },
-          { num: 3, body: '<< /Font << /F1 4 0 R >> /XObject << /Stamp 41 0 R >> >>' },
+          { num: 3, body: '<< /Font << /F1 4 0 R >> /XObject << /Stamp 41 0 R >> /Properties << /Shop 42 0 R >> >>' },
           { num: 4, body: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>' },
-          { num: 10, body: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources 3 0 R /Contents 11 0 R /Shop 42 0 R >>' },
+          { num: 10, body: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources 3 0 R /Contents 11 0 R >>' },
           { num: 11, dict: '', stream: `q /Stamp Do Q BT /F1 12 Tf 72 700 Td (${title}) Tj ET\n` },
           ...objects,
         ],
@@ -359,7 +359,7 @@ describe('the merger and the clock', () => {
     }
     // The same input in time is taken.
     const m = new Merger();
-    await expect(m.add(big)).resolves.toEqual({ id: 0, pages: 1500, padded: false });
+    await expect(m.add(big)).resolves.toMatchObject({ id: 0, pages: 1500, padded: false });
   });
 
   it('leaves the merger as it was when an input is refused', async () => {

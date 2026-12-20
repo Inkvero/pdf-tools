@@ -23,10 +23,11 @@ export class Work {
   private streamEnds = 0;
   private sections = 0;
 
-  constructor(limits: Limits, signal: AbortSignal | undefined) {
+  /** `started`: when the time limit started to run (`performance.now()`), for work that goes on from an earlier step; now by default. */
+  constructor(limits: Limits, signal: AbortSignal | undefined, started = performance.now()) {
     this.limits = limits;
     this.signal = signal;
-    this.started = performance.now();
+    this.started = started;
   }
 
   /** Throws `ABORTED` when the signal is aborted and `TIMEOUT` when the time limit has passed. */

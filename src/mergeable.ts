@@ -1,0 +1,474 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The form of an input a merge accepts, decided in advance: every entry of the catalog and of a page dictionary
+// is in a table below, as kept, left out (and reported), or refused; a key in no table is refused. What the
+// pages reach is checked object by object as it is copied (see `InputRules`). Nothing is repaired: an input
+// outside the form is refused with `NOT_MERGEABLE` (or `DAMAGED`, `ENCRYPTED`), never changed into it.
+//
+// The checks run in a fixed order, so an input outside the form in several ways is always refused for the same
+// one: encryption; damage the reading found; signatures; active content; the catalog's entries; each page; then
+// each object the pages reach, in the order the copy reaches them.
+
+import type { Analysis, PageNode } from './document.ts';
+import { damaged, notMergeable, PdfToolsError } from './errors.ts';
+import type { Definition, Reader } from './reader.ts';
+import type { ActiveKind, MergeDrop, MergeDropKind, MergeDropReason } from './types.ts';
+import { isName, PdfDict, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
+import type { Work } from './work.ts';
+
+/** What is done with one entry of a dictionary. */
+type Rule =
+  /** Copied as it is (a page's inherited attributes are also made explicit on it). */
+  | { do: 'keep' }
+  /** Left out of the result and reported. */
+  | { do: 'drop'; kind: MergeDropKind; reason: MergeDropReason }
+  /** The input is refused, with this reason (and the key named). */
+  | { do: 'refuse'; reason: string }
+  /** Decided by what the entry holds (see `readCatalog`). */
+  | { do: 'look' };
+
+const keep: Rule = { do: 'keep' };
+const drop = (kind: MergeDropKind, reason: MergeDropReason = 'document-level'): Rule => ({ do: 'drop', kind, reason });
+const refuse = (reason: string): Rule => ({ do: 'refuse', reason });
+const look: Rule = { do: 'look' };
+
+/** Every key of the catalog (ISO 32000-2, table 29), and what a merge does with it. */
+export const CATALOG_KEYS: ReadonlyMap<string, Rule> = new Map<string, Rule>([
+  // The merged file's own catalog takes the place of each input's.
+  ['Type', keep],
+  // The pages, under the merged page tree.
+  ['Pages', keep],
+  // The merged file has a version and extensions of its own.
+  ['Version', drop('version')],
+  ['Extensions', drop('version')],
+  // Document-level navigation and settings a merged print file does not carry.
+  ['PageLabels', drop('page-labels')],
+  ['Dests', drop('named-destinations')],
+  ['Outlines', drop('outline')],
+  ['Threads', drop('threads')],
+  ['ViewerPreferences', drop('viewer-settings')],
+  ['PageLayout', drop('viewer-settings')],
+  ['PageMode', drop('viewer-settings')],
+  ['PieceInfo', drop('application-data')],
+  // Each name tree is left out (attachments named); an empty one without a report entry. A script is refused
+  // before as active content.
+  ['Names', look],
+  // A destination or a go-to action is left out; any other action refused.
+  ['OpenAction', look],
+  // Attachments: their names are reported.
+  ['AF', drop('attachments')],
+  // The logical structure is not carried: the result is not tagged (marked content stays in the pages).
+  ['StructTreeRoot', drop('structure', 'structure')],
+  ['MarkInfo', drop('structure', 'structure')],
+  // The document's metadata, output intents and language: not written into a merged file by this version.
+  ['Metadata', drop('metadata')],
+  ['OutputIntents', drop('output-intents')],
+  ['Lang', drop('language')],
+  // A form: its fields merge by name, and dropping its widgets loses what they show (an empty form is left out).
+  ['AcroForm', look],
+  ['NeedsRendering', refuse('form')],
+  // Actions on opening, closing or printing the document.
+  ['AA', refuse('action')],
+  // Optional content: leaving it out changes what is shown.
+  ['OCProperties', refuse('optional-content')],
+  // Signatures and what goes with them: a merge breaks a signature.
+  ['Perms', refuse('signature')],
+  ['DSS', refuse('signature')],
+  ['Legal', refuse('signature')],
+  // The base of relative links: without it, links kept would lead elsewhere.
+  ['URI', refuse('catalog-key')],
+  // A portfolio (its content is its files), what a reader must support, document parts, web capture data.
+  ['Collection', refuse('catalog-key')],
+  ['Requirements', refuse('catalog-key')],
+  ['DPartRoot', refuse('catalog-key')],
+  ['SpiderInfo', refuse('catalog-key')],
+]);
+
+/** Every key of a page dictionary (ISO 32000-2, table 31), and what a merge does with it. */
+export const PAGE_KEYS: ReadonlyMap<string, Rule> = new Map<string, Rule>([
+  ['Type', keep],
+  // Written anew: it leads to the merged page tree.
+  ['Parent', keep],
+  ['LastModified', keep],
+  // Inherited attributes, made explicit on each page.
+  ['Resources', keep],
+  ['MediaBox', keep],
+  ['CropBox', keep],
+  ['Rotate', keep],
+  // What the page shows and how it is shown, printed and navigated within itself.
+  ['BleedBox', keep],
+  ['TrimBox', keep],
+  ['ArtBox', keep],
+  ['BoxColorInfo', keep],
+  ['Contents', keep],
+  ['Group', keep],
+  ['Annots', keep],
+  ['Tabs', keep],
+  ['UserUnit', keep],
+  ['VP', keep],
+  ['Dur', keep],
+  ['Trans', keep],
+  ['ID', keep],
+  ['PZ', keep],
+  ['TemplateInstantiated', keep],
+  // Page data no print needs (page XMP can hold personal data).
+  ['Thumb', drop('thumbnails', 'page-data')],
+  ['B', drop('beads', 'page-data')],
+  ['PieceInfo', drop('application-data', 'page-data')],
+  ['Metadata', drop('page-metadata', 'page-data')],
+  ['AF', drop('attachments', 'page-data')],
+  // The page's place in the logical structure, which is not carried.
+  ['StructParents', drop('structure', 'structure')],
+  // Actions when the page opens or closes.
+  ['AA', refuse('action')],
+  // Links to other pages' separations, navigation steps, page-level output intents and document parts.
+  ['SeparationInfo', refuse('page-key')],
+  ['PresSteps', refuse('page-key')],
+  ['OutputIntents', refuse('page-key')],
+  ['DPart', refuse('page-key')],
+]);
+
+/** The page entries the copy leaves out (besides `/Parent`, which it writes anew). */
+export const PAGE_DROPS: ReadonlySet<string> = new Set([...PAGE_KEYS].filter(([, r]) => r.do === 'drop').map(([k]) => k));
+
+/** Active content that refuses an input: every kind counted but links to the web, embedded files and the open action (decided on its own). */
+const ACCEPTED_ACTIVE = new Set<ActiveKind>(['uri', 'embeddedFile', 'openAction']);
+
+/** What a reference into the catalog or a page tree node does, from what the pages reach: refused. */
+const PAGE_TREE_REFERENCE: 'refuse' | 'null' = 'refuse';
+
+/** The order of the report's entries. */
+const KIND_ORDER: readonly MergeDropKind[] = [
+  'outline', 'page-labels', 'named-destinations', 'attachments', 'name-trees', 'viewer-settings', 'document-info', 'open-action', 'structure', 'metadata',
+  'output-intents', 'language', 'version', 'threads', 'application-data', 'thumbnails', 'page-metadata', 'beads', 'link-destinations',
+];
+const REASON_ORDER: readonly MergeDropReason[] = ['document-level', 'structure', 'page-data', 'named-destination'];
+
+/** What a merge leaves out of one input, as it is found. */
+export class Findings {
+  private readonly counts = new Map<string, number>();
+  /** The names of the input's embedded files. */
+  attachments: (string | null)[] = [];
+  /** Definitions an update replaced. */
+  replaced = 0;
+
+  add(kind: MergeDropKind, reason: MergeDropReason, n = 1): void {
+    const key = `${kind} ${reason}`;
+    this.counts.set(key, (this.counts.get(key) ?? 0) + n);
+  }
+
+  /** The entries, in the fixed order of kinds, then of reasons. */
+  dropped(): MergeDrop[] {
+    const out: MergeDrop[] = [];
+    for (const kind of KIND_ORDER) {
+      for (const reason of REASON_ORDER) {
+        const count = this.counts.get(`${kind} ${reason}`);
+        if (count !== undefined) out.push({ kind, reason, count });
+      }
+    }
+    return out;
+  }
+}
+
+/** A dictionary with a key written twice: readers keep the first or the last. */
+function repeatedKey(d: PdfDict): boolean {
+  if (d.entries.length < 2) return false;
+  const seen = new Set<string>();
+  for (const [k] of d.entries) {
+    if (seen.has(k)) return true;
+    seen.add(k);
+  }
+  return false;
+}
+
+/**
+ * Whether a definition has one reading only: it can be decoded, its syntax is read alike by every reader, no
+ * reader reads its syntax otherwise, and (for an object in an object stream) the same holds for that stream.
+ * Further readings with another stream length are left to `streamData`, which takes the length in force.
+ */
+export function checkDefinition(reader: Reader, d: Definition): void {
+  for (let def: Definition | undefined = d; def; def = def.container) {
+    if (def.undecodable) throw damaged('undecodable object');
+    if (def.irregular) throw damaged('irregular syntax');
+    for (const other of reader.definitionsOf(def.num)) {
+      if (other.alternateOf !== undefined && (other.syntax || other.irregular)) throw damaged('more than one reading');
+    }
+  }
+}
+
+/**
+ * The data a stream's `/Length` gives: a whole number written in the dictionary, which must be the data's length,
+ * or a reference to a whole number, after which the data may hold one end of line before `endstream` (left out
+ * here). Any other `/Length` gives data whose extent readers find differently.
+ */
+export function streamData(reader: Reader, dict: PdfDict): Uint8Array {
+  const { data } = dict.stream!;
+  const declared = dict.get('Length');
+  if (typeof declared === 'number') {
+    if (dict.reals?.includes('Length') || declared !== data.length) throw damaged('stream length');
+    return data;
+  }
+  if (!(declared instanceof PdfRef)) throw damaged('stream length');
+  const { value, definition } = reader.resolveWithDefinition(declared);
+  if (definition !== undefined) checkDefinition(reader, definition);
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > data.length) throw damaged('stream length');
+  const rest = data.length - value;
+  const endOfLine = (rest === 1 && (data[value] === 0x0a || data[value] === 0x0d)) || (rest === 2 && data[value] === 0x0d && data[value + 1] === 0x0a);
+  if (rest !== 0 && !endOfLine) throw damaged('stream length');
+  return rest === 0 ? data : data.subarray(0, value);
+}
+
+/** Whether a name tree (a node of `/Names`) lists nothing: no `/Kids`, and `/Names` absent or empty. */
+function emptyTree(reader: Reader, v: PdfValue): boolean {
+  const t = reader.resolve(v);
+  if (!(t instanceof PdfDict)) return t === null;
+  const kids = reader.resolve(t.get('Kids'));
+  const names = reader.resolve(t.get('Names'));
+  return (kids === null || (Array.isArray(kids) && kids.length === 0)) && (names === null || (Array.isArray(names) && names.length === 0));
+}
+
+/** The kind of each name tree of `/Names`; any other is reported as a name tree. */
+const NAME_TREES: ReadonlyMap<string, MergeDropKind> = new Map([
+  ['Dests', 'named-destinations'],
+  ['EmbeddedFiles', 'attachments'],
+]);
+
+/** Whether a destination is a page of the input: an array whose first element leads to one of its pages. */
+function toPage(reader: Reader, pages: ReadonlySet<PdfDict>, dest: PdfValue): boolean {
+  if (!Array.isArray(dest) || dest.length === 0 || !(dest[0] instanceof PdfRef)) return false;
+  const page = reader.resolve(dest[0]);
+  return page instanceof PdfDict && pages.has(page);
+}
+
+/** A named destination: a name or a string. */
+const named = (v: PdfValue): boolean => v instanceof PdfName || v instanceof PdfString;
+
+/**
+ * Checks the document as a whole, before its pages are copied, and finds what is left out of it: encryption,
+ * damage, signatures, active content, the catalog's entries, the Info dictionary, and each page's entries and
+ * media box. Throws for an input outside the form.
+ */
+export function* checkDocument(reader: Reader, analysis: Analysis, catalog: PdfDict, leaves: readonly PageNode[], regular: boolean, work: Work): Generator<void, Findings, void> {
+  const { inspection } = analysis;
+  // The strings and streams of an encrypted file would be copied still encrypted.
+  if (inspection.encrypted) throw new PdfToolsError('ENCRYPTED', 'an encrypted file cannot be merged', { revision: inspection.encrypted.revision });
+  if (inspection.structure.repaired) throw damaged('repaired file');
+  if (inspection.structure.hiddenObjects > 0) throw damaged('hidden objects');
+  // (An object that cannot be decoded is also counted as unresolved active content: named here as what it is.)
+  if (reader.undecodable.size > 0) throw damaged('undecodable object');
+  if (!regular) throw damaged('irregular page tree');
+  // The catalog and every node of the page tree decide which pages there are: each has one reading.
+  const { definition: root } = reader.resolveWithDefinition(reader.trailer.Root);
+  if (root !== undefined) checkDefinition(reader, root);
+  if (repeatedKey(catalog)) throw damaged('more than one reading');
+  const nodes = new Set<PageNode>();
+  for (const leaf of leaves) for (let n: PageNode | undefined = leaf; n && !nodes.has(n); n = n.up) nodes.add(n);
+  for (const n of nodes) {
+    yield;
+    if (n.via instanceof PdfRef) {
+      const { definition } = reader.resolveWithDefinition(n.via);
+      if (definition !== undefined) checkDefinition(reader, definition);
+    }
+    if (repeatedKey(n.node)) throw damaged('more than one reading');
+  }
+
+  // A signature anywhere in the file, in any revision: a signature value, or a signature field.
+  let steps = 0;
+  for (const d of reader.defs) {
+    if ((++steps & 4095) === 0) {
+      work.checkpoint();
+      yield;
+    }
+    const v = d.value;
+    if (!(v instanceof PdfDict)) continue;
+    if (v.has('ByteRange') || isName(v.get('FT'), 'Sig') || isName(v.get('Type'), 'Sig') || isName(v.get('Type'), 'DocTimeStamp')) throw notMergeable('signature');
+  }
+  for (const [kind, n] of Object.entries(inspection.active) as [ActiveKind, number][]) {
+    if (n > 0 && !ACCEPTED_ACTIVE.has(kind)) throw notMergeable('active-content');
+  }
+
+  const findings = new Findings();
+  findings.attachments = analysis.embeddedFiles.files.map((f) => f.name);
+  findings.replaced = inspection.structure.shadowedObjects;
+  for (const [key, value] of catalog.entries) {
+    const rule = CATALOG_KEYS.get(key);
+    if (rule === undefined) throw notMergeable('catalog-key');
+    if (rule.do === 'refuse') throw notMergeable(rule.reason, key);
+    if (rule.do === 'drop') findings.add(rule.kind, rule.reason);
+    if (rule.do !== 'look') continue;
+    const v = reader.resolve(value);
+    if (key === 'Names') {
+      if (!(v instanceof PdfDict)) continue;
+      const kinds = new Set<MergeDropKind>();
+      for (const [tree, t] of v.entries) {
+        if (tree === 'Type' || emptyTree(reader, t)) continue;
+        kinds.add(NAME_TREES.get(tree) ?? 'name-trees');
+      }
+      for (const kind of kinds) findings.add(kind, 'document-level');
+    } else if (key === 'OpenAction') {
+      // A destination, or a go-to action with nothing after it, is left out; anything else is an action refused.
+      if (v === null) continue;
+      if (!Array.isArray(v) && !named(v) && !(v instanceof PdfDict && isName(reader.resolve(v.get('S')), 'GoTo') && !v.has('Next'))) throw notMergeable('action');
+      findings.add('open-action', 'document-level');
+    } else if (key === 'AcroForm') {
+      // A form with no field is left out, without an entry: nothing is lost.
+      if (v === null) continue;
+      const fields = v instanceof PdfDict ? reader.resolve(v.get('Fields')) : undefined;
+      if (!(v instanceof PdfDict) || v.has('XFA') || !(fields === null || (Array.isArray(fields) && fields.length === 0))) throw notMergeable('form');
+    }
+  }
+  if (reader.resolve(reader.trailer.Info) instanceof PdfDict) findings.add('document-info', 'document-level');
+
+  for (const leaf of leaves) {
+    yield;
+    const page = leaf.node;
+    if (repeatedKey(page)) throw damaged('more than one reading');
+    for (const [key] of page.entries) {
+      const rule = PAGE_KEYS.get(key);
+      if (rule === undefined) throw notMergeable('page-key');
+      if (rule.do === 'refuse') throw notMergeable(rule.reason, key);
+      if (rule.do === 'drop') findings.add(rule.kind, rule.reason);
+    }
+    // The media box in force: the nearest one on the page or above it, four numbers.
+    let box: PdfValue | undefined;
+    for (let n: PageNode | undefined = leaf; n && box === undefined; n = n.up) {
+      const b = reader.resolve(n.node.get('MediaBox'));
+      if (b !== null) box = b;
+    }
+    if (!Array.isArray(box) || box.length !== 4 || !box.every((x) => typeof reader.resolve(x) === 'number' && Number.isFinite(reader.resolve(x)))) throw damaged('no media box');
+  }
+  return findings;
+}
+
+/**
+ * The checks of each object the pages reach, as the copy reaches it, and the value it writes: the object's own,
+ * or one with entries left out. Every dictionary in it is checked, also those written inside another object:
+ *
+ * - a key written twice, or a reference to the catalog or a page tree node: refused;
+ * - optional content (`/OC`, an optional content group), a signature, a form field or widget, an attachment (a
+ *   file specification with embedded files, an embedded file, a file attachment annotation), additional actions
+ *   (`/AA`): refused;
+ * - associated files (`/AF`): left out, the files named;
+ * - an annotation: kept without actions; a link with a destination or a go-to action to a page of the input, or a
+ *   link to the web, as it is; a link to a named destination without it (reported); any other action refused.
+ */
+export class InputRules {
+  private readonly reader: Reader;
+  private readonly pages: ReadonlySet<PdfDict>;
+  private readonly findings: Findings;
+
+  constructor(reader: Reader, leaves: readonly PageNode[], findings: Findings) {
+    this.reader = reader;
+    this.pages = new Set(leaves.map((l) => l.node));
+    this.findings = findings;
+  }
+
+  /** Each definition the copy reaches, before its value is used. */
+  definition(d: Definition): void {
+    checkDefinition(this.reader, d);
+  }
+
+  /** A reference to the catalog or to a page tree node above the pages: refused. */
+  cut(): void {
+    if (PAGE_TREE_REFERENCE === 'refuse') throw notMergeable('page-tree-reference');
+  }
+
+  /** The value to write for an object the pages reach. */
+  object(value: PdfValue): PdfValue {
+    return this.value(value);
+  }
+
+  /** The value to write for a page: its entries left out by the table are not looked at (the copy leaves them out). */
+  page(page: PdfDict): PdfDict {
+    return this.dict(page, PAGE_DROPS) as PdfDict;
+  }
+
+  /** A stream's data, as the `/Length` in force gives it. */
+  data(dict: PdfDict): Uint8Array {
+    return streamData(this.reader, dict);
+  }
+
+  private value(v: PdfValue): PdfValue {
+    if (Array.isArray(v)) {
+      let out: PdfValue[] | undefined;
+      for (let i = 0; i < v.length; i += 1) {
+        const x = v[i];
+        if (!Array.isArray(x) && !(x instanceof PdfDict)) continue;
+        const y = this.value(x);
+        if (y !== x) (out ??= v.slice())[i] = y;
+      }
+      return out ?? v;
+    }
+    if (v instanceof PdfDict) return this.dict(v, undefined);
+    return v;
+  }
+
+  private dict(d: PdfDict, skip: ReadonlySet<string> | undefined): PdfValue {
+    const { reader } = this;
+    if (repeatedKey(d)) throw damaged('more than one reading');
+    const type = reader.resolve(d.get('Type'));
+    if (d.has('OC') || isName(type, 'OCG') || isName(type, 'OCMD')) throw notMergeable('optional-content');
+    if (d.has('ByteRange') || isName(type, 'Sig') || isName(type, 'DocTimeStamp')) throw notMergeable('signature');
+    if (d.has('FT')) throw notMergeable('form');
+    if (d.has('EF') || isName(type, 'EmbeddedFile')) throw notMergeable('attachment');
+    if (d.has('AA')) throw notMergeable('action');
+    const leave = new Set<string>();
+    if (d.has('AF') && skip === undefined) {
+      leave.add('AF');
+      this.findings.add('attachments', 'page-data');
+    }
+    if (isName(type, 'Annot') || (d.has('Subtype') && d.has('Rect') && !d.stream)) this.annotation(d, leave);
+    // The entries, with the dictionaries in them checked; a new dictionary only where something changed.
+    let entries: [string, PdfValue][] | undefined;
+    for (let i = 0; i < d.entries.length; i += 1) {
+      const [k, x] = d.entries[i];
+      if (leave.has(k)) {
+        entries ??= d.entries.slice(0, i);
+        continue;
+      }
+      // (A page's /Parent is written anew, and the entries it leaves out are not copied.)
+      if ((skip !== undefined && (skip.has(k) || k === 'Parent')) || (!Array.isArray(x) && !(x instanceof PdfDict))) {
+        entries?.push(d.entries[i]);
+        continue;
+      }
+      const y = this.value(x);
+      if (y !== x) entries ??= d.entries.slice(0, i);
+      entries?.push(y === x ? d.entries[i] : [k, y]);
+    }
+    if (entries === undefined) return d;
+    const out = new PdfDict(entries);
+    out.stream = d.stream;
+    out.reals = d.reals;
+    return out;
+  }
+
+  /** An annotation's rules; the entries to leave out are added to `leave`. */
+  private annotation(d: PdfDict, leave: Set<string>): void {
+    const { reader } = this;
+    const subtype = reader.resolve(d.get('Subtype'));
+    if (isName(subtype, 'Widget')) throw notMergeable('form');
+    if (isName(subtype, 'FileAttachment')) throw notMergeable('attachment');
+    const link = isName(subtype, 'Link');
+    if (d.has('A')) {
+      if (!link) throw notMergeable('action');
+      const a = reader.resolve(d.get('A'));
+      if (!(a instanceof PdfDict) || a.has('Next')) throw notMergeable('action');
+      const s = reader.resolve(a.get('S'));
+      if (isName(s, 'GoTo')) {
+        const dest = reader.resolve(a.get('D'));
+        if (named(dest)) leave.add('A');
+        else if (!toPage(reader, this.pages, dest) || a.has('SD')) throw notMergeable('action');
+      } else if (!isName(s, 'URI')) {
+        throw notMergeable('action');
+      }
+    }
+    if (d.has('Dest')) {
+      if (!link) throw notMergeable('action');
+      const dest = reader.resolve(d.get('Dest'));
+      if (named(dest)) leave.add('Dest');
+      else if (!toPage(reader, this.pages, dest)) throw notMergeable('action');
+    }
+    if (leave.has('A') || leave.has('Dest')) this.findings.add('link-destinations', 'named-destination');
+  }
+}

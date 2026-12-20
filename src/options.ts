@@ -1,8 +1,8 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { PdfToolsError } from './errors.ts';
-import type { Limits } from './types.ts';
+import { limitError, PdfToolsError } from './errors.ts';
+import type { Limits, MergeLimits } from './types.ts';
 
 export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
   maxBytes: 20_000_000,
@@ -105,22 +105,47 @@ function readSignal(value: unknown): AbortSignal | undefined {
   return value as AbortSignal;
 }
 
-export function readLimits(value: unknown): Limits {
-  const limits: Limits = { ...DEFAULT_LIMITS };
-  if (value === undefined) return limits;
+export const DEFAULT_MERGE_LIMITS: Readonly<MergeLimits> = Object.freeze({
+  maxInputs: 2_000,
+  maxMergedPages: 20_000,
+  maxMergedObjects: 2_000_000,
+  maxMergedBytes: 500_000_000,
+});
+
+/** Reads `options.limits`: each key one of `known`'s, each value a whole number (`timeoutMs` at least 1, others at least 0). */
+function readLimitValues(value: unknown, known: readonly Readonly<object>[], set: (key: string, limit: number) => void): void {
+  if (value === undefined) return;
   const keys = read('options.limits', () => (isPlain(value) ? Object.keys(value) : undefined));
   if (keys === undefined) throw invalid('options.limits', 'must be a plain object');
   for (const key of keys) {
-    if (!Object.hasOwn(DEFAULT_LIMITS, key)) throw invalid(`options.limits.${key}`, 'unknown limit');
+    if (!known.some((k) => Object.hasOwn(k, key))) throw invalid(`options.limits.${key}`, 'unknown limit');
     const limit = read(`options.limits.${key}`, () => (value as Record<string, unknown>)[key]);
     if (limit === undefined) continue;
     const least = key === 'timeoutMs' ? 1 : 0;
     if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < least) {
       throw invalid(`options.limits.${key}`, `must be a whole number of at least ${least}`);
     }
-    limits[key as keyof Limits] = limit;
+    set(key, limit);
   }
+}
+
+export function readLimits(value: unknown): Limits {
+  const limits: Limits = { ...DEFAULT_LIMITS };
+  readLimitValues(value, [DEFAULT_LIMITS], (key, limit) => {
+    limits[key as keyof Limits] = limit;
+  });
   return limits;
+}
+
+/** `options.limits` of `merge`: the limits of each input and those of the merged file. */
+export function readMergeLimits(value: unknown): { limits: Limits; merge: MergeLimits } {
+  const limits: Limits = { ...DEFAULT_LIMITS };
+  const merge: MergeLimits = { ...DEFAULT_MERGE_LIMITS };
+  readLimitValues(value, [DEFAULT_LIMITS, DEFAULT_MERGE_LIMITS], (key, limit) => {
+    if (Object.hasOwn(DEFAULT_LIMITS, key)) limits[key as keyof Limits] = limit;
+    else merge[key as keyof MergeLimits] = limit;
+  });
+  return { limits, merge };
 }
 
 /** What one call of a longer piece of work takes: its abort signal and its time limit. */
@@ -198,4 +223,61 @@ export function readPageImageArguments(bytes: unknown, options: unknown): PageIm
     signal = readSignal(read('options.signal', () => o.signal));
   }
   return { bytes: copyBytes(bytes, limits.maxBytes), limits, signal, pageIndex };
+}
+
+/**
+ * What `merge` takes from its arguments, each read once. The inputs are checked to be `Uint8Array`s but not copied
+ * here: each is copied, and checked against `maxBytes`, when its turn comes.
+ */
+export interface MergeSnapshot {
+  inputs: Uint8Array[];
+  limits: Limits;
+  merge: MergeLimits;
+  padToEven: boolean;
+  pdfa: 'keep' | 'drop';
+  signal: AbortSignal | undefined;
+  timeoutMs: number | undefined;
+}
+
+const MERGE_KEYS = ['padToEven', 'pdfa', 'limits', 'signal', 'timeoutMs'];
+
+/**
+ * Reads and checks the arguments of `merge`: the options first, then the inputs (an array of at least one and at
+ * most `maxInputs`, each a `Uint8Array`).
+ */
+export function readMergeArguments(inputs: unknown, options: unknown): MergeSnapshot {
+  let limits: Limits = { ...DEFAULT_LIMITS };
+  let merge: MergeLimits = { ...DEFAULT_MERGE_LIMITS };
+  let padToEven = false;
+  let pdfa: 'keep' | 'drop' = 'keep';
+  let signal: AbortSignal | undefined;
+  let timeoutMs: number | undefined;
+  const o = readOptions(options, MERGE_KEYS);
+  if (o !== undefined) {
+    const pad = read('options.padToEven', () => o.padToEven);
+    if (pad !== undefined && typeof pad !== 'boolean') throw invalid('options.padToEven', 'must be a boolean');
+    padToEven = pad === true;
+    const claim = read('options.pdfa', () => o.pdfa);
+    if (claim !== undefined && claim !== 'keep' && claim !== 'drop') throw invalid('options.pdfa', "must be 'keep' or 'drop'");
+    if (claim !== undefined) pdfa = claim;
+    ({ limits, merge } = readMergeLimits(read('options.limits', () => o.limits)));
+    const t = read('options.timeoutMs', () => o.timeoutMs);
+    if (t !== undefined && (typeof t !== 'number' || !Number.isSafeInteger(t) || t < 1)) throw invalid('options.timeoutMs', 'must be a whole number of at least 1');
+    timeoutMs = t;
+    signal = readSignal(read('options.signal', () => o.signal));
+  }
+  const list = read('inputs', () => (Array.isArray(inputs) ? Array.from(inputs as unknown[]) : undefined));
+  if (list === undefined) throw invalid('inputs', 'must be an array of Uint8Array');
+  if (list.length === 0) throw invalid('inputs', 'must hold at least one input');
+  if (list.length > merge.maxInputs) throw limitError('maxInputs', merge.maxInputs, `more than ${merge.maxInputs} inputs`);
+  list.forEach((input, i) => {
+    let kind: string | undefined;
+    try {
+      kind = kindOf.call(input);
+    } catch {
+      kind = undefined;
+    }
+    if (kind !== 'Uint8Array') throw invalid(`inputs[${i}]`, 'must be a Uint8Array');
+  });
+  return { inputs: list as Uint8Array[], limits, merge, padToEven, pdfa, signal, timeoutMs };
 }

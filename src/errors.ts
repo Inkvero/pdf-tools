@@ -1,7 +1,7 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import type { Limits } from './types.ts';
+import type { Limits, MergeLimits } from './types.ts';
 
 export type PdfToolsErrorCode =
   /** The bytes are not a PDF: no `%PDF-` header in the first 1024 bytes. */
@@ -22,6 +22,8 @@ export type PdfToolsErrorCode =
   | 'ABORTED'
   /** The arguments are not valid; `details.path` names the one at fault. */
   | 'INVALID_ARGUMENT'
+  /** An input of `merge` holds something outside the form a merge accepts; `details.input` names it and `details.reason` says what. */
+  | 'NOT_MERGEABLE'
   /** A defect in this library or a dependency, not a problem with the input: please report it. */
   | 'INTERNAL';
 
@@ -30,13 +32,17 @@ export type PdfToolsErrorCode =
  */
 export interface PdfToolsErrorDetails {
   /** The limit that was reached (`LIMIT_EXCEEDED`). */
-  limit?: keyof Limits;
+  limit?: keyof Limits | keyof MergeLimits;
   /** The limit in force (`LIMIT_EXCEEDED`, `TIMEOUT`). */
   value?: number;
   /** A byte offset in the file, where one helps (`DAMAGED`). */
   offset?: number;
-  /** What was broken or not supported (`DAMAGED`, `UNSUPPORTED_SECURITY`), from a fixed list of words. */
+  /** What was broken, not supported or not accepted (`DAMAGED`, `UNSUPPORTED_SECURITY`, `NOT_MERGEABLE`), from a fixed list of words. */
   reason?: string;
+  /** Which input of `merge` the error is about, counted from 0. */
+  input?: number;
+  /** The dictionary key refused (`NOT_MERGEABLE`), when it is one of the keys the library names; never a key taken from the file otherwise. */
+  key?: string;
   /** The security handler revision (`ENCRYPTED`, `WRONG_PASSWORD`, `UNSUPPORTED_SECURITY`). */
   revision?: number;
   /** The option at fault (`INVALID_ARGUMENT`). */
@@ -57,8 +63,12 @@ export class PdfToolsError extends Error {
 }
 
 /** A `LIMIT_EXCEEDED` error for `limit`. */
-export const limitError = (limit: keyof Limits, value: number, what: string): PdfToolsError =>
+export const limitError = (limit: keyof Limits | keyof MergeLimits, value: number, what: string): PdfToolsError =>
   new PdfToolsError('LIMIT_EXCEEDED', `${what} (limit ${limit} = ${value})`, { limit, value });
+
+/** A `NOT_MERGEABLE` error with a reason from a fixed list, and the key refused when the library names it. */
+export const notMergeable = (reason: string, key?: string): PdfToolsError =>
+  new PdfToolsError('NOT_MERGEABLE', `the file cannot be merged: ${reason}${key === undefined ? '' : ` (/${key})`}`, key === undefined ? { reason } : { reason, key });
 
 /** A `DAMAGED` error with a reason from a fixed list. */
 export const damaged = (reason: string, offset?: number): PdfToolsError =>
