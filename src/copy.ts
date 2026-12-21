@@ -119,8 +119,8 @@ export interface CopySettings {
 const BLANK_HEAD = new Uint8Array(Buffer.from('<</Type/Page/Parent ', 'latin1'));
 const BLANK_TAIL = new Uint8Array(Buffer.from('/MediaBox[0 0 595.28 841.89]/Resources<<>>>>', 'latin1'));
 
-/** How much stream data is hashed between two steps. */
-const HASH_STEP = 64 * 1024;
+/** How much is hashed, written or copied between two steps. */
+const BYTE_STEP = 64 * 1024;
 /** References written between two steps, inside an object that holds many. */
 const REF_STEP = 1024;
 
@@ -172,13 +172,17 @@ class InputCopy {
   /** Each node's content key, or its identity (`I` and its id). */
   private readonly key: string[] = [];
 
-  /** Every node's bytes, one after another; and the slots, two numbers each (offset in the node's bytes, target node). */
+  /**
+   * Every node's bytes, one after another (but for those found equal to one kept, cut off the end when they are
+   * last); and the slots, two numbers each (offset in the node's bytes, target node).
+   */
   private readonly writer = new ByteWriter(1 << 16);
   private readonly slots: number[] = [];
   /** Where the bytes of the node being written start. */
   private current = 0;
-  /** References written since the last step. */
+  /** References written since the last step, and the writer's length then. */
   private sinceStep = 0;
+  private stepAt = 0;
   /** The node of each `/Resources` dictionary a node of the page tree holds itself, by that node: one object for all its pages. */
   private readonly shared = new Map<PageNode, number>();
 
@@ -192,6 +196,7 @@ class InputCopy {
   private inPages = true;
   private readonly freshKeys: (string | undefined)[] = [];
   private readonly local = new Map<string, number>();
+  /** What a content key is made of besides an object's bytes and data: their lengths and its slots. */
   private readonly hashInput = new ByteWriter(1024);
 
   constructor(reader: Reader, work: Work, kept: KeptIndex, settings: CopySettings) {
@@ -267,10 +272,14 @@ class InputCopy {
     this.sinceStep += 1;
   };
 
-  /** Whether to give a step inside the object being written: after every REF_STEP references, with a checkpoint. */
+  /**
+   * Whether to give a step inside the object being written: after every REF_STEP references and every BYTE_STEP
+   * bytes written, with a checkpoint.
+   */
   private readonly due = (): boolean => {
-    if (this.sinceStep < REF_STEP) return false;
+    if (this.sinceStep < REF_STEP && this.writer.length - this.stepAt < BYTE_STEP) return false;
     this.sinceStep = 0;
+    this.stepAt = this.writer.length;
     this.work.checkpoint();
     return true;
   };
@@ -506,40 +515,67 @@ class InputCopy {
     calls.push(v);
   }
 
-  /** Node `v`, in no cycle: its content key, then the object kept with that key, or itself as a new one. */
+  /**
+   * Node `v`, in no cycle: its content key, then the object kept with that key, or itself as a new one. The key is
+   * the SHA-256 of its length, its bytes, its slots (each one's offset and the key of its target) and its stream
+   * data, hashed where they are, a step after every BYTE_STEP bytes. A node found equal to one kept is not needed
+   * any more: when its bytes are the last the writer holds, they are cut off it at once.
+   */
   private *settleByContent(v: number): Generator<void, void, void> {
+    const { writer } = this;
     const h = this.hashInput;
-    h.length = 0;
+    const hash = createHash('sha256');
     const start = this.bodyStart[v];
-    const length = this.bodyEnd[v] - start;
-    int32(h, length);
-    h.raw(this.writer.bytes.subarray(start, start + length));
+    const end = this.bodyEnd[v];
+    h.length = 0;
+    int32(h, end - start);
+    hash.update(h.bytes.subarray(0, h.length));
+    for (let at = start; at < end; at += BYTE_STEP) {
+      hash.update(writer.bytes.subarray(at, Math.min(end, at + BYTE_STEP)));
+      if (at + BYTE_STEP < end) {
+        this.work.checkpoint();
+        yield;
+      }
+    }
+    h.length = 0;
     int32(h, (this.slotEnd[v] - this.slotStart[v]) / 2);
     for (let s = this.slotStart[v]; s < this.slotEnd[v]; s += 2) {
       int32(h, this.slots[s]);
       const t = this.slots[s + 1];
       h.text(t === ROOT ? 'R' : this.key[t]);
+      if (h.length >= BYTE_STEP) {
+        hash.update(h.bytes.subarray(0, h.length));
+        h.length = 0;
+        this.work.checkpoint();
+        yield;
+      }
     }
-    const hash = createHash('sha256');
     hash.update(h.bytes.subarray(0, h.length));
     const data = this.data[v];
     if (data === undefined) {
       hash.update('N');
     } else {
       hash.update('S');
-      for (let at = 0; at < data.length; at += HASH_STEP) {
-        hash.update(data.subarray(at, Math.min(data.length, at + HASH_STEP)));
+      for (let at = 0; at < data.length; at += BYTE_STEP) {
+        hash.update(data.subarray(at, Math.min(data.length, at + BYTE_STEP)));
         this.work.checkpoint();
         yield;
       }
     }
     const key = `H${hash.digest('latin1')}`;
     const found = this.kept.find(key) ?? this.local.get(key);
-    if (found !== undefined) {
-      this.result[v] = found;
-      this.key[v] = key;
-    } else {
+    if (found === undefined) {
       this.keep(v, key);
+      return;
+    }
+    this.result[v] = found;
+    this.key[v] = key;
+    this.data[v] = undefined;
+    // (Everything written after it was in its own component, settled already, and cut off too: else it is kept.)
+    if (end === writer.length && this.slotEnd[v] === this.slots.length) {
+      writer.length = start;
+      this.slots.length = this.slotStart[v];
+      if (this.stepAt > start) this.stepAt = start;
     }
   }
 
@@ -592,7 +628,7 @@ class InputCopy {
     return v;
   }
 
-  /** The new objects packed into one chunk, each stream's data copied; one step per object. */
+  /** The new objects packed into one chunk, each stream's data copied; one step per object, and per BYTE_STEP bytes copied. */
   *pack(): Generator<void, Chunk, void> {
     const n = this.fresh.length;
     let bodyBytes = 0;
@@ -612,8 +648,16 @@ class InputCopy {
       const v = this.fresh[k];
       bodyAt[k] = b;
       slotAt[k] = s;
-      bodies.set(this.writer.bytes.subarray(this.bodyStart[v], this.bodyEnd[v]), b);
-      b += this.bodyEnd[v] - this.bodyStart[v];
+      const start = this.bodyStart[v];
+      const end = this.bodyEnd[v];
+      for (let at = start; at < end; at += BYTE_STEP) {
+        bodies.set(this.writer.bytes.subarray(at, Math.min(end, at + BYTE_STEP)), b + at - start);
+        if (at + BYTE_STEP < end) {
+          this.work.checkpoint();
+          yield;
+        }
+      }
+      b += end - start;
       for (let i = this.slotStart[v]; i < this.slotEnd[v]; i += 2) {
         const t = this.slots[i + 1];
         const id = t === ROOT ? ROOT : this.result[t];
@@ -624,7 +668,19 @@ class InputCopy {
       }
       // (A copy, never a view: a view would keep the whole input in memory.)
       const d = this.data[v];
-      data.push(d === undefined ? undefined : d.slice());
+      if (d === undefined) {
+        data.push(undefined);
+      } else {
+        const own = new Uint8Array(d.length);
+        for (let at = 0; at < d.length; at += BYTE_STEP) {
+          own.set(d.subarray(at, Math.min(d.length, at + BYTE_STEP)), at);
+          if (at + BYTE_STEP < d.length) {
+            this.work.checkpoint();
+            yield;
+          }
+        }
+        data.push(own);
+      }
       this.work.checkpoint();
       yield;
     }
@@ -659,9 +715,9 @@ class InputCopy {
 
 /**
  * Copies what the pages of an input reach, as the objects a merger adds. `leaves` are its pages as `readPages`
- * found them. Nothing of the input's buffer is kept: bytes are written anew, stream data copied. A checkpoint of
- * `work` and a step per object written (and per 1,024 references inside one), per object the walk leaves, per object
- * packed, and per 64 KB of stream data hashed.
+ * found them. Nothing of the input's buffer is kept: bytes are written anew, stream data copied. Each input value is
+ * written once. A checkpoint of `work` and a step per object written (and inside one, per 1,024 references and per
+ * 64 KB written or decoded), per object the walk leaves, per object packed, and per 64 KB hashed or copied.
  */
 export function* copyInput(reader: Reader, work: Work, catalog: PdfDict, leaves: PageNode[], kept: KeptIndex, settings: CopySettings): Generator<void, CopiedInput, void> {
   const copy = new InputCopy(reader, work, kept, settings);
