@@ -35,7 +35,8 @@
 // Each input is checked against the form a merge accepts (mergeable.ts) as it is read and copied, and the limits of
 // the merged file are checked before the work that would pass them: its pages before an input's pages are copied,
 // its objects as they are copied and again, exactly, before they are kept, its bytes before an input's objects are
-// kept.
+// kept. For `merge`, whose inputs only come in, the objects and bytes are counted after each input without what a
+// later input can take away (the PDF/A objects, `/Lang`), and the whole file is checked before it is written.
 
 import { createHash } from 'node:crypto';
 import { analyse, readPages, type PageNode, type Reading } from './document.ts';
@@ -56,6 +57,14 @@ export interface MergerOptions {
   merge?: Partial<MergeLimits>;
   /** `'keep'` (default): claim PDF/A-2b when every input allows it; `'drop'`: never. */
   pdfa?: 'keep' | 'drop';
+  /**
+   * How `maxMergedObjects` and `maxMergedBytes` are checked. `'as-it-stands'` (default, `createMerger`): after each
+   * add, on the merged file as it is then. `'finished'` (`merge`, whose inputs only come in): after each add, on what
+   * no later add can take away, which is the file without its PDF/A objects and without `/Lang`; and on the whole
+   * file when `finish` starts. Since that part of the file only grows, an add refused is one the finished file would
+   * be refused for too, and a finished file within the limits is never refused.
+   */
+  mergedLimits?: 'as-it-stands' | 'finished';
 }
 
 /** What the merged file claims and carries, as the inputs present decide it. */
@@ -229,6 +238,9 @@ function catalogText(xmp: number | undefined, intent: number | undefined, lang: 
   return `<</Type/Catalog/Pages 2 0 R${pdfa}${lang === null ? '' : `/Lang<${hexOf(lang)}>`}>>`;
 }
 
+/** The catalog without the PDF/A entries and without `/Lang`: the shortest a merged file has. */
+const BARE_CATALOG = catalogText(undefined, undefined, null);
+
 /** The XMP packet's object, between `n 0 obj` and `endobj`. */
 const XMP_LENGTH = XMP_DICT.length + 8 + XMP_PACKET.length + 10;
 /** The page tree's dictionary before its kids, and between its kids and its count. */
@@ -278,12 +290,25 @@ interface Change {
   fixed: number;
 }
 
-/** What an add works out before it is kept: the change, the PDF/A decision with it, and the merged file's objects and length. */
-interface Measured {
-  change: Change;
-  pdfa: PdfaState;
+/** The objects and the exact length of a merged file. */
+interface Extent {
   objects: number;
   length: number;
+}
+
+/**
+ * The merged file's extent, and that of the part of it no later input can take away: the file without the PDF/A
+ * objects (the output intent's objects no page reaches, the XMP packet, the catalog's entries for them) and without
+ * `/Lang`. Its objects are numbered before the PDF/A objects, so leaving those out changes no number in it.
+ */
+interface Extents extends Extent {
+  kept: Extent;
+}
+
+/** What an add works out before it is kept: the change, the PDF/A decision with it, and the merged file's extents. */
+interface Measured extends Extents {
+  change: Change;
+  pdfa: PdfaState;
 }
 
 /** What the merged file writes after the pages' objects, as it stands: its catalog, and the PDF/A objects. */
@@ -326,6 +351,12 @@ function callWork(limits: Limits, signal: AbortSignal | undefined, clock: Clock 
   return new Work(limits, signal);
 }
 
+/** Throws `LIMIT_EXCEEDED` when `extent` passes `maxMergedObjects`, or else `maxMergedBytes`. */
+function checkExtent(extent: Extent, limits: MergeLimits): void {
+  if (extent.objects > limits.maxMergedObjects) throw limitError('maxMergedObjects', limits.maxMergedObjects, 'the merged file would have too many objects');
+  if (extent.length > limits.maxMergedBytes) throw limitError('maxMergedBytes', limits.maxMergedBytes, 'the merged file would be too large');
+}
+
 export class Merger {
   private readonly limits: Limits;
   private readonly mergeLimits: MergeLimits;
@@ -344,8 +375,10 @@ export class Merger {
   /** The pages' objects (numbered from 3 on). */
   private written = 0;
   private pageCount = 0;
-  /** Its exact length. */
+  /** Its exact length, and its objects. */
   private length = 0;
+  private objects = 0;
+  private readonly mergedLimits: 'as-it-stands' | 'finished';
 
   constructor(options: MergerOptions = {}) {
     this.limits = readLimits(options.limits);
@@ -353,6 +386,7 @@ export class Merger {
     this.padToEven = options.padToEven === true;
     this.pdfaOption = options.pdfa ?? 'keep';
     this.pdfa = startPdfa(this.pdfaOption);
+    this.mergedLimits = options.mergedLimits ?? 'as-it-stands';
   }
 
   /** What the merged file claims and carries with the inputs present. */
@@ -417,22 +451,21 @@ export class Merger {
     return { catalog: catalogText(xmp, numberOf(intent.root), lang), intent: extra, xmp, count: n - next, body };
   }
 
-  /** The objects and the exact length of the merged file as it is, at once (`lengthSteps`). */
-  private lengthOf(): { objects: number; length: number } {
+  /** The extents of the merged file as it is, at once (`lengthSteps`). */
+  private lengthOf(): Extents {
     return atOnce(this.lengthSteps());
   }
 
   /**
-   * The objects and the exact length of the merged file: as it is, or with `change` (one more input) and the PDF/A
-   * decision `pdfa` with it. A sum over the inputs, and a walk over those whose numbers pass a power of ten (at most
-   * one per power) and over the PDF/A objects: each reference costs one lookup. One step per 4,096 objects walked,
-   * and as `tail` says.
+   * The extents of the merged file: as it is, or with `change` (one more input) and the PDF/A decision `pdfa` with
+   * it. A sum over the inputs, and a walk over those whose numbers pass a power of ten (at most one per power) and
+   * over the PDF/A objects: each reference costs one lookup. One step per 4,096 objects walked, and as `tail` says.
    */
-  private *lengthSteps(change?: Change, pdfa: PdfaState = this.pdfa): Generator<void, { objects: number; length: number }, void> {
+  private *lengthSteps(change?: Change, pdfa: PdfaState = this.pdfa): Generator<void, Extents, void> {
     const { store } = this;
     const added = change?.input;
     const first = change === undefined ? Number.MAX_SAFE_INTEGER : change.chunk.first;
-    if (this.inputs.length === 0 && added === undefined) return { objects: 0, length: 0 };
+    if (this.inputs.length === 0 && added === undefined) return { objects: 0, length: 0, kept: { objects: 0, length: 0 } };
     const firstInput = this.inputs.length > 0 ? this.inputs[0] : added!;
     // With the claim, the output intent's references to the pages' objects need their numbers: those of the inputs
     // walked are noted on the way.
@@ -496,12 +529,20 @@ export class Merger {
     const tail = yield* this.tail(pdfa, firstInput.intent, paged, pageNumber, lastPage + 1, change?.chunk);
     const pages = this.pageCount + (added?.pages.length ?? 0);
     const pagesBody = KIDS_OPEN.length + 4 * pages + Math.max(0, pages - 1) + KIDS_CLOSE.length + digits(pages) + '>>'.length;
-    const body = this.fixed + (change?.fixed ?? 0) + digitsUpTo(lastPage) - digitsUpTo(2) + refDigits + tail.body;
-    const xrefAt = HEADER.length + (digits(1) + 7 + tail.catalog.length + 8) + (digits(2) + 7 + pagesBody + 8) + body;
+    // The pages' objects, numbered 3 to lastPage.
+    const body = this.fixed + (change?.fixed ?? 0) + digitsUpTo(lastPage) - digitsUpTo(2) + refDigits;
+    /** The length of a file with this catalog, `bytes` of objects after the page tree, and `objects` objects. */
+    const lengthWith = (catalog: string, bytes: number, objects: number): number => {
+      const xrefAt = HEADER.length + (digits(1) + 7 + catalog.length + 8) + (digits(2) + 7 + pagesBody + 8) + bytes;
+      const entries = objects + 1;
+      return xrefAt + `xref\n0 ${entries}\n`.length + 20 * entries + trailerText(entries, '0'.repeat(32), xrefAt).length;
+    };
     const objects = lastPage + tail.count;
-    const entries = objects + 1;
-    const length = xrefAt + `xref\n0 ${entries}\n`.length + 20 * entries + trailerText(entries, '0'.repeat(32), xrefAt).length;
-    return { objects, length };
+    return {
+      objects,
+      length: lengthWith(tail.catalog, body + tail.body, objects),
+      kept: { objects: lastPage, length: lengthWith(BARE_CATALOG, body, lastPage) },
+    };
   }
 
   /**
@@ -540,7 +581,7 @@ export class Merger {
     const leaves: PageNode[] = [];
     const { regular } = yield* readPages(reader, catalog, 0, leaves);
     const findings = yield* checkDocument(reader, analysis, catalog, leaves, regular, work);
-    const { maxMergedPages, maxMergedObjects, maxMergedBytes } = this.mergeLimits;
+    const { maxMergedPages, maxMergedObjects } = this.mergeLimits;
     const padded = this.padToEven && leaves.length % 2 === 1;
     if (this.pageCount + leaves.length + (padded ? 1 : 0) > maxMergedPages) throw limitError('maxMergedPages', maxMergedPages, 'the merged file would have too many pages');
     // What the input brings to the PDF/A decision, and the claims besides PDF/A it makes.
@@ -559,8 +600,7 @@ export class Merger {
     // A lookup on the way that found an object only by repairing the file.
     if (reader.repaired) throw damaged('repaired file');
     const measured = yield* this.measure(copied, facts, lang, work);
-    if (measured.objects > maxMergedObjects) throw limitError('maxMergedObjects', maxMergedObjects, 'the merged file would have too many objects');
-    if (measured.length > maxMergedBytes) throw limitError('maxMergedBytes', maxMergedBytes, 'the merged file would be too large');
+    checkExtent(this.mergedLimits === 'finished' ? measured.kept : measured, this.mergeLimits);
     // A time limit that passed during the last step, or an abort, ends the add here, when the work ends.
     work.checkpoint();
     return { copied, findings, measured };
@@ -628,8 +668,7 @@ export class Merger {
     const input: Input = { id: this.nextId, order, pages, padded: copied.padded, intent: copied.intent, facts, lang, count, refs, base: 0 };
     const change: Change = { input, chunk, paged, freshRefs, joining, refDelta, inputDelta, fixed };
     const pdfa = foldPdfa(this.pdfa, facts, lang);
-    const { objects, length } = yield* this.lengthSteps(change, pdfa);
-    return { change, pdfa, objects, length };
+    return { change, pdfa, ...(yield* this.lengthSteps(change, pdfa)) };
   }
 
   /** Takes in an input whose change is measured; no step can fail or be stopped. */
@@ -656,6 +695,7 @@ export class Merger {
     this.nextId += 1;
     this.pdfa = measured.pdfa;
     this.length = measured.length;
+    this.objects = measured.objects;
   }
 
   /**
@@ -738,7 +778,7 @@ export class Merger {
     let pdfa = startPdfa(this.pdfaOption);
     for (const remaining of this.inputs) pdfa = foldPdfa(pdfa, remaining.facts, remaining.lang);
     this.pdfa = pdfa;
-    this.length = this.lengthOf().length;
+    ({ length: this.length, objects: this.objects } = this.lengthOf());
   }
 
   /**
@@ -754,6 +794,8 @@ export class Merger {
       const work = callWork(limits, signal, clock);
       work.checkpoint();
       if (this.inputs.length === 0) throw new PdfToolsError('INVALID_ARGUMENT', 'the merger holds no input', { path: 'merger' });
+      // The whole file, PDF/A objects and /Lang included, when the adds counted only what no later add takes away.
+      if (this.mergedLimits === 'finished') checkExtent({ objects: this.objects, length: this.length }, this.mergeLimits);
       const bytes = await drive(this.write(work), work);
       // The length worked out as inputs were added and taken out is the length written.
       if (bytes.length !== this.length) throw internal('size');

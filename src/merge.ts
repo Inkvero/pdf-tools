@@ -129,7 +129,9 @@ export async function merge(inputs: readonly Uint8Array[], options?: MergeOption
     return { bytes: own, pdfa: null, report: { inputs: [report], pdfaReason: 'unchanged', pdfaInput: 0 } };
   }
 
-  const job = new Job({ padToEven: snapshot.padToEven, limits: snapshot.limits, merge: snapshot.merge, pdfa: snapshot.pdfa });
+  // Its inputs only come in: what an input brings that a later one takes away (the PDF/A objects, /Lang) is counted
+  // against the limits of the merged file only once the file is finished.
+  const job = new Job({ padToEven: snapshot.padToEven, limits: snapshot.limits, merge: snapshot.merge, pdfa: snapshot.pdfa, mergedLimits: 'finished' });
   for (let i = 0; i < snapshot.inputs.length; i += 1) {
     try {
       await job.add(snapshot.inputs[i], call, clock);

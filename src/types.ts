@@ -242,9 +242,16 @@ export interface MergeLimits {
   maxInputs: number;
   /** Pages of the merged file, blank pages added by `padToEven` included. Default 20 000. Checked before an input's pages are copied. */
   maxMergedPages: number;
-  /** Objects of the merged file, its catalog and page tree included. Default 2 000 000. Checked as an input's objects are copied. */
+  /**
+   * Objects of the merged file, its catalog and page tree included. Default 2 000 000. Checked as an input's objects
+   * are copied, and as `maxMergedBytes` is.
+   */
   maxMergedObjects: number;
-  /** Bytes of the merged file. Default 500 000 000. Checked before an input's objects are kept. */
+  /**
+   * Bytes of the merged file. Default 500 000 000. Checked before an input's objects are kept: by `merge` on the part
+   * of the file no later input can take away (all but the PDF/A objects and `/Lang`), and on the whole file before it
+   * is written; by a merger on the file as it stands.
+   */
   maxMergedBytes: number;
 }
 

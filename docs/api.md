@@ -411,19 +411,32 @@ carried.
 | --- | --- | --- |
 | `maxInputs` | 2 000 | inputs of one call of `merge`, before any is read; inputs a merger holds at once, before an add reads its input |
 | `maxMergedPages` | 20 000 | pages of the merged file, blank pages included, before an input's pages are copied |
-| `maxMergedObjects` | 2 000 000 | objects of the merged file, its catalog and page tree included, as an input's objects are copied |
+| `maxMergedObjects` | 2 000 000 | objects of the merged file, its catalog and page tree included, as an input's objects are copied and before they are kept |
 | `maxMergedBytes` | 500 000 000 | bytes of the merged file, before an input's objects are kept (the length is known exactly then) |
 
-Each is a whole number of at least 0. Past one, the call rejects with `LIMIT_EXCEEDED`, `details.limit` naming it,
-`details.value` its value and, for `merge`, `details.input` the input that would pass it (none for `maxInputs`). For
-`createMerger` they count the inputs present: taking an input out makes room again.
+Each is a whole number of at least 0. `defaultMergeLimits` is a frozen object with these values. Past one, the call
+rejects with `LIMIT_EXCEEDED`, `details.limit` naming it, `details.value` its value and, for `merge`,
+`details.input` the input that would pass it (none for `maxInputs`).
+
+**What `merge` counts.** A later input can take something away from the merged file: the first input's output
+intent and the XMP packet once an input breaks the PDF/A rule, `/Lang` once an input has another or none. So after
+each input `merge` counts only what no later input can take away: the file without its PDF/A objects and without
+`/Lang`. That part only grows from one input to the next, so a merge refused part way would be refused for its
+finished file too. When the inputs are all in, the finished file is checked, PDF/A objects and `/Lang` included,
+before it is written; a refusal then names no input. So `merge` refuses a merge exactly when its finished file is
+over a limit.
+
+**What a merger counts.** For `createMerger` the limits count the inputs present and the file as it stands after
+each add, PDF/A objects and `/Lang` included, which is what `size` gives: an add is refused when the file with it
+would be over a limit, also when a later add would make it smaller again. Taking an input out makes room again.
 
 ### Errors of `merge`
 
 An error about one input (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIMIT_EXCEEDED`,
 `NOT_MERGEABLE`) names it in `details.input`, counted from 0. `TIMEOUT`, `ABORTED`, `INVALID_ARGUMENT` and
-`INTERNAL` do not. A merger's `add` rejects with the same codes, without `details.input`: the input is the one it was
-given.
+`INTERNAL` do not, nor does a `LIMIT_EXCEEDED` for `maxInputs` or for the finished file (see
+[`MergeLimits`](#mergelimits-and-defaultmergelimits)). A merger's `add` rejects with the same codes, without
+`details.input`: the input is the one it was given.
 
 `NOT_MERGEABLE` means an input holds something outside the accepted form. `details.reason` is one of:
 `'signature'`, `'form'`, `'active-content'`, `'action'`, `'optional-content'`, `'attachment'`,

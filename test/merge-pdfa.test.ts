@@ -133,12 +133,17 @@ describe('merge keeps PDF/A-2b', () => {
       const size = m.size;
       expect((await m.finish()).length).toBe(size);
     }
-    // At the limits of the merged file, and one past them.
+    // At the limits of the merged file, and one past them. The PDF/A objects and /Lang count in the finished file,
+    // which is checked when the inputs are all in, so the refusal names no input.
     const objects = Number(/\/Size (\d+)/.exec(text(a.bytes).slice(text(a.bytes).lastIndexOf('trailer')))![1]) - 1;
     const at = await merge(inputs, { padToEven: true, limits: { maxMergedBytes: a.bytes.length, maxMergedObjects: objects } });
     expect(at.bytes.length).toBe(a.bytes.length);
-    await expect(merge(inputs, { padToEven: true, limits: { maxMergedBytes: a.bytes.length - 1 } })).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED', details: { limit: 'maxMergedBytes', input: 4 } });
-    await expect(merge(inputs, { padToEven: true, limits: { maxMergedObjects: objects - 1 } })).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED', details: { limit: 'maxMergedObjects', input: 4 } });
+    const bytes = await merge(inputs, { padToEven: true, limits: { maxMergedBytes: a.bytes.length - 1 } }).catch((e: unknown) => e);
+    expect(bytes).toMatchObject({ code: 'LIMIT_EXCEEDED', details: { limit: 'maxMergedBytes', value: a.bytes.length - 1 } });
+    expect(bytes).not.toHaveProperty('details.input');
+    const count = await merge(inputs, { padToEven: true, limits: { maxMergedObjects: objects - 1 } }).catch((e: unknown) => e);
+    expect(count).toMatchObject({ code: 'LIMIT_EXCEEDED', details: { limit: 'maxMergedObjects', value: objects - 1 } });
+    expect(count).not.toHaveProperty('details.input');
   });
 
   it('reads back as a file qpdf and Poppler read without a warning', async () => {
