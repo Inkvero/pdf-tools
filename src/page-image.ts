@@ -308,7 +308,7 @@ const isStream = (v: PdfValue | undefined): v is PdfDict => v instanceof PdfDict
  * Whether the object of definition `d` is a whole number written in digits with an optional sign, in the one
  * plain form: `num gen obj`, white space, the number, white space.
  */
-function wholeObject(reader: Reader, d: Definition): boolean {
+export function wholeObject(reader: Reader, d: Definition): boolean {
   if (d.container) return d.digits === true;
   const b = reader.bytes;
   let i = d.offset;

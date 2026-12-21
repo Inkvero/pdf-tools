@@ -260,7 +260,9 @@ then each object the pages reach.
 | The logical structure (`/StructTreeRoot`, `/MarkInfo`, pages' `/StructParents`) | left out, reported; the marked content in the pages stays | the result is not a tagged file |
 | Other annotations without actions | kept as they are, `/P` leading to the copied page, a popup kept with its parent | |
 | A reference from what the pages reach to the catalog or to a page tree node | refused, `page-tree-reference` | |
-| A page without a usable media box (four numbers) on itself or above it | refused, `DAMAGED` | |
+| A page without a usable media box (four numbers) on itself or above it | refused, `DAMAGED`, `no media box` | |
+| A page attribute of the wrong form, as the page has it or else the nearest node above it that gives it (null, or a reference to nothing, does not give it): `/Resources` that is not a dictionary, `/CropBox` that is not four numbers, `/Rotate` that is not a whole multiple of 90 written in digits (`90.0` is not) | refused, `DAMAGED`, `page attribute` | readers skip such a value and take one from further up the page tree, or none, each in its own way; the merged page has nothing above it |
+| No pages | refused, `no-pages` | readers refuse a file without pages |
 | Pages of any size and rotation | kept as they are; padding is A4 portrait | |
 
 The catalog's keys:
@@ -449,9 +451,10 @@ An error about one input (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURI
 
 `NOT_MERGEABLE` means an input holds something outside the accepted form. `details.reason` is one of:
 `'signature'`, `'form'`, `'active-content'`, `'action'`, `'optional-content'`, `'attachment'`,
-`'page-tree-reference'`, `'catalog-key'`, `'page-key'`. Where a key of the tables above is refused,
+`'page-tree-reference'`, `'catalog-key'`, `'page-key'`, `'no-pages'`. Where a key of the tables above is refused,
 `details.key` names it (for example `'OCProperties'`); a key in no table is refused without being named, since
-error details never hold text from the file.
+error details never hold text from the file. `DAMAGED` gives its reason in `details.reason` too; among them
+`'no media box'` and `'page attribute'` for the pages' attributes (see [the accepted form](#the-accepted-form)).
 
 ## `createMerger(options?): Merger`
 

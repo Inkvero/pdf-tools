@@ -5,7 +5,7 @@
 // code and reason, kept as written, or left out and reported. Each input under test is merged between two business
 // letters, so that `details.input` is 1.
 
-import { merge, type MergeOptions } from '../src/index.ts';
+import { createMerger, merge, type MergeOptions } from '../src/index.ts';
 import { CATALOG_KEYS, PAGE_KEYS } from '../src/mergeable.ts';
 import { PdfDict, PdfName, PdfRef, type PdfValue } from '../src/values.ts';
 import { appendUpdate, buildPdf, text, type PdfObject } from './support/build.ts';
@@ -392,8 +392,8 @@ describe('damage, updates and object streams', () => {
     const { page, back } = await pageOf(result.bytes, 1);
     const f1 = ((back.reader.resolve(page.get('Resources')) as PdfDict).get('Font') as PdfDict).get('F1');
     expect((back.reader.resolve(f1) as PdfDict).get('BaseFont')).toEqual(new PdfName('Helvetica'));
-    // A real where a whole number is wanted is the same value, and is taken as it is.
-    expect(await dropped(shop({ page: '/Rotate 90.0' }))).toEqual([]);
+    // A real where a page's rotation is wanted is read as 90 by some readers and as 0 by others.
+    await refused(shop({ page: '/Rotate 90.0' }), 'DAMAGED', { reason: 'page attribute' });
   });
 
   it('copies the data a /Length given by reference gives, without the end of line before endstream', async () => {
@@ -467,5 +467,103 @@ describe('the further rules', () => {
       expect(out).not.toMatch(/WARNING/i);
     }
     if (hasTool('pdfinfo')) expect(runOn('pdfinfo', (f) => [f], bytes)).toMatch(/Pages:\s+8\n/);
+  });
+});
+
+/**
+ * A one-page registration form whose page sits under a node of the page tree below the root: `root`, `node` and
+ * `page` are further entries of each (the root holds the media box and the resources). Numbers 10 to 19 are free
+ * for a test's own objects.
+ */
+function tiered(o: { root?: string; node?: string; page?: string; objects?: PdfObject[] }): Uint8Array {
+  return buildPdf({
+    objects: [
+      { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+      { num: 2, body: `<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> ${o.root ?? ''} >>` },
+      { num: 3, body: `<< /Type /Pages /Parent 2 0 R /Kids [4 0 R] /Count 1 ${o.node ?? ''} >>` },
+      { num: 4, body: `<< /Type /Page /Parent 3 0 R /Contents 6 0 R ${o.page ?? ''} >>` },
+      { num: 5, body: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>' },
+      { num: 6, dict: '', stream: 'BT /F1 12 Tf 72 760 Td (Registration form) Tj ET\n' },
+      ...(o.objects ?? []),
+    ],
+  });
+}
+
+describe('the attributes a page has or inherits, and the pages', () => {
+  it('refuses resources, a crop box or a rotation of the wrong form, on the page, on a node above it, or by a reference', async () => {
+    const attribute = { reason: 'page attribute' };
+    const cases: Parameters<typeof tiered>[0][] = [
+      // Resources that are no dictionary: a number, an array, a stream.
+      { page: '/Resources 12' },
+      { node: '/Resources 12' },
+      { page: '/Resources [/Font]' },
+      { node: '/Resources 10 0 R', objects: [{ num: 10, body: '12' }] },
+      { page: '/Resources 10 0 R', objects: [{ num: 10, dict: '/Font << /F1 5 0 R >>', stream: 'q Q' }] },
+      // A crop box that is not four numbers.
+      { page: '/CropBox [0 0 300]' },
+      { node: '/CropBox [0 0 300 400 500]' },
+      { root: '/CropBox (A4)' },
+      { page: '/CropBox 10 0 R', objects: [{ num: 10, body: '[0 0 300 /Wide]' }] },
+      // A rotation that is not a whole multiple of 90 written in digits.
+      { page: '/Rotate /Portrait' },
+      { node: '/Rotate 45' },
+      { root: '/Rotate 90.0' },
+      { page: '/Rotate true' },
+      { page: '/Rotate 10 0 R', objects: [{ num: 10, body: '90.0' }] },
+      { node: '/Rotate 10 0 R', objects: [{ num: 10, body: '45' }] },
+      // The nearest one given decides, even when one further up would do.
+      { page: '/Rotate /Portrait', root: '/Rotate 90' },
+      { page: '/Resources 12', node: '/Resources << /Font << /F1 5 0 R >> >>' },
+    ];
+    for (const c of cases) await refused(tiered(c), 'DAMAGED', attribute);
+  });
+
+  it('takes an attribute given as null or as a reference to nothing from the node above, with the same bytes as without it', async () => {
+    const pairs: [Parameters<typeof tiered>[0], Parameters<typeof tiered>[0]][] = [
+      [{ page: '/Rotate null', root: '/Rotate 90' }, { root: '/Rotate 90' }],
+      [{ page: '/Rotate 10 0 R', root: '/Rotate 90' }, { root: '/Rotate 90' }],
+      [{ page: '/CropBox null', node: '/CropBox [10 10 500 700]' }, { node: '/CropBox [10 10 500 700]' }],
+      [{ page: '/Resources null' }, {}],
+      [{ node: '/Rotate null /Resources 10 0 R' }, {}],
+    ];
+    for (const [given, without] of pairs) {
+      const a = await between(tiered(given));
+      const b = await between(tiered(without));
+      expect(Buffer.from(a.bytes).equals(Buffer.from(b.bytes)), JSON.stringify(given)).toBe(true);
+    }
+    const { page } = await pageOf((await between(tiered({ page: '/Rotate null', root: '/Rotate 90' }))).bytes, 1);
+    expect(page.get('Rotate')).toBe(90);
+  });
+
+  it('takes resources, crop boxes and rotations of the accepted form, directly or by a reference', async () => {
+    for (const c of [
+      { page: '/Rotate 270', root: '/Rotate /Portrait' },
+      { page: '/Rotate -90' },
+      { node: '/Rotate 450' },
+      { page: '/Rotate 10 0 R', objects: [{ num: 10, body: '180' }] },
+      { node: '/Rotate 10 0 R', objects: [{ num: 10, body: '-180' }] },
+      { node: '/CropBox [10 10 500.5 700]' },
+      { page: '/CropBox 10 0 R', objects: [{ num: 10, body: '[10 10 500 11 0 R]' }, { num: 11, body: '700' }] },
+      { page: '/Resources 10 0 R', objects: [{ num: 10, body: '<< /Font << /F1 5 0 R >> >>' }] },
+      { node: '/Resources null /CropBox null /Rotate null' },
+    ]) {
+      expect(await dropped(tiered(c)), JSON.stringify(c)).toEqual([]);
+    }
+  });
+
+  it('refuses an input without pages, with merge, alone, and in a merger, which stays as it was', async () => {
+    const zero = buildPdf({ objects: [{ num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' }, { num: 2, body: '<< /Type /Pages /Kids [] /Count 0 >>' }] });
+    expect((await expectCode(merge([zero, LETTER]), 'NOT_MERGEABLE')).details).toEqual({ input: 0, reason: 'no-pages' });
+    expect((await expectCode(merge([LETTER, zero]), 'NOT_MERGEABLE')).details).toEqual({ input: 1, reason: 'no-pages' });
+    expect((await expectCode(merge([zero]), 'NOT_MERGEABLE')).details).toEqual({ input: 0, reason: 'no-pages' });
+    const m = createMerger();
+    await m.add(LETTER);
+    const size = m.size;
+    expect((await expectCode(m.add(zero), 'NOT_MERGEABLE')).details).toEqual({ reason: 'no-pages' });
+    expect(m.size).toBe(size);
+    expect(m.pages).toBe(1);
+    const alone = createMerger();
+    await alone.add(LETTER);
+    expect(Buffer.from((await m.finish()).bytes).equals(Buffer.from((await alone.finish()).bytes))).toBe(true);
   });
 });

@@ -140,7 +140,8 @@ narrow; everything else is refused. What it reads, what it refuses and what it w
   the result or what other readers would read otherwise: encryption of any kind, signatures, damage (a file that
   needed repair, hidden objects, objects that cannot be decoded or that readers read differently, an irregular
   page tree, a stream whose `/Length` does not give its data, a reference under another generation than the
-  object in force), active content of any kind counted by `inspect()`
+  object in force, a page's resources, crop box or rotation of the wrong form, which readers replace each in their
+  own way), an input without pages, active content of any kind counted by `inspect()`
   but links to the web and embedded files, forms with fields, optional content, actions other than links to the
   web or to a page of the same input, embedded files the pages reach, references from the pages to the catalog or
   the page tree, and every catalog or page key outside its table. The tables are in

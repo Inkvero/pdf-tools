@@ -7,11 +7,12 @@
 // outside the form is refused with `NOT_MERGEABLE` (or `DAMAGED`, `ENCRYPTED`), never changed into it.
 //
 // The checks run in a fixed order, so an input outside the form in several ways is always refused for the same
-// one: encryption; damage the reading found; signatures; active content; the catalog's entries; each page; then
-// each object the pages reach, in the order the copy reaches them.
+// one: encryption; damage the reading found; signatures; active content; the catalog's entries; that there are
+// pages; each page; then each object the pages reach, in the order the copy reaches them.
 
 import type { Analysis, PageNode } from './document.ts';
 import { damaged, notMergeable, PdfToolsError } from './errors.ts';
+import { wholeObject } from './page-image.ts';
 import type { Definition, Reader } from './reader.ts';
 import type { ActiveKind, MergeClaim, MergeDrop, MergeDropKind, MergeDropReason } from './types.ts';
 import { isName, PdfDict, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
@@ -349,10 +350,28 @@ function fourNumbers(reader: Reader, v: PdfValue): boolean {
 }
 
 /**
+ * Whether a rotation is a whole multiple of 90 written in digits: directly in the dictionary that holds it, or as
+ * the whole of the object a reference leads to. `90.0` is not: readers read it as 90 or as 0.
+ */
+function quarterTurns(reader: Reader, given: Given): boolean {
+  const written = given.value;
+  let value: PdfValue;
+  if (written instanceof PdfRef) {
+    const { value: v, definition } = reader.resolveWithDefinition(written);
+    if (definition === undefined || !wholeObject(reader, definition)) return false;
+    value = v;
+  } else {
+    if (given.holder.node.reals?.includes('Rotate')) return false;
+    value = written;
+  }
+  return typeof value === 'number' && Number.isSafeInteger(value) && value % 90 === 0;
+}
+
+/**
  * Checks the document as a whole, before its pages are copied, and finds what is left out of it: encryption,
- * damage, signatures, active content, the catalog's entries, the Info dictionary, and each page's entries and
- * media box. Throws for an input outside the form. Gives the findings, and the inherited attributes of the pages for
- * the copy.
+ * damage, signatures, active content, the catalog's entries, the Info dictionary, that there are pages, and each
+ * page's entries and the attributes it has or inherits. Throws for an input outside the form. Gives the findings,
+ * and the inherited attributes of the pages for the copy.
  */
 export function* checkDocument(
   reader: Reader,
@@ -437,6 +456,8 @@ export function* checkDocument(
     }
   }
   if (reader.resolve(reader.trailer.Info) instanceof PdfDict) findings.add('document-info', 'document-level');
+  // A merged file without pages is one that readers refuse.
+  if (leaves.length === 0) throw notMergeable('no-pages');
 
   const inherited = yield* inheritance(reader, leaves, work);
   for (const leaf of leaves) {
@@ -449,9 +470,18 @@ export function* checkDocument(
       if (rule.do === 'refuse') throw notMergeable(rule.reason, key);
       if (rule.do === 'drop') findings.add(rule.kind, rule.reason);
     }
-    // The media box in force: the nearest one on the page or above it, four numbers.
-    const mediaBox = inherited.get(leaf)![1];
+    // The attributes in force, each the nearest one given on the page or above it. A reader skips one of the wrong
+    // form and takes one from further up, or none, each in its own way; the merged page, which has nothing above it,
+    // would be read otherwise. The media box must be given, as four numbers; resources, a crop box and a rotation
+    // need not be, but when given they are a dictionary, four numbers, and a whole multiple of 90 written in digits.
+    const [resources, mediaBox, cropBox, rotate] = inherited.get(leaf)!;
     if (mediaBox === undefined || !fourNumbers(reader, mediaBox.value)) throw damaged('no media box');
+    if (resources !== undefined) {
+      const r = reader.resolve(resources.value);
+      if (!(r instanceof PdfDict) || r.stream !== undefined) throw damaged('page attribute');
+    }
+    if (cropBox !== undefined && !fourNumbers(reader, cropBox.value)) throw damaged('page attribute');
+    if (rotate !== undefined && !quarterTurns(reader, rotate)) throw damaged('page attribute');
   }
   return { findings, inherited };
 }
