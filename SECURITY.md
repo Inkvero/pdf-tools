@@ -164,11 +164,31 @@ narrow; everything else is refused. What it reads, what it refuses and what it w
   same bytes. Content streams, fonts and images are copied without being parsed or checked.
 - **Limits.** Besides each input's `Limits`, `MergeLimits` bound the merged file: 2,000 inputs, 20,000 pages,
   2,000,000 objects and 500,000,000 bytes by default, each checked before the work that would pass it; for
-  `createMerger`, on the inputs present. `timeoutMs` bounds the whole call, and `limits.timeoutMs` each input and the
-  writing (for a merger, each call's `timeoutMs`); the abort signal stops the call at any step. Memory, not measured at these caps: the merged file is held twice at the end (the copied objects and the
-  written file), so about twice `maxMergedBytes` plus one input's reading; lower `maxMergedBytes` for a smaller
-  budget. On 500 generated three-page letters sharing a 512 KB logo, the whole merge took about 1.0 s and a peak RSS
-  of about 200 MB (Node 26, an Apple-silicon machine), for a 7.1 MB result.
+  `createMerger`, on the inputs present. `merge` counts after each input only what no later input can take away (the
+  file without its PDF/A objects and `/Lang`) and checks the finished file before writing it, so it refuses a merge
+  exactly when the finished file is over a limit. `timeoutMs` bounds the whole call, and `limits.timeoutMs` each
+  input and the writing (for a merger, each call's `timeoutMs`); the abort signal stops the call at any step.
+- **Memory.** Besides the inputs the caller holds, a merge needs:
+  - **the input being added**: it is read as `open` reads it, which peaks at about 1.6 to 2 KB per object of the
+    input, and copied, which adds a few hundred bytes per object. An input of 249,990 small objects (16.4 MB, at
+    the default `maxObjects` of 250,000) peaks at about 500 MB for `open()` alone and 650 to 680 MB for one
+    merger `add`, measured on Node 26 on an Apple-silicon machine. This is let go when the add ends; only one input
+    is read at a time. Lower `maxObjects` to lower it.
+  - **the merged file**: the copied objects, and at the end the written file besides them, so about twice the
+    output.
+  - **the lists of reached objects**: each input present keeps the list of the objects its pages reach (4 bytes an
+    entry), and each object that several inputs reach keeps the list of those inputs (8 bytes an entry, and up to
+    half as much again while the list grows). So about 12 to 16 bytes for each object of each input's pages, also
+    when the objects are equal and written once: 200 copies of an input of 5,000 objects measured 15.6 bytes an
+    entry. **These lists have no limit on their total.** It is bounded only by `maxInputs` times what each input
+    reaches (at most its `maxObjects`): at the defaults, 2,000 copies of one input of 250,000 objects make 500 million
+    entries, about 6 to 8 GB, for a merged file little larger than one input.
+  - **With untrusted inputs**, set the limits on your side for the memory you have: `maxInputs` and `maxObjects`
+    bound the lists (their product is the most entries) and `maxObjects` the reading of each input. For example,
+    `maxInputs: 200` and `maxObjects: 50_000` bound the lists to 10 million entries (about 160 MB) and the reading of
+    one input to about 100 MB. Or limit the inputs you pass in, by count and by size, before calling.
+- **Time and size, measured.** On 500 generated three-page letters sharing a 512 KB logo, the whole merge took about
+  1.0 s and a peak RSS of about 200 MB (Node 26, an Apple-silicon machine), for a 7.1 MB result.
 - **Not covered**: the result is checked by this library's reader, `qpdf --check` and Poppler's `pdfinfo` in the
   tests, not rendered and compared with its inputs; whether a merged file that claims PDF/A-2b conforms
   (nothing checks it at run time; the tests check it with veraPDF on generated inputs only); whether a content stream,
