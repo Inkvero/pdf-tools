@@ -200,8 +200,9 @@ const { bytes, report } = await merge([letter, invoice, terms], { padToEven: tru
   - `padToEven?: boolean`: add a blank A4 portrait page (595.28 by 841.89 points, no content) after each input
     with an odd number of pages, so that each input starts on a new sheet when printed on both sides. Default
     `false`.
-  - `pdfa?: 'keep' | 'drop'`: default `'keep'`. Checked (any other value is `INVALID_ARGUMENT`), but this version
-    writes no PDF/A claim with either: the result's `pdfa` is `null` and `report.pdfaReason` says why.
+  - `pdfa?: 'keep' | 'drop'`: default `'keep'`: the result claims PDF/A-2b when every input allows it (see
+    [PDF/A](#pdfa)); `'drop'`: the result claims no PDF/A level, whatever the inputs claim. Any other value is
+    `INVALID_ARGUMENT`.
   - `limits?: Partial<Limits & MergeLimits>`: the fields of `Limits` apply to each input on its own, as `open` applies
     them (`maxBytes` to each input, `timeoutMs` to the reading and copying of each input and to the writing of the
     result); the fields of `MergeLimits` to the merged file.
@@ -210,15 +211,17 @@ const { bytes, report } = await merge([letter, invoice, terms], { padToEven: tru
     call is bounded only by `limits.timeoutMs` for each input and for the writing.
 
 **The merged file.** A `%PDF-1.7` file with a classic cross-reference table and plain objects (no object streams):
-a catalog that holds only the page tree, one page tree with every page in order, and the objects the pages reach.
-An object that several inputs hold alike (a logo, a font) is kept once. The attributes a page inherits from its
-page tree (`/Resources`, `/MediaBox`, `/CropBox`, `/Rotate`) are written on each page; a page without resources
-anywhere gets empty ones, which readers take as the default. There is no Info dictionary, no date, no XMP
-metadata, and `/ID` is made from the file's own bytes, so the same inputs and options give the same bytes.
+a catalog, one page tree with every page in order, and the objects the pages reach. An object that several inputs
+hold alike (a logo, a font) is kept once. The attributes a page inherits from its page tree (`/Resources`,
+`/MediaBox`, `/CropBox`, `/Rotate`) are written on each page; a page without resources anywhere gets empty ones,
+which readers take as the default. The catalog holds the page tree; `/Lang` when every input has the same one; and,
+when the result claims PDF/A-2b, its XMP metadata and output intent ([PDF/A](#pdfa)). There is no Info dictionary
+and no date, and `/ID` is made from the file's own bytes, so the same inputs and options give the same bytes.
 
 **One input** is checked as every input is, then given back byte for byte: no padding, nothing left out (earlier
-revisions of an updated file included), with `report.inputs[0].unchanged` set and `report.pdfaReason`
-`'unchanged'`. `maxMergedBytes` and `maxMergedPages` are checked against the input itself.
+revisions of an updated file included), with `report.inputs[0].unchanged` set, `pdfa` `null` and
+`report.pdfaReason` `'unchanged'` (the file keeps whatever claim it makes itself). `maxMergedBytes` and
+`maxMergedPages` are checked against the input itself.
 
 **Time.** Each input is read and copied in short steps, with the event loop given a turn at least every few
 milliseconds; each loop over an input's objects and over the merged file checks the time limit and the abort
@@ -267,7 +270,9 @@ The catalog's keys:
 | `/OpenAction` | a destination or a go-to action left out and reported; any other refused, `action` |
 | `/AF` | left out, the files named |
 | `/StructTreeRoot`, `/MarkInfo` | left out, reported as `structure` |
-| `/Metadata`, `/OutputIntents`, `/Lang` | left out, reported: this version writes no PDF/A claim, XMP metadata, output intent or language into a merged file |
+| `/Metadata` | left out, reported as `metadata`: a merged file that claims PDF/A has XMP metadata of its own |
+| `/OutputIntents` | when the result claims PDF/A, the first input's output intent is carried (and each input's equals it), so none is reported; otherwise left out, reported as `output-intents` |
+| `/Lang` | carried when every input has the same one (the same bytes), and then not reported; otherwise left out, reported as `language` |
 | `/AcroForm` | a form without fields left out; any other refused, `form` |
 | `/NeedsRendering` | refused, `form` |
 | `/AA` | refused, `action` |
@@ -289,12 +294,57 @@ A page's keys:
 | `/SeparationInfo`, `/PresSteps`, `/OutputIntents`, `/DPart` | refused, `page-key` |
 | any other key | refused, `page-key`, without `details.key` |
 
+### PDF/A
+
+With `pdfa: 'keep'` (the default), the result claims PDF/A-2b when every input allows it:
+
+- its XMP metadata claims PDF/A part 2, conformance A, B or U (as `inspect()` reads the claim: `pdfa.part` 2);
+- it is not a PDF 2.0 file (neither its header nor its catalog's `/Version` says 2.0);
+- its catalog has exactly one output intent, whose `/S` is `/GTS_PDFA1` and whose ICC profile
+  (`/DestOutputProfile`) can be decoded under the input's limits;
+- that profile, decoded, and its `/OutputConditionIdentifier` are the same as the first input's (the profiles are
+  compared by what they decode to, not by how they are stored).
+
+The result then has the first input's output intent, once, copied as the objects the pages reach are (its profile
+kept once, also when the pages use it); a new XMP packet in the catalog's `/Metadata` (an unfiltered UTF-8 stream)
+with `pdfaid:part` 2, `pdfaid:conformance` B, `dc:format` `application/pdf` and `pdf:Producer` naming this package
+and its version, and nothing else: no date, and nothing of the inputs' own metadata; and `/Lang` when every input
+has the same one. A level A or U claim becomes level B: the logical structure is not carried. `result.pdfa` is
+`{ part: 2, conformance: 'B' }`.
+
+**The claim is carried, not validated.** The library does not check that the pages conform to PDF/A-2b; it
+relies on every input's own claim, and on the document objects it writes itself. Validate with veraPDF where it
+matters.
+
+When PDF/A is not kept, the result has no XMP metadata and no output intent (each input's are left out and
+reported), `result.pdfa` is `null`, `report.pdfaReason` says why, and `report.pdfaInput` names the input that
+decided it: the first input that breaks the rule, and for that input the first of these that applies:
+
+| `pdfaReason` | Why | `pdfaInput` |
+| --- | --- | --- |
+| `not-requested` | the call passed `pdfa: 'drop'` | `null` |
+| `unchanged` | one input, given back as it was; it keeps whatever claim it makes | `0` |
+| `no-claim` | the input's XMP metadata claims no PDF/A level, or it has none | the input |
+| `other-part` | it claims a PDF/A part other than 2 (PDF/A-3 e-invoices, for example) | the input |
+| `other-conformance` | it claims PDF/A-2 with a level other than A, B or U, or without one | the input |
+| `pdf-2.0` | its header or its catalog's `/Version` says PDF 2.0 | the input |
+| `no-output-intent` | it has no output intent, or one whose `/S` is not `/GTS_PDFA1` | the input |
+| `several-output-intents` | it has more than one output intent | the input |
+| `no-profile` | its output intent has no ICC profile stream that can be decoded | the input |
+| `other-profile` | its ICC profile, decoded, differs from the first input's | the input |
+| `other-condition` | its `/OutputConditionIdentifier` differs from the first input's | the input |
+
+**Claims besides PDF/A.** An input's XMP metadata may make other claims, which the result never carries (its own
+XMP holds only the PDF/A claim, and it is not a tagged file). `report.inputs[i].claims` names those of input `i`:
+`'pdf-ua'` for a PDF/UA part (`pdfuaid:part`, read as the PDF/A claim is), `'e-invoice'` for an e-invoice
+declaration as `readMetadata().eInvoice` reads it (its invoice file is an attachment, left out too).
+
 ### The result
 
 ```ts
 interface MergeResult {
   bytes: Uint8Array;                            // the merged file
-  pdfa: { part: 2; conformance: 'B' } | null;   // always null in this version
+  pdfa: { part: 2; conformance: 'B' } | null;   // the claim the result carries (see PDF/A), else null
   report: MergeReport;
 }
 interface MergeReport {
@@ -305,16 +355,18 @@ interface MergeReport {
     dropped: { kind: string; reason: string; count: number }[];
     attachments: (string | null)[];             // the names of its embedded files, none of which is in the result
     replacedDefinitions: number;                // definitions an incremental update replaced, left behind
+    claims: ('pdf-ua' | 'e-invoice')[];         // claims besides PDF/A its XMP makes, not carried
   }[];
-  pdfaReason: 'unchanged' | 'not-supported' | null;
+  pdfaReason: string | null;                    // why pdfa is null (see PDF/A); null when it is not
+  pdfaInput: number | null;                     // the input pdfaReason is about
 }
 ```
 
 `dropped` lists what was left out of the input, by kind, in the order of the table below; `count` is the number of
 entries left out of that kind: one for an entry of the document, one per page or per link for the others.
 `attachments` holds each embedded file's `/UF`, else its `/F`, or `null`: text from the file, so treat it as
-untrusted input. `pdfaReason` is `'unchanged'` for one input given back as it was, and `'not-supported'` otherwise:
-this version writes no PDF/A claim into a merged file.
+untrusted input. `pdfaReason`, `pdfaInput` and `claims` are described under [PDF/A](#pdfa); for one input given back
+as it was, `dropped`, `attachments` and `claims` are empty.
 
 | `kind` | What was left out | `reason` |
 | --- | --- | --- |
@@ -328,8 +380,8 @@ this version writes no PDF/A claim into a merged file.
 | `open-action` | `/OpenAction` | `document-level` |
 | `structure` | `/StructTreeRoot`, `/MarkInfo`, pages' `/StructParents` | `structure` |
 | `metadata` | the catalog's `/Metadata` | `document-level` |
-| `output-intents` | `/OutputIntents` | `document-level` |
-| `language` | `/Lang` | `document-level` |
+| `output-intents` | `/OutputIntents`, when the result claims no PDF/A level | `document-level` |
+| `language` | `/Lang`, when the inputs have not all the same one | `document-level` |
 | `version` | `/Version`, `/Extensions` | `document-level` |
 | `threads` | `/Threads` | `document-level` |
 | `application-data` | `/PieceInfo` of the catalog; of a page | `document-level`; `page-data` |

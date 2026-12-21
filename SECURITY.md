@@ -136,15 +136,23 @@ narrow; everything else is refused. What it reads, what it refuses and what it w
 - **It refuses** (`NOT_MERGEABLE`, `DAMAGED` or `ENCRYPTED`, with `details.input`) what would change the meaning of
   the result or what other readers would read otherwise: encryption of any kind, signatures, damage (a file that
   needed repair, hidden objects, objects that cannot be decoded or that readers read differently, an irregular
-  page tree, a stream whose `/Length` does not give its data), active content of any kind counted by `inspect()`
+  page tree, a stream whose `/Length` does not give its data, a reference under another generation than the
+  object in force), active content of any kind counted by `inspect()`
   but links to the web and embedded files, forms with fields, optional content, actions other than links to the
   web or to a page of the same input, embedded files the pages reach, references from the pages to the catalog or
   the page tree, and every catalog or page key outside its table. The tables are in
   [docs/api.md](docs/api.md#the-accepted-form). Nothing is repaired into the form.
 - **It leaves out**, and reports, document-level data a print file does not need (outlines, page labels, named
-  destinations, name trees, attachments, viewer settings, the Info dictionary, the open action, the document's
-  metadata, output intents and language), the logical structure, and page data (thumbnails, page metadata,
-  application data, beads). Attachments are named in the report: text from the file, to be treated as untrusted.
+  destinations, name trees, attachments, viewer settings, the Info dictionary, the open action, each input's
+  metadata, and its output intents and language unless the result carries them), the logical structure, and page data
+  (thumbnails, page metadata, application data, beads). Attachments are named in the report: text from the file, to
+  be treated as untrusted. Claims besides PDF/A in an input's XMP (PDF/UA, an e-invoice declaration) are named, not
+  carried.
+- **PDF/A is carried, not validated.** When every input claims PDF/A-2 with the same output intent (the ICC
+  profiles compared decoded), the result claims PDF/A-2b: it carries the first input's output intent and writes an
+  XMP packet of its own that holds the claim, the format and the producer, and nothing from the inputs; `/Lang` is
+  carried when every input has the same one. Nothing checks at run time that the pages conform; the tests check
+  merged files with veraPDF.
 - **It writes** every object again in one form: names with `#` escapes for every byte outside `!` to `~` and for `#` and the delimiters, strings
   as hex strings, numbers as the shortest decimal that reads back as the same value, never with an exponent,
   plain objects without object streams, a classic cross-reference table, and each stream's data as stored (never
@@ -158,7 +166,8 @@ narrow; everything else is refused. What it reads, what it refuses and what it w
   budget. On 500 generated three-page letters sharing a 512 KB logo, the whole merge took about 1.0 s and a peak RSS
   of about 200 MB (Node 26, an Apple-silicon machine), for a 7.1 MB result.
 - **Not covered**: the result is checked by this library's reader, `qpdf --check` and Poppler's `pdfinfo` in the
-  tests, not rendered and compared with its inputs; the result claims no PDF/A level; whether a content stream,
+  tests, not rendered and compared with its inputs; whether a merged file that claims PDF/A-2b conforms
+  (nothing checks it at run time; the tests check it with veraPDF on generated inputs only); whether a content stream,
   font or image of an input is itself well formed.
 
 ## Measured worst cases

@@ -111,10 +111,11 @@ new sheet when printed on both sides.
 ```ts
 import { merge } from '@inkvero/pdf-tools';
 
-const { bytes, report } = await merge([letter, invoice, terms], { padToEven: true, timeoutMs: 30_000 });
+const { bytes, pdfa, report } = await merge([letter, invoice, terms], { padToEven: true, timeoutMs: 30_000 });
 for (const [i, input] of report.inputs.entries()) {
   console.log(i, input.pages, input.padded, input.dropped); // for example [{ kind: 'outline', reason: 'document-level', count: 1 }]
 }
+console.log(pdfa ?? `no PDF/A claim: ${report.pdfaReason} (input ${report.pdfaInput})`); // { part: 2, conformance: 'B' }
 ```
 
 Each input is read as `open` reads it, under its own limits, and checked against the form a merge accepts:
@@ -123,9 +124,12 @@ other than links to the web or within the document are refused with `PdfToolsErr
 `ENCRYPTED`; `details.input` names the input). What a print file does not need, such as outlines, page labels,
 named destinations, attachments, viewer settings, metadata and the logical structure, is left out, and the report
 says what was left out of each input, and the names of its attachments. Nothing is repaired. One input alone is
-checked the same way, then given back byte for byte. The merged file has no PDF/A claim in this version. The limits
-of the merged file (`maxInputs`, `maxMergedPages`, `maxMergedObjects`, `maxMergedBytes`) and the whole accepted form
-are in [docs/api.md](docs/api.md#mergeinputs-options-promisemergeresult).
+checked the same way, then given back byte for byte. When every input claims PDF/A-2 (level A, B or U) with the same
+output intent, the merged file claims PDF/A-2b, with an XMP packet and that output intent of its own; the claim is
+carried, not validated. Otherwise it claims nothing, and `report.pdfaReason` says why and `report.pdfaInput` which
+input decided it. The limits of the merged file (`maxInputs`, `maxMergedPages`, `maxMergedObjects`,
+`maxMergedBytes`), the PDF/A rule and the whole accepted form are in
+[docs/api.md](docs/api.md#mergeinputs-options-promisemergeresult).
 
 ## Active content
 
