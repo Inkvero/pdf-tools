@@ -21,6 +21,7 @@
 import { createHash } from 'node:crypto';
 import type { PageNode } from './document.ts';
 import { limitError, PdfToolsError } from './errors.ts';
+import { INHERITED, type Inheritance } from './mergeable.ts';
 import type { Definition, Reader } from './reader.ts';
 import { ByteWriter, writeEntrySteps, writeName, writeStreamDictSteps, writeValueSteps, type RefWriter } from './serialise.ts';
 import { PdfDict, PdfRef, type PdfValue } from './values.ts';
@@ -100,15 +101,14 @@ export interface CopySettings {
   rules: CopyRules;
   /** How many new objects the input's pages may add (`room`), and the limit that bounds it (`maxMergedObjects`). */
   objects: { room: number; limit: number };
+  /** The attributes each page inherits (from `checkDocument`). */
+  inherited: Inheritance;
   /**
    * The output intent to copy after the pages (as the catalog's `/OutputIntents` holds it), if any, and the rules
    * its objects are copied by (those of the pages, noting what they find apart, so that a refused intent notes nothing).
    */
   intent?: { value: PdfValue; rules: CopyRules };
 }
-
-/** The page attributes a page may inherit from the nodes above it: written on each page of the copy. */
-const INHERITED = ['Resources', 'MediaBox', 'CropBox', 'Rotate'];
 
 /** The blank A4 portrait page, before and after its slot for `/Parent`. */
 const BLANK_HEAD = new Uint8Array(Buffer.from('<</Type/Page/Parent ', 'latin1'));
@@ -174,6 +174,8 @@ class InputCopy {
   private current = 0;
   /** References written since the last step. */
   private sinceStep = 0;
+  /** The node of each `/Resources` dictionary a node of the page tree holds itself, by that node: one object for all its pages. */
+  private readonly shared = new Map<PageNode, number>();
 
   // ---- what is kept ----
   /** The nodes kept as new objects, in the order of their ids. */
@@ -267,11 +269,18 @@ class InputCopy {
     return true;
   };
 
-  /** The pages as local nodes, in order, with their annotations marked to be kept by identity; one step per page. */
+  /**
+   * The pages as local nodes, in order, with their annotations marked to be kept by identity; one step per page,
+   * and per 4,096 nodes of the page tree.
+   */
   *pages(catalog: PdfDict, leaves: PageNode[]): Generator<void, number[], void> {
     this.cut.add(catalog);
+    let nodes = 0;
     for (const leaf of leaves) {
-      for (let up = leaf.up; up && !this.cut.has(up.node); up = up.up) this.cut.add(up.node);
+      for (let up = leaf.up; up && !this.cut.has(up.node); up = up.up) {
+        this.cut.add(up.node);
+        if ((++nodes & 4095) === 0) yield;
+      }
       yield;
     }
     const pages: number[] = [];
@@ -325,11 +334,15 @@ class InputCopy {
    * A page (`page`, the value to write for `frame.node`): its entries in order, `/Parent` leading to the merged
    * page tree, the dropped entries left out; then each inherited attribute the page does not have itself, from the
    * nearest node above it that has it, and `/Resources<<>>` when none has resources. An attribute given as null (or
-   * as a reference to nothing) counts as not given.
+   * as a reference to nothing) counts as not given. A `/Resources` dictionary a node holds itself is written once,
+   * as an object of its own that each page below it refers to, so that what the node holds is not written again
+   * for every page.
    */
   private *writePage(w: ByteWriter, frame: PageNode, page: PdfDict): Generator<void, void, void> {
     const { reader } = this;
     const given = (node: PdfDict, key: string): boolean => node.has(key) && reader.resolve(node.get(key)) !== null;
+    const inherited = this.settings.inherited.get(frame);
+    if (inherited === undefined) throw internal('inherited');
     let parent = false;
     const writeParent = (): void => {
       writeName(w, 'Parent');
@@ -349,16 +362,29 @@ class InputCopy {
       yield* writeEntrySteps(w, key, value, this.ref, this.due);
     }
     if (!parent) writeParent();
-    for (const key of INHERITED) {
-      if (given(page, key)) continue;
-      let found = false;
-      for (let up = frame.up; up && !found; up = up.up) {
-        if (!given(up.node, key)) continue;
-        yield* writeEntrySteps(w, key, this.rules.object(up.node.get(key)!), this.ref, this.due);
-        found = true;
+    for (let i = 0; i < INHERITED.length; i += 1) {
+      const key = INHERITED[i];
+      const from = inherited[i];
+      // (Written above: the page's own.)
+      if (from?.holder === frame) continue;
+      if (from === undefined) {
+        // (No resources anywhere: an empty dictionary, which readers take as the default anyway.)
+        if (key === 'Resources') w.text('/Resources<<>>');
+        continue;
       }
-      // (No resources anywhere: an empty dictionary, which readers take as the default anyway.)
-      if (!found && key === 'Resources') w.text('/Resources<<>>');
+      if (key === 'Resources' && from.value instanceof PdfDict) {
+        let t = this.shared.get(from.holder);
+        if (t === undefined) {
+          t = this.node(this.rules.object(from.value), PLAIN, undefined);
+          this.shared.set(from.holder, t);
+        }
+        writeName(w, key);
+        w.byte(0x20);
+        this.slots.push(w.length - this.current, t);
+        this.sinceStep += 1;
+        continue;
+      }
+      yield* writeEntrySteps(w, key, this.rules.object(from.value), this.ref, this.due);
     }
     w.byte(0x3e);
     w.byte(0x3e);

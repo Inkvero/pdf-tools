@@ -580,7 +580,7 @@ export class Merger {
     if (reader === undefined || catalog === undefined) throw internal('reading');
     const leaves: PageNode[] = [];
     const { regular } = yield* readPages(reader, catalog, 0, leaves);
-    const findings = yield* checkDocument(reader, analysis, catalog, leaves, regular, work);
+    const { findings, inherited } = yield* checkDocument(reader, analysis, catalog, leaves, regular, work);
     const { maxMergedPages, maxMergedObjects } = this.mergeLimits;
     const padded = this.padToEven && leaves.length % 2 === 1;
     if (this.pageCount + leaves.length + (padded ? 1 : 0) > maxMergedPages) throw limitError('maxMergedPages', maxMergedPages, 'the merged file would have too many pages');
@@ -595,6 +595,7 @@ export class Merger {
       pageDrops: PAGE_DROPS,
       rules: new InputRules(reader, leaves, findings),
       objects: { room: maxMergedObjects - (2 + this.written), limit: maxMergedObjects },
+      inherited,
       intent: facts.breaks === undefined && facts.intent !== undefined ? { value: facts.intent, rules: new InputRules(reader, leaves, intentFindings) } : undefined,
     });
     if (copied.intent !== undefined) findings.absorb(intentFindings);

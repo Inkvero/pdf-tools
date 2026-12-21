@@ -130,6 +130,33 @@ describe('the merger', () => {
     }
   });
 
+  it('writes a /Resources dictionary a node of the page tree holds once, referred to from each page below it', async () => {
+    // A registration form whose page tree holds the resources itself, with a long note in them, and its pages none.
+    const note = `How to fill in this form: ${'Fill in every field in capital letters. '.repeat(250)}`;
+    const form = (pages: number): Uint8Array =>
+      buildPdf({
+        objects: [
+          { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+          { num: 2, body: `<< /Type /Pages /Kids [${Array.from({ length: pages }, (_, i) => `${10 + i} 0 R`).join(' ')}] /Count ${pages} /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> /Properties << /MC0 << /Note (${note}) >> >> >> >>` },
+          { num: 3, body: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>' },
+          { num: 4, dict: '', stream: 'BT /F1 12 Tf 72 700 Td (Registration form) Tj ET\n' },
+          ...Array.from({ length: pages }, (_, i) => ({ num: 10 + i, body: '<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>' })),
+        ],
+      });
+    const ten = await merge([form(10)]);
+    const forty = await merge([form(40)]);
+    const back = await readBack(forty);
+    expect(back.pages).toHaveLength(40);
+    const shared = new Set(back.pages.map((p) => refOf(p.node.get('Resources')).num));
+    expect(shared.size).toBe(1);
+    expect((back.reader.resolve(back.pages[39].node.get('Resources')) as PdfDict).has('Font')).toBe(true);
+    // The note is written once, and each page more adds its page object, its kid and its table entry, not the
+    // resources again (which take about 20,000 bytes as written).
+    expect(text(forty).split(Buffer.from('How to fill in', 'latin1').toString('hex').toUpperCase()).length - 1).toBe(1);
+    expect((forty.length - ten.length) / 30).toBeLessThan(130);
+    checkWithTools(forty, 40);
+  });
+
   it('pads each input with an odd page count with a blank A4 portrait page, with padToEven', async () => {
     const inputs = [invoice('Order 1', 1), invoice('Order 2', 2), invoice('Order 3', 3)];
     const m = new Merger({ padToEven: true });

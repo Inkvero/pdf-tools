@@ -214,8 +214,11 @@ const { bytes, report } = await merge([letter, invoice, terms], { padToEven: tru
 **The merged file.** A `%PDF-1.7` file with a classic cross-reference table and plain objects (no object streams):
 a catalog, one page tree with every page in order, and the objects the pages reach. An object that several inputs
 hold alike (a logo, a font) is kept once. The attributes a page inherits from its page tree (`/Resources`,
-`/MediaBox`, `/CropBox`, `/Rotate`) are written on each page; a page without resources anywhere gets empty ones,
-which readers take as the default. The catalog holds the page tree; `/Lang` when every input has the same one; and,
+`/MediaBox`, `/CropBox`, `/Rotate`) are given on each page: the boxes and the rotation written on it, the resources
+referred to from it. A resource dictionary that a node of the page tree holds itself is written once, as an object
+of its own, and each page below that node refers to it, so that it is not written again for every page. A page
+without resources anywhere gets empty ones, which readers take as the default. Each value of an input is written
+once. The catalog holds the page tree; `/Lang` when every input has the same one; and,
 when the result claims PDF/A-2b, its XMP metadata and output intent ([PDF/A](#pdfa)). There is no Info dictionary
 and no date, and `/ID` is made from the file's own bytes, so the same inputs and options give the same bytes.
 
@@ -288,7 +291,7 @@ A page's keys:
 
 | Key | What `merge` does |
 | --- | --- |
-| `/Type`, `/Parent` (written anew), `/Resources`, `/MediaBox`, `/CropBox`, `/Rotate` (written on each page, inherited or not), `/LastModified`, `/BleedBox`, `/TrimBox`, `/ArtBox`, `/BoxColorInfo`, `/Contents`, `/Group`, `/Annots` (each annotation checked), `/Tabs`, `/UserUnit`, `/VP`, `/Dur`, `/Trans`, `/ID`, `/PZ`, `/TemplateInstantiated` | kept |
+| `/Type`, `/Parent` (written anew), `/Resources`, `/MediaBox`, `/CropBox`, `/Rotate` (given on each page, inherited or not, as **The merged file** above says), `/LastModified`, `/BleedBox`, `/TrimBox`, `/ArtBox`, `/BoxColorInfo`, `/Contents`, `/Group`, `/Annots` (each annotation checked), `/Tabs`, `/UserUnit`, `/VP`, `/Dur`, `/Trans`, `/ID`, `/PZ`, `/TemplateInstantiated` | kept |
 | `/Thumb`, `/B`, `/PieceInfo`, `/Metadata`, `/AF` | left out, reported as page data (page XMP can hold personal data) |
 | `/StructParents` | left out, reported as `structure` |
 | `/AA` | refused, `action` |

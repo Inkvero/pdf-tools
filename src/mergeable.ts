@@ -286,12 +286,82 @@ function toPage(reader: Reader, pages: ReadonlySet<PdfDict>, dest: PdfValue): bo
 /** A named destination: a name or a string. */
 const named = (v: PdfValue): boolean => v instanceof PdfName || v instanceof PdfString;
 
+/** The attributes a page inherits from the nodes of the page tree above it, which the copy writes on each page. */
+export const INHERITED: readonly string[] = ['Resources', 'MediaBox', 'CropBox', 'Rotate'];
+
+/** An inherited attribute where it is given: its value as written there, and the page or node that holds it. */
+export interface Given {
+  value: PdfValue;
+  holder: PageNode;
+}
+
+/**
+ * For each page, and each node of the page tree above one: the attributes of INHERITED, in that order, each as given
+ * on it or on the nearest node above it that gives it (undefined when none does).
+ */
+export type Inheritance = ReadonlyMap<PageNode, readonly (Given | undefined)[]>;
+
+/** Whether `node` gives `key`: it holds it, as a value that is not null and not a reference that leads to nothing. */
+const gives = (reader: Reader, node: PdfDict, key: string): boolean => node.has(key) && reader.resolve(node.get(key)) !== null;
+
+/**
+ * The inherited attributes of every page and of each node above one, worked out once for each node from the node
+ * above it, so that a deep tree costs one look at each node however many pages it has. A step per 1,024 nodes.
+ */
+function* inheritance(reader: Reader, leaves: readonly PageNode[], work: Work): Generator<void, Inheritance, void> {
+  const memo = new Map<PageNode, readonly (Given | undefined)[]>();
+  const none: readonly (Given | undefined)[] = INHERITED.map(() => undefined);
+  const path: PageNode[] = [];
+  let steps = 0;
+  for (const leaf of leaves) {
+    for (let n: PageNode | undefined = leaf; n !== undefined && !memo.has(n); n = n.up) {
+      path.push(n);
+      if ((++steps & 1023) === 0) {
+        work.checkpoint();
+        yield;
+      }
+    }
+    // From the top down: each node's attributes are those above it, with the ones it gives itself in their place.
+    while (path.length > 0) {
+      const n = path.pop()!;
+      const above = n.up === undefined ? none : memo.get(n.up)!;
+      let own: (Given | undefined)[] | undefined;
+      for (let i = 0; i < INHERITED.length; i += 1) {
+        if (gives(reader, n.node, INHERITED[i])) (own ??= above.slice())[i] = { value: n.node.get(INHERITED[i])!, holder: n };
+      }
+      memo.set(n, own ?? above);
+      if ((++steps & 1023) === 0) {
+        work.checkpoint();
+        yield;
+      }
+    }
+  }
+  return memo;
+}
+
+/** Whether a box is four numbers (directly, or each by a reference). */
+function fourNumbers(reader: Reader, v: PdfValue): boolean {
+  const box = reader.resolve(v);
+  return Array.isArray(box) && box.length === 4 && box.every((x) => {
+    const n = reader.resolve(x);
+    return typeof n === 'number' && Number.isFinite(n);
+  });
+}
+
 /**
  * Checks the document as a whole, before its pages are copied, and finds what is left out of it: encryption,
  * damage, signatures, active content, the catalog's entries, the Info dictionary, and each page's entries and
- * media box. Throws for an input outside the form.
+ * media box. Throws for an input outside the form. Gives the findings, and the inherited attributes of the pages for
+ * the copy.
  */
-export function* checkDocument(reader: Reader, analysis: Analysis, catalog: PdfDict, leaves: readonly PageNode[], regular: boolean, work: Work): Generator<void, Findings, void> {
+export function* checkDocument(
+  reader: Reader,
+  analysis: Analysis,
+  catalog: PdfDict,
+  leaves: readonly PageNode[],
+  regular: boolean,
+  work: Work,
+): Generator<void, { findings: Findings; inherited: Inheritance }, void> {
   const { inspection } = analysis;
   // The strings and streams of an encrypted file would be copied still encrypted.
   if (inspection.encrypted) throw new PdfToolsError('ENCRYPTED', 'an encrypted file cannot be merged', { revision: inspection.encrypted.revision });
@@ -305,7 +375,13 @@ export function* checkDocument(reader: Reader, analysis: Analysis, catalog: PdfD
   if (root !== undefined) checkDefinition(reader, root);
   if (repeatedKey(catalog)) throw damaged('more than one reading');
   const nodes = new Set<PageNode>();
-  for (const leaf of leaves) for (let n: PageNode | undefined = leaf; n && !nodes.has(n); n = n.up) nodes.add(n);
+  let walked = 0;
+  for (const leaf of leaves) {
+    for (let n: PageNode | undefined = leaf; n && !nodes.has(n); n = n.up) {
+      nodes.add(n);
+      if ((++walked & 4095) === 0) yield;
+    }
+  }
   for (const n of nodes) {
     yield;
     if (n.via instanceof PdfRef) {
@@ -362,6 +438,7 @@ export function* checkDocument(reader: Reader, analysis: Analysis, catalog: PdfD
   }
   if (reader.resolve(reader.trailer.Info) instanceof PdfDict) findings.add('document-info', 'document-level');
 
+  const inherited = yield* inheritance(reader, leaves, work);
   for (const leaf of leaves) {
     yield;
     const page = leaf.node;
@@ -373,14 +450,10 @@ export function* checkDocument(reader: Reader, analysis: Analysis, catalog: PdfD
       if (rule.do === 'drop') findings.add(rule.kind, rule.reason);
     }
     // The media box in force: the nearest one on the page or above it, four numbers.
-    let box: PdfValue | undefined;
-    for (let n: PageNode | undefined = leaf; n && box === undefined; n = n.up) {
-      const b = reader.resolve(n.node.get('MediaBox'));
-      if (b !== null) box = b;
-    }
-    if (!Array.isArray(box) || box.length !== 4 || !box.every((x) => typeof reader.resolve(x) === 'number' && Number.isFinite(reader.resolve(x)))) throw damaged('no media box');
+    const mediaBox = inherited.get(leaf)![1];
+    if (mediaBox === undefined || !fourNumbers(reader, mediaBox.value)) throw damaged('no media box');
   }
-  return findings;
+  return { findings, inherited };
 }
 
 /**

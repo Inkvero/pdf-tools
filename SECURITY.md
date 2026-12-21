@@ -161,7 +161,9 @@ narrow; everything else is refused. What it reads, what it refuses and what it w
   as hex strings, numbers as the shortest decimal that reads back as the same value, never with an exponent,
   plain objects without object streams, a classic cross-reference table, and each stream's data as stored (never
   decoded or encoded again) to the length its `/Length` gives, with that `/Length` written as a number. No date, no randomness: the same inputs give the
-  same bytes. Content streams, fonts and images are copied without being parsed or checked.
+  same bytes. Content streams, fonts and images are copied without being parsed or checked. No value of an input is
+  written twice: a resource dictionary that the page tree holds is written once and referred to from each page
+  below it.
 - **Limits.** Besides each input's `Limits`, `MergeLimits` bound the merged file: 2,000 inputs, 20,000 pages,
   2,000,000 objects and 500,000,000 bytes by default, each checked before the work that would pass it; for
   `createMerger`, on the inputs present. `merge` counts after each input only what no later input can take away (the
