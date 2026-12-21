@@ -1,12 +1,12 @@
 # API reference
 
 ```ts
-import { open, inspect, readPageImage, merge, defaultLimits, PdfToolsError } from '@inkvero/pdf-tools';
+import { open, inspect, readPageImage, merge, createMerger, defaultLimits, PdfToolsError } from '@inkvero/pdf-tools';
 import type {
   PdfDoc, Inspection, Metadata, EInvoiceClaim, EmbeddedFiles, EmbeddedFile, XmlCheck, OpenOptions, Limits,
   ActiveKind, ActiveCounts, PageSize, InfoField, PdfToolsErrorCode, PdfToolsErrorDetails,
   PageImage, PageImageOptions, PageImageRefusal, PageImageDetail, PageImageMaskFilter,
-  MergeOptions, MergeResult, MergeReport, MergeLimits,
+  MergeOptions, MergeResult, MergeReport, MergeLimits, Merger,
 } from '@inkvero/pdf-tools';
 ```
 
@@ -399,25 +399,93 @@ carried.
 
 | Limit | Default | Checked |
 | --- | --- | --- |
-| `maxInputs` | 2 000 | inputs of one call, before any is read |
+| `maxInputs` | 2 000 | inputs of one call of `merge`, before any is read; inputs a merger holds at once, before an add reads its input |
 | `maxMergedPages` | 20 000 | pages of the merged file, blank pages included, before an input's pages are copied |
 | `maxMergedObjects` | 2 000 000 | objects of the merged file, its catalog and page tree included, as an input's objects are copied |
 | `maxMergedBytes` | 500 000 000 | bytes of the merged file, before an input's objects are kept (the length is known exactly then) |
 
 Each is a whole number of at least 0. Past one, the call rejects with `LIMIT_EXCEEDED`, `details.limit` naming it,
-`details.value` its value and `details.input` the input that would pass it (none for `maxInputs`).
+`details.value` its value and, for `merge`, `details.input` the input that would pass it (none for `maxInputs`). For
+`createMerger` they count the inputs present: taking an input out makes room again.
 
 ### Errors of `merge`
 
 An error about one input (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIMIT_EXCEEDED`,
 `NOT_MERGEABLE`) names it in `details.input`, counted from 0. `TIMEOUT`, `ABORTED`, `INVALID_ARGUMENT` and
-`INTERNAL` do not.
+`INTERNAL` do not. A merger's `add` rejects with the same codes, without `details.input`: the input is the one it was
+given.
 
 `NOT_MERGEABLE` means an input holds something outside the accepted form. `details.reason` is one of:
 `'signature'`, `'form'`, `'active-content'`, `'action'`, `'optional-content'`, `'attachment'`,
 `'page-tree-reference'`, `'catalog-key'`, `'page-key'`. Where a key of the tables above is refused,
 `details.key` names it (for example `'OCProperties'`); a key in no table is refused without being named, since
 error details never hold text from the file.
+
+## `createMerger(options?): Merger`
+
+The merge of `merge`, one input at a time: each input is read and copied when it is added, and its buffer is let go
+then, so the caller need not hold every input until the end; the exact length of the file is known after every
+step; and an input can be taken out again, leaving no trace of it in the file. For a print job that must stay under
+a size, for example:
+
+```ts
+const m = createMerger({ padToEven: true });
+for (const letter of letters) {
+  const { id } = await m.add(letter);
+  if (m.size > 50_000_000) {
+    m.remove(id); // the file is now the one a merger that never had this letter writes
+    break;
+  }
+}
+const { bytes, pdfa, report } = await m.finish();
+```
+
+```ts
+function createMerger(options?: Omit<MergeOptions, 'signal' | 'timeoutMs'>): Merger;
+interface Merger {
+  add(bytes: Uint8Array, call?: { signal?: AbortSignal; timeoutMs?: number }): Promise<{ id: number; pages: number; padded: boolean }>;
+  remove(id: number): void;
+  readonly size: number;
+  readonly pages: number;
+  finish(call?: { signal?: AbortSignal; timeoutMs?: number }): Promise<MergeResult>;
+}
+```
+
+- `options`: those of `merge` without `signal` and `timeoutMs` (`padToEven`, `pdfa`, `limits`), checked as `merge`
+  checks them. An invalid one throws `INVALID_ARGUMENT` at once; `signal` and `timeoutMs` are unknown keys here, since
+  each call has its own.
+- `add(bytes, call?)`: reads one input as `merge` reads each (under its `Limits`, against the accepted form and the
+  limits of the merged file), copies what its pages reach, and resolves to `{ id, pages, padded }`: an id this
+  merger never gives again, the input's pages without padding, and whether a blank page follows it. The bytes are
+  copied when the call starts; the merger keeps no reference to them and nothing it keeps is a view of them (it keeps
+  objects written anew and copies of their stream data). `call.signal` and `call.timeoutMs` bound this call
+  (`limits.timeoutMs` when `timeoutMs` is not given). An add that rejects, for any reason (an input refused, a limit,
+  the time limit, an abort, a bad argument), leaves the merger as it was: the same `size`, `pages` and file.
+- `remove(id)`: takes the input out, at once: its pages, and every object no other input present uses, are not in
+  the file. An object it shares with others (a logo) stays, and the file is byte for byte the one a merger that never
+  had the input writes, with the PDF/A decision, `/Lang` and the report made from the inputs present (an input that
+  kept the file from claiming PDF/A-2b no longer does once it is out). An id the merger does not hold (never given,
+  or taken out already) throws `INVALID_ARGUMENT` with `details.path` `'id'`.
+- `size`: the exact length in bytes of the file `finish` would give now, after every add and every remove, PDF/A
+  objects included as the inputs present decide them; 0 with no input. Each add and remove keeps it up to date, so
+  reading it costs nothing.
+- `pages`: the pages of the file now, blank pages included.
+- `finish(call?)`: writes the file of the inputs present, in the order they were added, and resolves to a
+  `MergeResult` as `merge` gives it: `report.inputs` lists the inputs present, in that order, and `pdfaInput` counts
+  among them. With no input it rejects with `INVALID_ARGUMENT`, as `merge([])` does, and the merger takes more
+  inputs. **One input is written as a merged file** (padding, what is left out, the PDF/A rule): only `merge` gives a
+  single input back unchanged. A finish that rejects leaves the merger as it was; after one that resolves the merger
+  takes no more calls, and `size` and `pages` keep the values of the file it gave.
+- **One call at a time.** A call made while an `add` or a `finish` runs, and any call after a `finish` that resolved,
+  is refused with `INVALID_ARGUMENT` and `details.path` `'merger'`: `add` and `finish` reject, `remove` throws. While a
+  call runs, `size` and `pages` give the state before it.
+- **Limits.** Those of `MergeLimits` count the inputs present: `maxInputs` the inputs the merger holds at once, the
+  others the file as it would be with the input being added. Taking an input out makes room again.
+- **Time.** Each add and the finish work in short steps, as `merge` does. `remove` runs at once; its work is bounded
+  by the objects of the input and of a few others, not by the whole file.
+
+`merge(inputs, options)` with two inputs or more gives the bytes, the claim and the report of a merger given the same
+inputs in order and finished.
 
 ## `PdfDoc`
 

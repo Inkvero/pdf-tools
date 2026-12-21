@@ -131,6 +131,27 @@ input decided it. The limits of the merged file (`maxInputs`, `maxMergedPages`, 
 `maxMergedBytes`), the PDF/A rule and the whole accepted form are in
 [docs/api.md](docs/api.md#mergeinputs-options-promisemergeresult).
 
+`createMerger(options?)` does the same merge one input at a time: each input is copied when it is added and its
+buffer let go, `size` is the exact length of the file after every step, and an input can be taken out again, after
+which the file is byte for byte the one it would have been without it:
+
+```ts
+import { createMerger } from '@inkvero/pdf-tools';
+
+const m = createMerger({ padToEven: true });
+for (const letter of letters) {
+  const { id } = await m.add(letter);
+  if (m.size > 50_000_000) {
+    m.remove(id); // its pages, and what no other letter uses, are gone
+    break;
+  }
+}
+const { bytes, report } = await m.finish();
+```
+
+Unlike `merge`, a merger with one input writes it as a merged file; see
+[docs/api.md](docs/api.md#createmergeroptions-merger).
+
 ## Active content
 
 Each count is the number of dictionaries of that kind found in the file:
@@ -390,7 +411,7 @@ Every failure is a `PdfToolsError` with a `code` and bounded `details` (numbers 
 | `ENCRYPTED`, `WRONG_PASSWORD`, `UNSUPPORTED_SECURITY` | see above |
 | `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED` | a limit, the time limit or the abort signal |
 | `INVALID_ARGUMENT` | the input is not a `Uint8Array`, or an option is wrong (`details.path` names it) |
-| `NOT_MERGEABLE` | an input of `merge` holds something outside the form a merge accepts (`details.reason` says what) |
+| `NOT_MERGEABLE` | an input of `merge` or of a merger's `add` holds something outside the form a merge accepts (`details.reason` says what) |
 | `INTERNAL` | a defect in this library: please report it |
 
 The library **fails closed** where something could hide, and reads damaged files where nothing can. Nothing

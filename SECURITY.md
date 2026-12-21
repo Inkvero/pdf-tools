@@ -132,7 +132,10 @@ narrow; everything else is refused. What it reads, what it refuses and what it w
 
 - **It reads each input as `open` reads it**, under that input's own `Limits`, and copies what the input's pages
   reach: the pages, their resources, contents, fonts, images and annotations. One input is open at a time; what is
-  kept of it are new bytes and copies of its stream data, never a view of the input.
+  kept of it are new bytes and copies of its stream data, never a view of the input. `createMerger` holds that
+  between its calls for the inputs present, and nothing else of them; `remove` lets go of the stream data of every
+  object no other input uses, and of an input's other bytes with the last of its objects. A merger's file after
+  `remove` is the one it would have been without the input: nothing of the input's own pages or objects is in it.
 - **It refuses** (`NOT_MERGEABLE`, `DAMAGED` or `ENCRYPTED`, with `details.input`) what would change the meaning of
   the result or what other readers would read otherwise: encryption of any kind, signatures, damage (a file that
   needed repair, hidden objects, objects that cannot be decoded or that readers read differently, an irregular
@@ -159,9 +162,9 @@ narrow; everything else is refused. What it reads, what it refuses and what it w
   decoded or encoded again) to the length its `/Length` gives, with that `/Length` written as a number. No date, no randomness: the same inputs give the
   same bytes. Content streams, fonts and images are copied without being parsed or checked.
 - **Limits.** Besides each input's `Limits`, `MergeLimits` bound the merged file: 2,000 inputs, 20,000 pages,
-  2,000,000 objects and 500,000,000 bytes by default, each checked before the work that would pass it. `timeoutMs`
-  bounds the whole call, and `limits.timeoutMs` each input and the writing; the abort signal stops the call at any
-  step. Memory, not measured at these caps: the merged file is held twice at the end (the copied objects and the
+  2,000,000 objects and 500,000,000 bytes by default, each checked before the work that would pass it; for
+  `createMerger`, on the inputs present. `timeoutMs` bounds the whole call, and `limits.timeoutMs` each input and the
+  writing (for a merger, each call's `timeoutMs`); the abort signal stops the call at any step. Memory, not measured at these caps: the merged file is held twice at the end (the copied objects and the
   written file), so about twice `maxMergedBytes` plus one input's reading; lower `maxMergedBytes` for a smaller
   budget. On 500 generated three-page letters sharing a 512 KB logo, the whole merge took about 1.0 s and a peak RSS
   of about 200 MB (Node 26, an Apple-silicon machine), for a 7.1 MB result.
