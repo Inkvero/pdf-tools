@@ -249,19 +249,18 @@ export function* surveyDefinitions(reader: Reader): Generator<void, { linearized
   return { linearized: first !== undefined && first.value instanceof PdfDict && first.value.has('Linearized'), hidden };
 }
 
-/** What `analyse` reads, with the reader and the catalog it read it from, for work that goes on with the file. */
+/** The reader and the catalog `analyse` read the file with, for work that goes on with the file. */
 export interface Reading {
-  analysis: Analysis;
   reader: Reader;
   catalog: PdfDict;
 }
 
-export function* analyse(snapshot: OptionsSnapshot, work: Work): Generator<void, Analysis, void> {
-  return (yield* analyseWith(snapshot, work)).analysis;
-}
-
-/** `analyse`, with the reader and the catalog (the same steps). */
-export function* analyseWith(snapshot: OptionsSnapshot, work: Work): Generator<void, Reading, void> {
+/**
+ * Reads the whole file into an `Analysis`. With `reading`, the reader and the catalog are put in it when the analysis
+ * is complete. (One generator, not one that hands on to another: each step of the reading passes every generator
+ * between it and `drive`, so a further one would make every reading slower.)
+ */
+export function* analyse(snapshot: OptionsSnapshot, work: Work, reading?: Partial<Reading>): Generator<void, Analysis, void> {
   const { reader, version: headerVersion } = yield* readStructure(snapshot.bytes, work);
   // Encryption, before any object stream is read.
   const encrypted = reader.openEncryption(snapshot.password);
@@ -325,5 +324,9 @@ export function* analyseWith(snapshot: OptionsSnapshot, work: Work): Generator<v
   // The e-invoice declaration is read from the packet's own bytes (see xmp.ts); the metadata fields above read the
   // packet as 0.1.0 did.
   const eInvoice = yield* eInvoiceClaim(packet?.bytes ?? null, () => work.checkpoint());
-  return { analysis: { inspection, metadata: { info: info.values, xmp, eInvoice }, embeddedFiles }, reader, catalog };
+  if (reading !== undefined) {
+    reading.reader = reader;
+    reading.catalog = catalog;
+  }
+  return { inspection, metadata: { info: info.values, xmp, eInvoice }, embeddedFiles };
 }

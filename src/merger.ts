@@ -38,7 +38,7 @@
 // kept.
 
 import { createHash } from 'node:crypto';
-import { analyseWith, readPages, type PageNode } from './document.ts';
+import { analyse, readPages, type PageNode, type Reading } from './document.ts';
 import { copyInput, ROOT, type Chunk, type CopiedInput, type KeptIndex } from './copy.ts';
 import { damaged, limitError, PdfToolsError, reported } from './errors.ts';
 import { foldPdfa, NO_FACTS, readClaims, readLang, readPdfaFacts, startPdfa, XMP_DICT, XMP_PACKET, type PdfaFacts, type PdfaState } from './merge-pdfa.ts';
@@ -533,7 +533,10 @@ export class Merger {
   }
 
   private *read(snapshot: OptionsSnapshot, work: Work): Generator<void, { copied: CopiedInput; findings: Findings; measured: Measured }, void> {
-    const { analysis, reader, catalog } = yield* analyseWith(snapshot, work);
+    const reading: Partial<Reading> = {};
+    const analysis = yield* analyse(snapshot, work, reading);
+    const { reader, catalog } = reading;
+    if (reader === undefined || catalog === undefined) throw internal('reading');
     const leaves: PageNode[] = [];
     const { regular } = yield* readPages(reader, catalog, 0, leaves);
     const findings = yield* checkDocument(reader, analysis, catalog, leaves, regular, work);
