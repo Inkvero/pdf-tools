@@ -217,7 +217,8 @@ hold alike (a logo, a font) is kept once. The attributes a page inherits from it
 `/MediaBox`, `/CropBox`, `/Rotate`) are given on each page: the boxes and the rotation written on it, the resources
 referred to from it. A resource dictionary that a node of the page tree holds itself is written once, as an object
 of its own, and each page below that node refers to it, so that it is not written again for every page. A page
-without resources anywhere gets empty ones, which readers take as the default. Each value of an input is written
+without resources anywhere gets empty ones, which readers take as the default. Boxes and a rotation that a node of
+the page tree holds are therefore written again on each page below it; every other value of an input is written
 once. The catalog holds the page tree; `/Lang` when every input has the same one; and,
 when the result claims PDF/A-2b, its XMP metadata and output intent ([PDF/A](#pdfa)). There is no Info dictionary
 and no date, and `/ID` is made from the file's own bytes, so the same inputs and options give the same bytes.
@@ -225,8 +226,10 @@ and no date, and `/ID` is made from the file's own bytes, so the same inputs and
 **One input** is checked as every input is, then given back byte for byte: no padding, nothing left out (earlier
 revisions of an updated file included), with `report.inputs[0].unchanged` set, `pdfa` `null` and
 `report.pdfaReason` `'unchanged'` (the file keeps whatever claim it makes itself). Its copy is made to check it,
-under the limits of the merged file as a merged file of that input alone (which can be larger than the input: its
-strings are written as hex strings), and `maxMergedBytes` is checked against the input itself too.
+under the limits of the merged file as a merged file of that input alone, and `maxMergedBytes` is checked against the
+input itself too. That copy can be larger than the input (its strings are written as hex strings), so with a
+`maxMergedBytes` between the two lengths the input is refused with `LIMIT_EXCEEDED`, although the file it would give
+back is within the limit. The default limits (inputs of at most 20 MB, a merged file of 500 MB) cannot reach this.
 
 **Time.** Each input is read and copied in short steps, with the event loop given a turn at least every few
 milliseconds; each loop over an input's objects and over the merged file checks the time limit and the abort
@@ -436,7 +439,8 @@ each input `merge` counts only what no later input can take away: the file witho
 `/Lang`. That part only grows from one input to the next, so a merge refused part way would be refused for its
 finished file too. When the inputs are all in, the finished file is checked, PDF/A objects and `/Lang` included,
 before it is written; a refusal then names no input. So `merge` refuses a merge exactly when its finished file is
-over a limit.
+over a limit (one input alone is checked through its copy, as [`merge`](#mergeinputs-options-promisemergeresult)
+says under "One input").
 
 **What a merger counts.** For `createMerger` the limits count the inputs present and the file as it stands after
 each add, PDF/A objects and `/Lang` included, which is what `size` gives: an add is refused when the file with it

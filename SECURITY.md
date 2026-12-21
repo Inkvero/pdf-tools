@@ -162,14 +162,16 @@ narrow; everything else is refused. What it reads, what it refuses and what it w
   as hex strings, numbers as the shortest decimal that reads back as the same value, never with an exponent,
   plain objects without object streams, a classic cross-reference table, and each stream's data as stored (never
   decoded or encoded again) to the length its `/Length` gives, with that `/Length` written as a number. No date, no randomness: the same inputs give the
-  same bytes. Content streams, fonts and images are copied without being parsed or checked. No value of an input is
-  written twice: a resource dictionary that the page tree holds is written once and referred to from each page
-  below it.
+  same bytes. Content streams, fonts and images are copied without being parsed or checked. A value of an input is
+  written once, except boxes and a rotation that a node of the page tree holds, which are repeated on each page below
+  it; a resource dictionary that the page tree holds is written once and referred to from each page below it.
 - **Limits.** Besides each input's `Limits`, `MergeLimits` bound the merged file: 2,000 inputs, 20,000 pages,
   2,000,000 objects and 500,000,000 bytes by default, each checked before the work that would pass it: the objects
   and bytes as each object an input's pages reach is kept, so that the copy of an input far over a limit stops early,
   and again exactly once the input is copied; for `createMerger`, on the inputs present. One input given back by
-  `merge` is checked as a merged file of it alone would be. `merge` counts after each input only what no later input can take away (the
+  `merge` is checked as a merged file of it alone would be; that copy can be larger than the input (strings written as
+  hex), so a `maxMergedBytes` between the two lengths refuses an input that would come back within it (the default
+  limits cannot reach this). `merge` counts after each input only what no later input can take away (the
   file without its PDF/A objects and `/Lang`) and checks the finished file before writing it, so it refuses a merge
   exactly when the finished file is over a limit. `timeoutMs` bounds the whole call, and `limits.timeoutMs` each
   input and the writing (for a merger, each call's `timeoutMs`); the abort signal stops the call at any step.
