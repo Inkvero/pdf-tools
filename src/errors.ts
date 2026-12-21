@@ -22,7 +22,7 @@ export type PdfToolsErrorCode =
   | 'ABORTED'
   /** The arguments are not valid; `details.path` names the one at fault. */
   | 'INVALID_ARGUMENT'
-  /** An input of `merge` holds something outside the form a merge accepts; `details.input` names it and `details.reason` says what. */
+  /** An input of `merge` or of a merger's `add` holds something outside the form a merge accepts; `details.reason` says what, and for `merge` `details.input` names the input. */
   | 'NOT_MERGEABLE'
   /** A defect in this library or a dependency, not a problem with the input: please report it. */
   | 'INTERNAL';

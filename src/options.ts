@@ -240,19 +240,20 @@ export interface MergeSnapshot {
 }
 
 const MERGE_KEYS = ['padToEven', 'pdfa', 'limits', 'signal', 'timeoutMs'];
+const MERGER_KEYS = ['padToEven', 'pdfa', 'limits'];
 
-/**
- * Reads and checks the arguments of `merge`: the options first, then the inputs (an array of at least one and at
- * most `maxInputs`, each a `Uint8Array`).
- */
-export function readMergeArguments(inputs: unknown, options: unknown): MergeSnapshot {
+/** The options of `createMerger`, each read once: those of `merge` without the call's signal and time limit. */
+export type MergerSnapshot = Omit<MergeSnapshot, 'inputs' | 'signal' | 'timeoutMs'>;
+
+/** Reads and checks the options of `merge` (with `keys` MERGE_KEYS) or of `createMerger` (MERGER_KEYS). */
+function readMergeOptions(options: unknown, keys: string[]): Omit<MergeSnapshot, 'inputs'> {
   let limits: Limits = { ...DEFAULT_LIMITS };
   let merge: MergeLimits = { ...DEFAULT_MERGE_LIMITS };
   let padToEven = false;
   let pdfa: 'keep' | 'drop' = 'keep';
   let signal: AbortSignal | undefined;
   let timeoutMs: number | undefined;
-  const o = readOptions(options, MERGE_KEYS);
+  const o = readOptions(options, keys);
   if (o !== undefined) {
     const pad = read('options.padToEven', () => o.padToEven);
     if (pad !== undefined && typeof pad !== 'boolean') throw invalid('options.padToEven', 'must be a boolean');
@@ -261,11 +262,28 @@ export function readMergeArguments(inputs: unknown, options: unknown): MergeSnap
     if (claim !== undefined && claim !== 'keep' && claim !== 'drop') throw invalid('options.pdfa', "must be 'keep' or 'drop'");
     if (claim !== undefined) pdfa = claim;
     ({ limits, merge } = readMergeLimits(read('options.limits', () => o.limits)));
-    const t = read('options.timeoutMs', () => o.timeoutMs);
-    if (t !== undefined && (typeof t !== 'number' || !Number.isSafeInteger(t) || t < 1)) throw invalid('options.timeoutMs', 'must be a whole number of at least 1');
-    timeoutMs = t;
-    signal = readSignal(read('options.signal', () => o.signal));
+    if (keys.includes('timeoutMs')) {
+      const t = read('options.timeoutMs', () => o.timeoutMs);
+      if (t !== undefined && (typeof t !== 'number' || !Number.isSafeInteger(t) || t < 1)) throw invalid('options.timeoutMs', 'must be a whole number of at least 1');
+      timeoutMs = t;
+      signal = readSignal(read('options.signal', () => o.signal));
+    }
   }
+  return { limits, merge, padToEven, pdfa, signal, timeoutMs };
+}
+
+/** Reads and checks the options of `createMerger`. */
+export function readMergerOptions(options: unknown): MergerSnapshot {
+  const { limits, merge, padToEven, pdfa } = readMergeOptions(options, MERGER_KEYS);
+  return { limits, merge, padToEven, pdfa };
+}
+
+/**
+ * Reads and checks the arguments of `merge`: the options first, then the inputs (an array of at least one and at
+ * most `maxInputs`, each a `Uint8Array`).
+ */
+export function readMergeArguments(inputs: unknown, options: unknown): MergeSnapshot {
+  const { limits, merge, padToEven, pdfa, signal, timeoutMs } = readMergeOptions(options, MERGE_KEYS);
   const list = read('inputs', () => (Array.isArray(inputs) ? Array.from(inputs as unknown[]) : undefined));
   if (list === undefined) throw invalid('inputs', 'must be an array of Uint8Array');
   if (list.length === 0) throw invalid('inputs', 'must hold at least one input');

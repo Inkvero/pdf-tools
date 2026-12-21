@@ -398,6 +398,38 @@ export interface MergeResult {
   report: MergeReport;
 }
 
+/**
+ * A merged file built one input at a time (`createMerger`): inputs are added and taken out again, with the exact
+ * length of the file known after each step, and the file is written by `finish`. One call at a time: a call made
+ * while another runs, and any call after `finish` has resolved, rejects (or, for `remove`, throws) with
+ * `PdfToolsError('INVALID_ARGUMENT')`.
+ */
+export interface Merger {
+  /**
+   * Reads one input as `merge` reads each, checks it against the same accepted form and limits, and copies what its
+   * pages reach; the merger keeps no reference to `bytes`. Resolves to the input's id (never given again by this
+   * merger), its pages without padding, and whether a blank page follows it. An add that rejects, for any reason,
+   * leaves the merger as it was. `signal` and `timeoutMs` bound this call.
+   */
+  add(bytes: Uint8Array, call?: { signal?: AbortSignal; timeoutMs?: number }): Promise<{ id: number; pages: number; padded: boolean }>;
+  /**
+   * Takes an input out: its pages, and every object no other input uses, are not in the file; the file is then the
+   * one a merger that never had the input would write. Throws `INVALID_ARGUMENT` for an id the merger does not hold.
+   */
+  remove(id: number): void;
+  /** The exact length in bytes that `finish` would give now: 0 with no input; after `finish`, that of the file it gave. */
+  readonly size: number;
+  /** The pages of the file now, blank pages included; after `finish`, those of the file it gave. */
+  readonly pages: number;
+  /**
+   * Writes the merged file of the inputs present, in the order they were added, with the report of `merge` for them.
+   * Rejects with `INVALID_ARGUMENT` when the merger holds no input. One input is written as a merged file of one
+   * input: only `merge` gives a single input back unchanged. A finish that rejects leaves the merger as it was;
+   * after one that resolves, the merger takes no more calls.
+   */
+  finish(call?: { signal?: AbortSignal; timeoutMs?: number }): Promise<MergeResult>;
+}
+
 /** The options of `readPageImage`: those of `open` without `password` (an encrypted file is refused, not opened), and the page. */
 export interface PageImageOptions {
   /** Changes to the default limits. */

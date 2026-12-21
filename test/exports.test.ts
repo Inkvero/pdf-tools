@@ -12,9 +12,9 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 
 /** Every name the public entry exports, values and types, as the published declaration file has it. */
 const PUBLIC = [
-  'ActiveCounts', 'ActiveKind', 'EInvoiceClaim', 'EmbeddedFile', 'EmbeddedFiles', 'InfoField', 'Inspection', 'Limits', 'MergeLimits', 'MergeOptions', 'MergeReport', 'MergeResult', 'Metadata',
+  'ActiveCounts', 'ActiveKind', 'EInvoiceClaim', 'EmbeddedFile', 'EmbeddedFiles', 'InfoField', 'Inspection', 'Limits', 'MergeLimits', 'MergeOptions', 'MergeReport', 'MergeResult', 'Merger', 'Metadata',
   'OpenOptions', 'PageImage', 'PageImageDetail', 'PageImageMaskFilter', 'PageImageOptions', 'PageImageRefusal', 'PageSize', 'PdfDoc', 'PdfToolsError', 'PdfToolsErrorCode', 'PdfToolsErrorDetails',
-  'XmlCheck', 'defaultLimits', 'inspect', 'merge', 'open', 'readPageImage',
+  'XmlCheck', 'createMerger', 'defaultLimits', 'inspect', 'merge', 'open', 'readPageImage',
 ];
 
 /** The exported names of a bundled declaration file; an export of an unknown form fails the test. */
@@ -55,7 +55,7 @@ describe('the public entry', () => {
   });
 
   it('exports exactly these values at run time', () => {
-    expect(Object.keys(entry).sort()).toEqual(['PdfToolsError', 'defaultLimits', 'inspect', 'merge', 'open', 'readPageImage']);
+    expect(Object.keys(entry).sort()).toEqual(['PdfToolsError', 'createMerger', 'defaultLimits', 'inspect', 'merge', 'open', 'readPageImage']);
   });
 
   it('declares exactly these names in the published declarations', () => {
