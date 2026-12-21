@@ -12,9 +12,10 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 
 /** Every name the public entry exports, values and types, as the published declaration file has it. */
 const PUBLIC = [
-  'ActiveCounts', 'ActiveKind', 'EInvoiceClaim', 'EmbeddedFile', 'EmbeddedFiles', 'InfoField', 'Inspection', 'Limits', 'MergeLimits', 'MergeOptions', 'MergeReport', 'MergeResult', 'Merger', 'Metadata',
+  'ActiveCounts', 'ActiveKind', 'EInvoiceClaim', 'EmbeddedFile', 'EmbeddedFiles', 'InfoField', 'Inspection', 'Limits',
+  'MergeClaim', 'MergeDrop', 'MergeDropKind', 'MergeDropReason', 'MergeInputReport', 'MergeLimits', 'MergeOptions', 'MergePdfaReason', 'MergeReport', 'MergeResult', 'Merger', 'Metadata',
   'OpenOptions', 'PageImage', 'PageImageDetail', 'PageImageMaskFilter', 'PageImageOptions', 'PageImageRefusal', 'PageSize', 'PdfDoc', 'PdfToolsError', 'PdfToolsErrorCode', 'PdfToolsErrorDetails',
-  'XmlCheck', 'createMerger', 'defaultLimits', 'inspect', 'merge', 'open', 'readPageImage',
+  'XmlCheck', 'createMerger', 'defaultLimits', 'defaultMergeLimits', 'inspect', 'merge', 'open', 'readPageImage',
 ];
 
 /** The exported names of a bundled declaration file; an export of an unknown form fails the test. */
@@ -55,7 +56,12 @@ describe('the public entry', () => {
   });
 
   it('exports exactly these values at run time', () => {
-    expect(Object.keys(entry).sort()).toEqual(['PdfToolsError', 'createMerger', 'defaultLimits', 'inspect', 'merge', 'open', 'readPageImage']);
+    expect(Object.keys(entry).sort()).toEqual(['PdfToolsError', 'createMerger', 'defaultLimits', 'defaultMergeLimits', 'inspect', 'merge', 'open', 'readPageImage']);
+  });
+
+  it('exports the default limits of a merged file as a frozen object', () => {
+    expect(entry.defaultMergeLimits).toEqual({ maxInputs: 2_000, maxMergedPages: 20_000, maxMergedObjects: 2_000_000, maxMergedBytes: 500_000_000 });
+    expect(Object.isFrozen(entry.defaultMergeLimits)).toBe(true);
   });
 
   it('declares exactly these names in the published declarations', () => {

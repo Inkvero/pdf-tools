@@ -3,9 +3,9 @@
 
 import { analyse, type Analysis } from './document.ts';
 import { reported } from './errors.ts';
-import { DEFAULT_LIMITS, readArguments, readPageImageArguments } from './options.ts';
+import { DEFAULT_LIMITS, DEFAULT_MERGE_LIMITS, readArguments, readPageImageArguments } from './options.ts';
 import { readImagePage } from './page-image.ts';
-import type { EmbeddedFiles, Inspection, Limits, Metadata, OpenOptions, PageImage, PageImageOptions, PdfDoc } from './types.ts';
+import type { EmbeddedFiles, Inspection, Limits, MergeLimits, Metadata, OpenOptions, PageImage, PageImageOptions, PdfDoc } from './types.ts';
 import { drive, Work } from './work.ts';
 
 export { PdfToolsError } from './errors.ts';
@@ -20,7 +20,13 @@ export type {
   InfoField,
   Inspection,
   Limits,
+  MergeClaim,
+  MergeDrop,
+  MergeDropKind,
+  MergeDropReason,
+  MergeInputReport,
   MergeLimits,
+  MergePdfaReason,
   Merger,
   MergeOptions,
   MergeReport,
@@ -39,6 +45,9 @@ export type {
 
 /** The default limits, for untrusted uploads of up to 20 MB. */
 export const defaultLimits: Readonly<Limits> = DEFAULT_LIMITS;
+
+/** The default limits of a merged file (`merge`, `createMerger`). A frozen object. */
+export const defaultMergeLimits: Readonly<MergeLimits> = DEFAULT_MERGE_LIMITS;
 
 class OpenedDoc implements PdfDoc {
   readonly #analysis: Analysis;

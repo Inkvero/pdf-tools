@@ -1,12 +1,13 @@
 # API reference
 
 ```ts
-import { open, inspect, readPageImage, merge, createMerger, defaultLimits, PdfToolsError } from '@inkvero/pdf-tools';
+import { open, inspect, readPageImage, merge, createMerger, defaultLimits, defaultMergeLimits, PdfToolsError } from '@inkvero/pdf-tools';
 import type {
   PdfDoc, Inspection, Metadata, EInvoiceClaim, EmbeddedFiles, EmbeddedFile, XmlCheck, OpenOptions, Limits,
   ActiveKind, ActiveCounts, PageSize, InfoField, PdfToolsErrorCode, PdfToolsErrorDetails,
   PageImage, PageImageOptions, PageImageRefusal, PageImageDetail, PageImageMaskFilter,
-  MergeOptions, MergeResult, MergeReport, MergeLimits, Merger,
+  MergeOptions, MergeResult, MergeReport, MergeInputReport, MergeDrop, MergeDropKind, MergeDropReason, MergeClaim,
+  MergePdfaReason, MergeLimits, Merger,
 } from '@inkvero/pdf-tools';
 ```
 
@@ -348,22 +349,31 @@ interface MergeResult {
   report: MergeReport;
 }
 interface MergeReport {
-  inputs: {
-    pages: number;                              // the input's pages, without padding
-    padded: boolean;                            // a blank page was added after it
-    unchanged: boolean;                         // the only input, given back as it was
-    dropped: { kind: string; reason: string; count: number }[];
-    attachments: (string | null)[];             // the names of its embedded files, none of which is in the result
-    replacedDefinitions: number;                // definitions an incremental update replaced, left behind
-    claims: ('pdf-ua' | 'e-invoice')[];         // claims besides PDF/A its XMP makes, not carried
-  }[];
-  pdfaReason: string | null;                    // why pdfa is null (see PDF/A); null when it is not
+  inputs: MergeInputReport[];                   // one per input, in order
+  pdfaReason: MergePdfaReason | null;           // why pdfa is null (see PDF/A); null when it is not
   pdfaInput: number | null;                     // the input pdfaReason is about
 }
+interface MergeInputReport {
+  pages: number;                                // the input's pages, without padding
+  padded: boolean;                              // a blank page was added after it
+  unchanged: boolean;                           // the only input, given back as it was
+  dropped: MergeDrop[];
+  attachments: (string | null)[];               // the names of its embedded files, none of which is in the result
+  replacedDefinitions: number;                  // definitions an incremental update replaced, left behind
+  claims: MergeClaim[];                         // claims besides PDF/A its XMP makes, not carried
+}
+interface MergeDrop {
+  kind: MergeDropKind;                          // a word of the table below
+  reason: MergeDropReason;                      // 'document-level' | 'structure' | 'page-data' | 'named-destination'
+  count: number;
+}
+type MergeClaim = 'pdf-ua' | 'e-invoice';
+// MergePdfaReason: the words of the table under PDF/A, from 'not-requested' to 'other-condition'.
 ```
 
-`dropped` lists what was left out of the input, by kind, in the order of the table below; `count` is the number of
-entries left out of that kind: one for an entry of the document, one per page or per link for the others.
+Every type named here is exported. `dropped` lists what was left out of the input, by kind, in the order of the
+table below; `count` is the number of entries left out of that kind: one for an entry of the document, one per page
+or per link for the others.
 `attachments` holds each embedded file's `/UF`, else its `/F`, or `null`: text from the file, so treat it as
 untrusted input. `pdfaReason`, `pdfaInput` and `claims` are described under [PDF/A](#pdfa); for one input given back
 as it was, `dropped`, `attachments` and `claims` are empty.
@@ -395,7 +405,7 @@ logical structure is not carried, so the result is not a tagged file; `page-data
 is not needed to show or print it; `named-destination`, a link led to a named destination, and names are not
 carried.
 
-### `MergeLimits`
+### `MergeLimits` and `defaultMergeLimits`
 
 | Limit | Default | Checked |
 | --- | --- | --- |
