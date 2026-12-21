@@ -22,11 +22,20 @@
 // number of lists that hold it. Since an object is numbered only by these lists, and equal objects are written alike
 // whichever input kept one first, a merger without an input writes the same bytes as one that never had it.
 //
+// The exact length of the file is known at every step without numbering anything. The bytes of an object that do not
+// depend on numbers are summed once; what does is the digits of the numbers: those of each object's own number, a
+// sum over 3 to the last number, and those of each reference, which are the digits of its target's number. So each
+// object written keeps how many references lead to it (from the objects written, and from the page tree for a page),
+// each input how many objects are numbered where its walk reaches them and how many references lead to those, and
+// the length is a sum over the inputs: the objects of an input whose numbers all have the same count of digits add
+// that count for each reference to them, and the few inputs whose numbers pass a power of ten are walked. When an
+// input is taken out, an object it numbered that another input reaches is numbered where the next input that
+// reaches it reaches it: each object reached by several inputs keeps the list of them.
+//
 // Each input is checked against the form a merge accepts (mergeable.ts) as it is read and copied, and the limits of
 // the merged file are checked before the work that would pass them: its pages before an input's pages are copied,
 // its objects as they are copied and again, exactly, before they are kept, its bytes before an input's objects are
-// kept. Inputs are only ever added, so the numbers an input's objects get, and so the exact length of the file, are
-// known when it is added.
+// kept.
 
 import { createHash } from 'node:crypto';
 import { analyseWith, readPages, type PageNode } from './document.ts';
@@ -49,7 +58,7 @@ export interface MergerOptions {
   pdfa?: 'keep' | 'drop';
 }
 
-/** What the merged file claims and carries, as the inputs added so far decide it. */
+/** What the merged file claims and carries, as the inputs present decide it. */
 export interface Outcome {
   /** Whether it claims PDF/A-2b. */
   pdfa: boolean;
@@ -92,9 +101,14 @@ interface Input {
   padded: boolean;
   /** Its output intent, copied when it allows the claim: the intent's id, and what it reaches beyond the pages. */
   intent: { root: number; order: Int32Array } | undefined;
-  /** What it brings to the PDF/A decision. */
+  /** What it brings to the PDF/A decision (without the intent's value, which is the input's). */
   facts: PdfaFacts;
   lang: string | null;
+  /** The objects numbered where its walk reaches them (no input before it reaches them), and the references to them. */
+  count: number;
+  refs: number;
+  /** The number of the first of them, as the length was last worked out. */
+  base: number;
 }
 
 const grow = (a: Int32Array<ArrayBuffer>, n: number): Int32Array<ArrayBuffer> => {
@@ -104,29 +118,68 @@ const grow = (a: Int32Array<ArrayBuffer>, n: number): Int32Array<ArrayBuffer> =>
   return next;
 };
 
-/** The objects kept, by id: one chunk per input that added any, and for each object how many inputs reach it. */
+const internal = (reason: string): PdfToolsError => new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason });
+
+/**
+ * The bytes object `k` of `chunk` takes in the merged file besides the digits of numbers: `n 0 obj`'s ` 0 obj` and
+ * its line end, its bytes, ` 0 R` after each reference (and `2`, the page tree's number, for one to the page tree),
+ * its stream data with `stream` and `endstream`, and `endobj` with its line ends.
+ */
+function fixedLength(chunk: Chunk, k: number): number {
+  let length = 15 + chunk.bodyAt[k + 1] - chunk.bodyAt[k];
+  for (let s = chunk.slotAt[k]; s < chunk.slotAt[k + 1]; s += 2) length += chunk.slots[s + 1] === ROOT ? 5 : 4;
+  const data = chunk.data[k];
+  if (data !== undefined) length += 18 + data.length;
+  return length;
+}
+
+/** The objects kept, by id: one chunk per input that added any. */
 class Store implements KeptIndex {
   count = 0;
-  readonly chunks: Chunk[] = [];
-  /** Per id: the chunk that holds it, and the number of inputs whose list holds it. */
+  readonly chunks: (Chunk | undefined)[] = [];
+  /** Per chunk: how many of its objects are still kept. */
+  readonly alive: number[] = [];
+  /** Per id: the chunk that holds it. */
   chunkOf = new Int32Array(1024);
+  /** Per id: how many lists of the inputs present hold it (their pages' and their output intent's). */
   owners = new Int32Array(1024);
+  /** Per id: how many inputs present have pages that reach it; the merged file writes it among the pages' objects when there are any. */
+  pageOwners = new Int32Array(1024);
+  /** Per id, while pages reach it: the input whose walk numbers it, and how many references lead to it (from the page tree for a page). */
+  home = new Int32Array(1024);
+  refs = new Int32Array(1024);
   /** Content key to id. */
   readonly index = new Map<string, number>();
+  /**
+   * For each object the pages of two inputs or more reach: the ids of those inputs, in order, from `head` on (some
+   * may be of inputs taken out since, until the list is tidied).
+   */
+  readonly reachers = new Map<number, { ids: number[]; head: number }>();
 
   find(key: string): number | undefined {
     return this.index.get(key);
   }
 
+  chunk(id: number): Chunk {
+    const chunk = this.chunks[this.chunkOf[id]];
+    if (chunk === undefined) throw internal('released');
+    return chunk;
+  }
+
   /** Takes in an input's objects; no step can fail or be stopped. */
   commit(copied: CopiedInput): void {
     const { chunk } = copied;
-    if (chunk.first !== this.count) throw new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason: 'commit' });
+    if (chunk.first !== this.count) throw internal('commit');
     const end = this.count + chunk.count;
     this.chunkOf = grow(this.chunkOf, end);
     this.owners = grow(this.owners, end);
+    this.pageOwners = grow(this.pageOwners, end);
+    this.home = grow(this.home, end);
+    this.refs = grow(this.refs, end);
+    this.home.fill(-1, this.count, end);
     const c = this.chunks.length;
     this.chunks.push(chunk);
+    this.alive.push(chunk.count);
     for (let k = 0; k < chunk.count; k += 1) {
       this.chunkOf[chunk.first + k] = c;
       const key = chunk.keys[k];
@@ -135,6 +188,22 @@ class Store implements KeptIndex {
     this.count = end;
     for (const id of copied.order) this.owners[id] += 1;
     if (copied.intent) for (const id of copied.intent.order) this.owners[id] += 1;
+  }
+
+  /** One list less holds object `id`; when none does, the object is let go (its stream data, its key, and its chunk with the last of them). */
+  release(id: number): void {
+    this.owners[id] -= 1;
+    if (this.owners[id] > 0) return;
+    const c = this.chunkOf[id];
+    const chunk = this.chunks[c];
+    if (chunk === undefined) throw internal('released');
+    const k = id - chunk.first;
+    chunk.data[k] = undefined;
+    const key = chunk.keys[k];
+    if (key !== undefined && this.index.get(key) === id) this.index.delete(key);
+    chunk.keys[k] = undefined;
+    this.alive[c] -= 1;
+    if (this.alive[c] === 0) this.chunks[c] = undefined;
   }
 }
 
@@ -167,37 +236,41 @@ const trailerText = (size: number, id: string, xrefAt: number): string => `trail
 
 const digits = (n: number): number => (n < 10 ? 1 : n < 100 ? 2 : n < 1000 ? 3 : n < 10000 ? 4 : n < 100000 ? 5 : String(n).length);
 
-/**
- * The layout of a merged file whose catalog is `catalog` bytes, whose objects 3 to `last` take `body` bytes (each
- * `n 0 obj` to `endobj` and its line end) and whose `pages` kids take `kids` bytes (each `n 0 R`): where its
- * cross-reference table starts, and its length.
- */
-function layout(catalog: number, body: number, kids: number, pages: number, last: number): { xrefAt: number; length: number } {
-  const pagesBody = KIDS_OPEN.length + kids + Math.max(0, pages - 1) + KIDS_CLOSE.length + digits(pages) + '>>'.length;
-  const xrefAt = HEADER.length + (digits(1) + 7 + catalog + 8) + (digits(2) + 7 + pagesBody + 8) + body;
-  const entries = last + 1;
-  const length = xrefAt + `xref\n0 ${entries}\n`.length + 20 * entries + trailerText(entries, '0'.repeat(32), xrefAt).length;
-  return { xrefAt, length };
+/** The digits of the numbers 1 to `m`, all together. */
+function digitsUpTo(m: number): number {
+  let total = 0;
+  for (let d = 1, low = 1; low <= m; d += 1, low *= 10) total += d * (Math.min(m, low * 10 - 1) - low + 1);
+  return total;
 }
 
-/** What an input adds to the merged file's numbers and layout, worked out before it is kept. */
+/** What one more input changes, worked out before it is kept. */
+interface Change {
+  /** The input, with the objects numbered where its walk reaches them and the references to them. */
+  input: Input;
+  chunk: Chunk;
+  /** Which of its new objects its pages reach (1), by their place in its chunk; the others are its output intent's. */
+  paged: Uint8Array;
+  /** The references to its new objects, by their place in its chunk. */
+  freshRefs: Int32Array;
+  /** Objects kept before that no page reached, which its pages reach: numbered where its walk reaches them. */
+  joining: Set<number>;
+  /** New references to objects kept before. */
+  refDelta: Map<number, number>;
+  /** New references to objects that inputs before it number, by input. */
+  inputDelta: Map<Input, number>;
+  /** Bytes of the objects that join the pages' objects, besides the digits of numbers. */
+  fixed: number;
+}
+
+/** What an add works out before it is kept: the change, the PDF/A decision with it, and the merged file's objects and length. */
 interface Measured {
-  /** The numbers of its new objects its pages reach, by their place in its chunk (0 for the others). */
-  numbers: Int32Array;
-  /** Numbers for objects kept before that no page reached before (another input's output intent's). */
-  late: Map<number, number>;
-  /** The next number after them. */
-  next: number;
-  body: number;
-  kids: number;
-  /** The PDF/A decision with it. */
+  change: Change;
   pdfa: PdfaState;
-  /** The objects and the length of the merged file with it. */
   objects: number;
   length: number;
 }
 
-/** What the merged file writes after the inputs' objects, as it stands: its catalog, and the PDF/A objects. */
+/** What the merged file writes after the pages' objects, as it stands: its catalog, and the PDF/A objects. */
 interface Tail {
   catalog: string;
   /** The output intent's objects no page reaches, by id, with their numbers, in order. */
@@ -243,19 +316,20 @@ export class Merger {
   private readonly padToEven: boolean;
   private store = new Store();
   private readonly inputs: Input[] = [];
+  private readonly byId = new Map<number, Input>();
   private nextId = 0;
   private busy = false;
   private finished = false;
-  // ---- the numbers and the layout of the merged file as it is now ----
-  /** Per id: the object's number in the merged file. */
-  private numbers = new Int32Array(1024);
-  /** The next number to give (1 is the catalog, 2 the page tree). */
-  private next = 3;
-  private body = 0;
-  private kids = 0;
-  private pageCount = 0;
   private readonly pdfaOption: 'keep' | 'drop';
   private pdfa: PdfaState;
+  // ---- the merged file as it is now ----
+  /** The bytes of the pages' objects besides the digits of numbers. */
+  private fixed = 0;
+  /** The pages' objects (numbered from 3 on). */
+  private written = 0;
+  private pageCount = 0;
+  /** Its exact length. */
+  private length = 0;
 
   constructor(options: MergerOptions = {}) {
     this.limits = readLimits(options.limits);
@@ -265,21 +339,20 @@ export class Merger {
     this.pdfa = startPdfa(this.pdfaOption);
   }
 
-  /** What the merged file claims and carries with the inputs added so far. */
+  /** What the merged file claims and carries with the inputs present. */
   get outcome(): Outcome {
     const { broken, lang } = this.pdfa;
     return { pdfa: broken === undefined && this.pdfa.count > 0, reason: broken?.reason ?? null, input: broken?.input ?? null, lang: lang !== null };
   }
 
-  /** The pages the merged file has now, padding included. */
+  /** The pages the merged file has now, padding included; after a finish that ended, those of the file it wrote. */
   get pages(): number {
     return this.pageCount;
   }
 
-  /** The exact length `finish` would give now. */
+  /** The exact length `finish` would give now (0 with no input); after a finish that ended, that of the file it wrote. */
   get size(): number {
-    const tail = this.tail(this.pdfa, this.inputs[0]?.intent, (id) => this.numbers[id], this.next);
-    return layout(tail.catalog.length, this.body + tail.body, this.kids, this.pageCount, this.next - 1 + tail.count).length;
+    return this.length;
   }
 
   /**
@@ -287,7 +360,7 @@ export class Merger {
    * chunk not yet in the store.
    */
   private objectLength(id: number, numberOf: (id: number) => number, pending?: Chunk): number {
-    const chunk = pending !== undefined && id >= pending.first ? pending : this.store.chunks[this.store.chunkOf[id]];
+    const chunk = pending !== undefined && id >= pending.first ? pending : this.store.chunk(id);
     const k = id - chunk.first;
     let length = chunk.bodyAt[k + 1] - chunk.bodyAt[k];
     for (let s = chunk.slotAt[k]; s < chunk.slotAt[k + 1]; s += 2) length += digits(numberOf(chunk.slots[s + 1])) + 4;
@@ -297,19 +370,19 @@ export class Merger {
   }
 
   /**
-   * What is written after the inputs' objects, numbered from `next`: with the claim, the objects of the first
-   * input's output intent (`intent`) that `numbered` gives no number (0), then the XMP packet. The objects of
-   * `intent` are in the store or in `pending`.
+   * What is written after the pages' objects, numbered from `next`: with the claim, the objects of the first input's
+   * output intent (`intent`) that are not among the pages' objects (`paged`), then the XMP packet. `pageNumber` gives
+   * the number of one of the pages' objects. The objects of `intent` are in the store or in `pending`.
    */
-  private tail(state: PdfaState, intent: Input['intent'], numbered: (id: number) => number, next: number, pending?: Chunk): Tail {
+  private tail(state: PdfaState, intent: Input['intent'], paged: (id: number) => boolean, pageNumber: (id: number) => number, next: number, pending?: Chunk): Tail {
     const lang = state.lang;
     if (state.broken !== undefined || state.count === 0 || intent === undefined) return { catalog: catalogText(undefined, undefined, lang), intent: new Map(), xmp: undefined, count: 0, body: 0 };
     const extra = new Map<number, number>();
     let n = next;
-    for (const id of intent.order) if (numbered(id) === 0 && !extra.has(id)) extra.set(id, n++);
+    for (const id of intent.order) if (!paged(id) && !extra.has(id)) extra.set(id, n++);
     const numberOf = (id: number): number => {
-      const v = id === ROOT ? 2 : numbered(id) || extra.get(id) || 0;
-      if (v === 0) throw new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason: 'slot' });
+      const v = id === ROOT ? 2 : (extra.get(id) ?? (paged(id) ? pageNumber(id) : 0));
+      if (!(v > 0)) throw internal('slot');
       return v;
     };
     let body = 0;
@@ -317,6 +390,72 @@ export class Merger {
     const xmp = n++;
     body += digits(xmp) + 7 + XMP_LENGTH + 8;
     return { catalog: catalogText(xmp, numberOf(intent.root), lang), intent: extra, xmp, count: n - next, body };
+  }
+
+  /**
+   * The objects and the exact length of the merged file: as it is, or with `change` (one more input) and the PDF/A
+   * decision `pdfa` with it. A sum over the inputs, and a walk over those whose numbers pass a power of ten (at most
+   * one per power) and over the PDF/A objects.
+   */
+  private lengthOf(change?: Change, pdfa: PdfaState = this.pdfa): { objects: number; length: number } {
+    const { store } = this;
+    const added = change?.input;
+    const first = change === undefined ? Number.MAX_SAFE_INTEGER : change.chunk.first;
+    if (this.inputs.length === 0 && added === undefined) return { objects: 0, length: 0 };
+    const refsOf = (id: number): number => (id >= first ? change!.freshRefs[id - first] : store.refs[id] + (change?.refDelta.get(id) ?? 0));
+    const numbersHere = (input: Input, id: number): boolean =>
+      input === added ? id >= first || change!.joining.has(id) : store.pageOwners[id] > 0 && store.home[id] === input.id;
+    const paged = (id: number): boolean => (id >= first ? change!.paged[id - first] === 1 : store.pageOwners[id] > 0 || (change?.joining.has(id) ?? false));
+    const homeOf = (id: number): Input => {
+      if (added !== undefined && (id >= first || change!.joining.has(id))) return added;
+      const home = this.byId.get(store.home[id]);
+      if (home === undefined) throw internal('home');
+      return home;
+    };
+    // The digits of every reference to the pages' objects.
+    let refDigits = 0;
+    let number = 3;
+    const walked = new Set<Input>();
+    const sum = (input: Input, refs: number): void => {
+      input.base = number;
+      const { count } = input;
+      if (count === 0) return;
+      const d = digits(number);
+      if (d === digits(number + count - 1)) {
+        refDigits += d * refs;
+      } else {
+        walked.add(input);
+        let n = number;
+        for (const id of input.order) if (numbersHere(input, id)) refDigits += refsOf(id) * digits(n++);
+        if (n !== number + count) throw internal('count');
+      }
+      number += count;
+    };
+    for (const input of this.inputs) sum(input, input.refs);
+    if (change !== undefined) {
+      for (const [input, d] of change.inputDelta) if (!walked.has(input)) refDigits += digits(input.base) * d;
+      sum(change.input, change.input.refs);
+    }
+    const lastPage = number - 1;
+    const pageNumber = (id: number): number => {
+      const home = homeOf(id);
+      let n = home.base;
+      for (const other of home.order) {
+        if (other === id) return n;
+        if (numbersHere(home, other)) n += 1;
+      }
+      throw internal('slot');
+    };
+    const firstInput = this.inputs.length > 0 ? this.inputs[0] : added!;
+    const tail = this.tail(pdfa, firstInput.intent, paged, pageNumber, lastPage + 1, change?.chunk);
+    const pages = this.pageCount + (added?.pages.length ?? 0);
+    const pagesBody = KIDS_OPEN.length + 4 * pages + Math.max(0, pages - 1) + KIDS_CLOSE.length + digits(pages) + '>>'.length;
+    const body = this.fixed + (change?.fixed ?? 0) + digitsUpTo(lastPage) - digitsUpTo(2) + refDigits + tail.body;
+    const xrefAt = HEADER.length + (digits(1) + 7 + tail.catalog.length + 8) + (digits(2) + 7 + pagesBody + 8) + body;
+    const objects = lastPage + tail.count;
+    const entries = objects + 1;
+    const length = xrefAt + `xref\n0 ${entries}\n`.length + 20 * entries + trailerText(entries, '0'.repeat(32), xrefAt).length;
+    return { objects, length };
   }
 
   /**
@@ -334,21 +473,12 @@ export class Merger {
       const snapshot = readArguments(bytes, { limits, signal });
       const work = callWork(snapshot.limits, snapshot.signal, clock);
       work.checkpoint();
-      const { copied, findings, measured, facts, lang } = await drive(this.read(snapshot, work), work);
+      const { copied, findings, measured } = await drive(this.read(snapshot, work), work);
       // (Nothing runs between this check and the end of the commit, so an add either takes effect whole or not.)
       work.abortpoint();
-      this.store.commit(copied);
-      this.numbers = grow(this.numbers, this.store.count);
-      this.numbers.set(measured.numbers, copied.chunk.first);
-      for (const [late, n] of measured.late) this.numbers[late] = n;
-      this.next = measured.next;
-      this.body += measured.body;
-      this.kids += measured.kids;
-      this.pageCount += copied.pages.length;
-      this.pdfa = measured.pdfa;
-      const id = this.nextId++;
-      this.inputs.push({ id, order: copied.order, pages: copied.pages, padded: copied.padded, intent: copied.intent, facts, lang });
-      return { id, pages: copied.pages.length - (copied.padded ? 1 : 0), padded: copied.padded, findings };
+      this.commit(copied, measured);
+      const { input } = measured.change;
+      return { id: input.id, pages: input.pages.length - (input.padded ? 1 : 0), padded: input.padded, findings };
     } catch (error) {
       throw reported(error);
     } finally {
@@ -356,7 +486,7 @@ export class Merger {
     }
   }
 
-  private *read(snapshot: OptionsSnapshot, work: Work): Generator<void, { copied: CopiedInput; findings: Findings; measured: Measured; facts: PdfaFacts; lang: string | null }, void> {
+  private *read(snapshot: OptionsSnapshot, work: Work): Generator<void, { copied: CopiedInput; findings: Findings; measured: Measured }, void> {
     const { analysis, reader, catalog } = yield* analyseWith(snapshot, work);
     const leaves: PageNode[] = [];
     const { regular } = yield* readPages(reader, catalog, 0, leaves);
@@ -372,62 +502,187 @@ export class Merger {
       padToEven: this.padToEven,
       pageDrops: PAGE_DROPS,
       rules: new InputRules(reader, leaves, findings),
-      objects: { room: maxMergedObjects - (this.next - 1), limit: maxMergedObjects },
+      objects: { room: maxMergedObjects - (2 + this.written), limit: maxMergedObjects },
       intent: facts.breaks === undefined ? facts.intent : undefined,
     });
-    if (facts.breaks === undefined && copied.intent === undefined) facts = { ...facts, breaks: 'no-output-intent' };
+    // (The intent's value is the input's: only the copy needs it.)
+    facts = { ...facts, intent: undefined, breaks: facts.breaks === undefined && copied.intent === undefined ? 'no-output-intent' : facts.breaks };
     // A lookup on the way that found an object only by repairing the file.
     if (reader.repaired) throw damaged('repaired file');
     const measured = yield* this.measure(copied, facts, lang, work);
     if (measured.objects > maxMergedObjects) throw limitError('maxMergedObjects', maxMergedObjects, 'the merged file would have too many objects');
     if (measured.length > maxMergedBytes) throw limitError('maxMergedBytes', maxMergedBytes, 'the merged file would be too large');
-    return { copied, findings, measured, facts, lang };
+    return { copied, findings, measured };
   }
 
   /**
-   * The numbers the objects an input's pages reach get, if they have none yet (in the order its walk first reaches
-   * them, after every object numbered before), the PDF/A decision with the input, and the objects and length of
-   * the merged file with it; one step per 4,096 objects numbered and per object measured.
+   * What the input changes: the objects its pages reach that join the pages' objects (its new ones, and those kept
+   * before for an output intent only), the references they add, and with them the PDF/A decision and the merged
+   * file's objects and length. One step per 4,096 objects.
    */
   private *measure(copied: CopiedInput, facts: PdfaFacts, lang: string | null, work: Work): Generator<void, Measured, void> {
+    const { store } = this;
     const { chunk, order, pages } = copied;
     const { first } = chunk;
-    const numbers = new Int32Array(chunk.count);
-    const late = new Map<number, number>();
-    const numbered = (id: number): number => (id >= first ? numbers[id - first] : this.numbers[id] || late.get(id) || 0);
-    const fresh: number[] = [];
-    let next = this.next;
+    const paged = new Uint8Array(chunk.count);
+    const freshRefs = new Int32Array(chunk.count);
+    const joining = new Set<number>();
+    const refDelta = new Map<number, number>();
+    let fixed = 0;
+    let count = 0;
+    const refer = (id: number): void => {
+      if (id >= first) freshRefs[id - first] += 1;
+      else refDelta.set(id, (refDelta.get(id) ?? 0) + 1);
+    };
+    const join = (c: Chunk, k: number): void => {
+      fixed += fixedLength(c, k);
+      for (let s = c.slotAt[k]; s < c.slotAt[k + 1]; s += 2) if (c.slots[s + 1] !== ROOT) refer(c.slots[s + 1]);
+      count += 1;
+    };
     let steps = 0;
     for (const id of order) {
-      if (numbered(id) === 0) {
-        if (id >= first) numbers[id - first] = next;
-        else late.set(id, next);
-        next += 1;
-        fresh.push(id);
+      if (id >= first) {
+        paged[id - first] = 1;
+        join(chunk, id - first);
+      } else if (store.pageOwners[id] === 0) {
+        joining.add(id);
+        join(store.chunk(id), id - store.chunk(id).first);
       }
       if ((++steps & (XREF_STEP - 1)) === 0) {
         work.checkpoint();
         yield;
       }
     }
-    const numberOf = (id: number): number => {
-      const n = id === ROOT ? 2 : numbered(id);
-      if (!(n > 0)) throw new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason: 'slot' });
-      return n;
-    };
-    let body = 0;
-    for (const id of fresh) {
-      body += digits(numberOf(id)) + 7 + this.objectLength(id, numberOf, chunk) + 8;
-      work.checkpoint();
-      yield;
+    // Each page is a kid of the page tree.
+    for (const id of pages) refer(id);
+    let refs = 0;
+    const inputDelta = new Map<Input, number>();
+    for (const id of order) if (id >= first) refs += freshRefs[id - first];
+    for (const [id, d] of refDelta) {
+      if (joining.has(id)) {
+        refs += d;
+        continue;
+      }
+      const home = this.byId.get(store.home[id]);
+      if (home === undefined) throw internal('home');
+      inputDelta.set(home, (inputDelta.get(home) ?? 0) + d);
     }
-    let kids = 0;
-    for (const id of pages) kids += digits(numberOf(id)) + 4;
+    work.checkpoint();
+    yield;
+    const input: Input = { id: this.nextId, order, pages, padded: copied.padded, intent: copied.intent, facts, lang, count, refs, base: 0 };
+    const change: Change = { input, chunk, paged, freshRefs, joining, refDelta, inputDelta, fixed };
     const pdfa = foldPdfa(this.pdfa, facts, lang);
-    const tail = this.tail(pdfa, this.inputs.length === 0 ? copied.intent : this.inputs[0].intent, numbered, next, chunk);
-    const objects = next - 1 + tail.count;
-    const { length } = layout(tail.catalog.length, this.body + body + tail.body, this.kids + kids, this.pageCount + pages.length, objects);
-    return { numbers, late, next, body, kids, pdfa, objects, length };
+    const { objects, length } = this.lengthOf(change, pdfa);
+    return { change, pdfa, objects, length };
+  }
+
+  /** Takes in an input whose change is measured; no step can fail or be stopped. */
+  private commit(copied: CopiedInput, measured: Measured): void {
+    const { store } = this;
+    const { change } = measured;
+    const { input, chunk, freshRefs, joining, refDelta, inputDelta } = change;
+    store.commit(copied);
+    for (const id of input.order) {
+      const before = store.pageOwners[id];
+      store.pageOwners[id] = before + 1;
+      if (id >= chunk.first || joining.has(id)) store.home[id] = input.id;
+      else if (before === 1) store.reachers.set(id, { ids: [store.home[id], input.id], head: 0 });
+      else store.reachers.get(id)!.ids.push(input.id);
+    }
+    store.refs.set(freshRefs, chunk.first);
+    for (const [id, d] of refDelta) store.refs[id] += d;
+    for (const [home, d] of inputDelta) home.refs += d;
+    this.fixed += change.fixed;
+    this.written += input.count;
+    this.pageCount += input.pages.length;
+    this.inputs.push(input);
+    this.byId.set(input.id, input);
+    this.nextId += 1;
+    this.pdfa = measured.pdfa;
+    this.length = measured.length;
+  }
+
+  /**
+   * Takes an input out: its pages, and every object no other input present uses, are gone; what it shares with the
+   * inputs after it is numbered where the first of them reaches it, as in a merger that never had it. Synchronous,
+   * in steps bounded by the input's own objects. An unknown id, or one taken out already, is `INVALID_ARGUMENT`.
+   */
+  remove(id: number): void {
+    if (this.finished) throw finishedError();
+    if (this.busy) throw busyError();
+    const input = typeof id === 'number' ? this.byId.get(id) : undefined;
+    if (input === undefined) throw new PdfToolsError('INVALID_ARGUMENT', 'the merger holds no input with this id', { path: 'id' });
+    try {
+      this.takeOut(input);
+    } catch (error) {
+      throw reported(error);
+    }
+  }
+
+  private takeOut(input: Input): void {
+    const { store } = this;
+    this.byId.delete(input.id);
+    this.inputs.splice(this.inputs.indexOf(input), 1);
+    this.pageCount -= input.pages.length;
+    this.written -= input.count;
+    for (const t of input.order) store.pageOwners[t] -= 1;
+    // What leaves the pages' objects, and what another input now numbers.
+    const leaving: number[] = [];
+    const moving: number[] = [];
+    for (const t of input.order) {
+      if (store.pageOwners[t] === 0) {
+        leaving.push(t);
+      } else if (store.home[t] === input.id) {
+        moving.push(t);
+      } else {
+        // Another input numbers it, and still does; the list of those that reach it is tidied.
+        const list = store.reachers.get(t);
+        if (list === undefined) throw internal('reachers');
+        if (store.pageOwners[t] === 1) store.reachers.delete(t);
+        else if (list.ids.length - list.head > 2 * store.pageOwners[t] + 8) store.reachers.set(t, { ids: list.ids.slice(list.head).filter((i) => this.byId.has(i)), head: 0 });
+      }
+    }
+    // An object that leaves takes its references with it.
+    for (const t of leaving) {
+      const chunk = store.chunk(t);
+      const k = t - chunk.first;
+      this.fixed -= fixedLength(chunk, k);
+      for (let s = chunk.slotAt[k]; s < chunk.slotAt[k + 1]; s += 2) {
+        const u = chunk.slots[s + 1];
+        if (u === ROOT) continue;
+        store.refs[u] -= 1;
+        if (store.pageOwners[u] === 0 || store.home[u] === input.id) continue;
+        const home = this.byId.get(store.home[u]);
+        if (home === undefined) throw internal('home');
+        home.refs -= 1;
+      }
+    }
+    for (const t of leaving) {
+      store.refs[t] = 0;
+      store.home[t] = -1;
+      store.reachers.delete(t);
+    }
+    // An object another input reaches is numbered where the first of them reaches it.
+    for (const t of moving) {
+      const list = store.reachers.get(t);
+      if (list === undefined) throw internal('reachers');
+      while (list.head < list.ids.length && !this.byId.has(list.ids[list.head])) list.head += 1;
+      const home = this.byId.get(list.ids[list.head]);
+      if (home === undefined) throw internal('reachers');
+      store.home[t] = home.id;
+      home.count += 1;
+      home.refs += store.refs[t];
+      this.written += 1;
+      if (store.pageOwners[t] === 1) store.reachers.delete(t);
+    }
+    // Objects no list holds any more are let go.
+    for (const t of input.order) store.release(t);
+    if (input.intent) for (const t of input.intent.order) store.release(t);
+    // The decision and the length, from the inputs that remain.
+    let pdfa = startPdfa(this.pdfaOption);
+    for (const remaining of this.inputs) pdfa = foldPdfa(pdfa, remaining.facts, remaining.lang);
+    this.pdfa = pdfa;
+    this.length = this.lengthOf().length;
   }
 
   /**
@@ -442,16 +697,16 @@ export class Merger {
       const { limits, signal } = readCallOptions(call, this.limits);
       const work = callWork(limits, signal, clock);
       work.checkpoint();
-      if (this.inputs.length === 0) throw new PdfToolsError('INVALID_ARGUMENT', 'nothing was added to the merger', { path: 'merger' });
+      if (this.inputs.length === 0) throw new PdfToolsError('INVALID_ARGUMENT', 'the merger holds no input', { path: 'merger' });
       const bytes = await drive(this.write(work), work);
-      // The length worked out as each input was added is the length written.
-      if (bytes.length !== this.size) throw new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason: 'size' });
+      // The length worked out as inputs were added and taken out is the length written.
+      if (bytes.length !== this.length) throw internal('size');
       work.abortpoint();
       this.finished = true;
       // What the file was written from is not needed any more.
       this.store = new Store();
       this.inputs.length = 0;
-      this.numbers = new Int32Array(0);
+      this.byId.clear();
       return bytes;
     } catch (error) {
       throw reported(error);
@@ -488,7 +743,7 @@ export class Merger {
       }
     }
     // With the claim: the first input's output intent, what of it no page reaches, then the XMP packet.
-    const tail = this.tail(this.pdfa, this.inputs[0].intent, (id) => num[id], next);
+    const tail = this.tail(this.pdfa, this.inputs[0].intent, (id) => num[id] !== 0, (id) => num[id], next);
     for (const [id, n] of tail.intent) {
       num[id] = n;
       byNum[n] = id;
@@ -497,7 +752,7 @@ export class Merger {
     const last = next - 1;
     const numberOf = (id: number): number => {
       const n = id === ROOT ? 2 : num[id];
-      if (n === 0) throw new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason: 'slot' });
+      if (n === 0) throw internal('slot');
       return n;
     };
 
@@ -515,8 +770,10 @@ export class Merger {
       work.checkpoint();
       yield;
     }
-    const { xrefAt, length } = layout(tail.catalog.length, body, kids, pageCount, last);
+    const pagesBody = KIDS_OPEN.length + kids + Math.max(0, pageCount - 1) + KIDS_CLOSE.length + digits(pageCount) + '>>'.length;
+    const xrefAt = HEADER.length + (digits(1) + 7 + tail.catalog.length + 8) + (digits(2) + 7 + pagesBody + 8) + body;
     const entries = last + 1;
+    const length = xrefAt + `xref\n0 ${entries}\n`.length + 20 * entries + trailerText(entries, '0'.repeat(32), xrefAt).length;
     const out = new Uint8Array(length);
     const offsets = new Float64Array(entries);
 
@@ -551,7 +808,7 @@ export class Merger {
         continue;
       }
       const id = byNum[n];
-      const chunk = store.chunks[store.chunkOf[id]];
+      const chunk = store.chunk(id);
       const k = id - chunk.first;
       at = putInt(out, at, n);
       at = putText(out, at, ' 0 obj\n');
@@ -578,7 +835,7 @@ export class Merger {
       work.checkpoint();
       yield;
     }
-    if (at !== xrefAt) throw new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason: 'length' });
+    if (at !== xrefAt) throw internal('length');
 
     // 4. The cross-reference table: 20 bytes an entry.
     at = putText(out, at, 'xref\n0 ');
@@ -603,7 +860,7 @@ export class Merger {
       yield;
     }
     at = putText(out, at, trailerText(entries, hash.digest('hex').slice(0, 32).toUpperCase(), xrefAt));
-    if (at !== out.length) throw new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason: 'length' });
+    if (at !== out.length) throw internal('length');
     return out;
   }
 }
