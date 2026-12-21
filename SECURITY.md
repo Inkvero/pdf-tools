@@ -190,6 +190,14 @@ narrow; everything else is refused. What it reads, what it refuses and what it w
     entry. **These lists have no limit on their total.** It is bounded only by `maxInputs` times what each input
     reaches (at most its `maxObjects`): at the defaults, 2,000 copies of one input of 250,000 objects make 500 million
     entries, about 6 to 8 GB, for a merged file little larger than one input.
+  - **At the default merge limits, measured** (Node 26 on an Apple-silicon machine with 48 GB, one `merge` in a fresh
+    process):
+    - Ten inputs that make 2,000,000 objects (133 MB in all) peaked at about 1,900 MB of resident memory with Node's
+      default heap, and at about 1,000 MB with `--max-old-space-size=500`. Most of the difference is what reading the
+      inputs leaves to the garbage collector, which a large heap collects late; a smaller heap limit lowers the peak.
+    - Twenty-six inputs that make a file of 500,000,000 bytes peaked at about 1,550 MB, about a third of it the inputs
+      themselves: `merge` needs all of them at once. `createMerger` takes one input at a time and keeps no
+      reference to it, so a caller can let each input go after its `add`.
   - **With untrusted inputs**, set the limits on your side for the memory you have: `maxInputs` and `maxObjects`
     bound the lists (their product is the most entries) and `maxObjects` the reading of each input. For example,
     `maxInputs: 200` and `maxObjects: 50_000` bound the lists to 10 million entries (about 160 MB) and the reading of
