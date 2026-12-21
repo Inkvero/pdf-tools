@@ -92,6 +92,29 @@ describe('the limits of the merged file in merge', () => {
     expect(e.details).toEqual({ limit: 'maxMergedBytes', value: firstTwo - 1, input: 1 });
   });
 
+  it('refuse an input whose own objects are over maxMergedBytes as they are copied, with the details of any refusal for it', async () => {
+    // An order form whose page reaches 40 stamps of about 8 KB each, all different: about 330 KB as merged.
+    const stamps = Array.from({ length: 40 }, (_, i) => i);
+    const order = buildPdf({
+      objects: [
+        { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+        { num: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
+        { num: 3, body: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << ${stamps.map((i) => `/S${i} ${10 + i} 0 R`).join(' ')} >> >> /Contents 4 0 R >>` },
+        { num: 4, dict: '', stream: 'q /S0 Do Q\n' },
+        ...stamps.map((i) => ({ num: 10 + i, dict: '/Type /XObject /Subtype /Form /BBox [0 0 10 10]', stream: `% stamp ${i}\n${'0 0 1 rg 0 0 10 10 re f\n'.repeat(340)}` })),
+      ],
+    });
+    const plain = letter('Letter 8031');
+    const value = 100_000;
+    const limits = { maxMergedBytes: value };
+    expect((await refusal(merge([plain, order, plain], { limits }))).details).toEqual({ limit: 'maxMergedBytes', value, input: 1 });
+    expect((await refusal(createMerger({ limits }).add(order))).details).toEqual({ limit: 'maxMergedBytes', value });
+    expect((await refusal(merge([order], { limits }))).details).toEqual({ limit: 'maxMergedBytes', value, input: 0 });
+    // Within the limit, the same inputs merge as before.
+    const finished = await merge([plain, order, plain]);
+    expect(same((await merge([plain, order, plain], { limits: { maxMergedBytes: finished.bytes.length } })).bytes, finished.bytes)).toBe(true);
+  });
+
   it('refuse a merge if and only if its finished file is over a limit (random mixes of PDF/A, plain and /Lang inputs)', async () => {
     const langs = [undefined, 'en-GB', 'de-DE'];
     let cases = 0;

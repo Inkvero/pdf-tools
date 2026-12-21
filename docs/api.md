@@ -224,8 +224,9 @@ and no date, and `/ID` is made from the file's own bytes, so the same inputs and
 
 **One input** is checked as every input is, then given back byte for byte: no padding, nothing left out (earlier
 revisions of an updated file included), with `report.inputs[0].unchanged` set, `pdfa` `null` and
-`report.pdfaReason` `'unchanged'` (the file keeps whatever claim it makes itself). `maxMergedBytes` and
-`maxMergedPages` are checked against the input itself.
+`report.pdfaReason` `'unchanged'` (the file keeps whatever claim it makes itself). Its copy is made to check it,
+under the limits of the merged file as a merged file of that input alone (which can be larger than the input: its
+strings are written as hex strings), and `maxMergedBytes` is checked against the input itself too.
 
 **Time.** Each input is read and copied in short steps, with the event loop given a turn at least every few
 milliseconds; each loop over an input's objects and over the merged file checks the time limit and the abort
@@ -423,7 +424,7 @@ carried.
 | `maxInputs` | 2 000 | inputs of one call of `merge`, before any is read; inputs a merger holds at once, before an add reads its input |
 | `maxMergedPages` | 20 000 | pages of the merged file, blank pages included, before an input's pages are copied |
 | `maxMergedObjects` | 2 000 000 | objects of the merged file, its catalog and page tree included, as an input's objects are copied and before they are kept |
-| `maxMergedBytes` | 500 000 000 | bytes of the merged file, before an input's objects are kept (the length is known exactly then) |
+| `maxMergedBytes` | 500 000 000 | bytes of the merged file, as an input's objects are copied and before they are kept (the length is known exactly then) |
 
 Each is a whole number of at least 0. `defaultMergeLimits` is a frozen object with these values. Past one, the call
 rejects with `LIMIT_EXCEEDED`, `details.limit` naming it, `details.value` its value and, for `merge`,
@@ -440,6 +441,12 @@ over a limit.
 **What a merger counts.** For `createMerger` the limits count the inputs present and the file as it stands after
 each add, PDF/A objects and `/Lang` included, which is what `size` gives: an add is refused when the file with it
 would be over a limit, also when a later add would make it smaller again. Taking an input out makes room again.
+
+**As an input is copied.** Each object its pages reach is counted against `maxMergedObjects` and `maxMergedBytes`
+as it is kept, before the copy goes on: its bytes as the merged file writes them, without the digits of object
+numbers, and its entry in the cross-reference table. That is never more than it adds to the file, so an input
+refused part way through its copy is one the exact count would refuse too, and the copy of an input far over a
+limit stops early.
 
 ### Errors of `merge`
 

@@ -110,7 +110,8 @@ export async function merge(inputs: readonly Uint8Array[], options?: MergeOption
   const call = { signal: snapshot.signal };
 
   if (snapshot.inputs.length === 1) {
-    // One input: checked as every input is, then returned as it was (no padding, nothing left out).
+    // One input: checked as every input is, its copy under the limits of the merged file as any merged file of it
+    // alone, then returned as it was (no padding, nothing left out), within maxMergedBytes too.
     let own: Uint8Array;
     try {
       own = readArguments(snapshot.inputs[0], { limits: snapshot.limits }).bytes;
@@ -118,7 +119,7 @@ export async function merge(inputs: readonly Uint8Array[], options?: MergeOption
     } catch (error) {
       throw aboutInput(error, 0);
     }
-    const m = new MergedFile({ limits: snapshot.limits, merge: { ...snapshot.merge, maxMergedBytes: Number.MAX_SAFE_INTEGER }, pdfa: snapshot.pdfa });
+    const m = new MergedFile({ limits: snapshot.limits, merge: snapshot.merge, pdfa: snapshot.pdfa });
     let pages: number;
     try {
       ({ pages } = await m.add(own, call, clock));

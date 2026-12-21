@@ -34,9 +34,10 @@
 //
 // Each input is checked against the form a merge accepts (mergeable.ts) as it is read and copied, and the limits of
 // the merged file are checked before the work that would pass them: its pages before an input's pages are copied,
-// its objects as they are copied and again, exactly, before they are kept, its bytes before an input's objects are
-// kept. For `merge`, whose inputs only come in, the objects and bytes are counted after each input without what a
-// later input can take away (the PDF/A objects, `/Lang`), and the whole file is checked before it is written.
+// its objects and bytes as they are copied (each object as it is kept, by what it adds at least) and again, exactly,
+// before they are kept. For `merge`, whose inputs only come in, the objects and bytes are counted after each input
+// without what a later input can take away (the PDF/A objects, `/Lang`), and the whole file is checked before it is
+// written.
 
 import { createHash } from 'node:crypto';
 import { analyse, readPages, type PageNode, type Reading } from './document.ts';
@@ -378,6 +379,8 @@ export class Merger {
   /** Its exact length, and its objects. */
   private length = 0;
   private objects = 0;
+  /** The exact length of the part of it no add takes away: without its PDF/A objects and without `/Lang`. */
+  private keptLength = 0;
   private readonly mergedLimits: 'as-it-stands' | 'finished';
 
   constructor(options: MergerOptions = {}) {
@@ -581,7 +584,7 @@ export class Merger {
     const leaves: PageNode[] = [];
     const { regular } = yield* readPages(reader, catalog, 0, leaves);
     const { findings, inherited } = yield* checkDocument(reader, analysis, catalog, leaves, regular, work);
-    const { maxMergedPages, maxMergedObjects } = this.mergeLimits;
+    const { maxMergedPages, maxMergedObjects, maxMergedBytes } = this.mergeLimits;
     const padded = this.padToEven && leaves.length % 2 === 1;
     if (this.pageCount + leaves.length + (padded ? 1 : 0) > maxMergedPages) throw limitError('maxMergedPages', maxMergedPages, 'the merged file would have too many pages');
     // What the input brings to the PDF/A decision, and the claims besides PDF/A it makes.
@@ -595,6 +598,9 @@ export class Merger {
       pageDrops: PAGE_DROPS,
       rules: new InputRules(reader, leaves, findings),
       objects: { room: maxMergedObjects - (2 + this.written), limit: maxMergedObjects },
+      // What the pages' new objects add only adds to the part of the file no add takes away, which is part of the
+      // file as it stands: so the room for them is what that part leaves now.
+      bytes: { room: maxMergedBytes - this.keptLength, limit: maxMergedBytes },
       inherited,
       intent: facts.breaks === undefined && facts.intent !== undefined ? { value: facts.intent, rules: new InputRules(reader, leaves, intentFindings) } : undefined,
     });
@@ -702,6 +708,7 @@ export class Merger {
     this.pdfa = measured.pdfa;
     this.length = measured.length;
     this.objects = measured.objects;
+    this.keptLength = measured.kept.length;
   }
 
   /**
@@ -784,7 +791,10 @@ export class Merger {
     let pdfa = startPdfa(this.pdfaOption);
     for (const remaining of this.inputs) pdfa = foldPdfa(pdfa, remaining.facts, remaining.lang);
     this.pdfa = pdfa;
-    ({ length: this.length, objects: this.objects } = this.lengthOf());
+    const extents = this.lengthOf();
+    this.length = extents.length;
+    this.objects = extents.objects;
+    this.keptLength = extents.kept.length;
   }
 
   /**

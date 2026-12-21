@@ -101,6 +101,11 @@ export interface CopySettings {
   rules: CopyRules;
   /** How many new objects the input's pages may add (`room`), and the limit that bounds it (`maxMergedObjects`). */
   objects: { room: number; limit: number };
+  /**
+   * How many bytes the new objects the input's pages reach may add to the merged file (`room`: the limit less the
+   * part of the file no add takes away, as it stands before this one), and the limit (`maxMergedBytes`).
+   */
+  bytes: { room: number; limit: number };
   /** The attributes each page inherits (from `checkDocument`). */
   inherited: Inheritance;
   /**
@@ -180,8 +185,9 @@ class InputCopy {
   // ---- what is kept ----
   /** The nodes kept as new objects, in the order of their ids. */
   private readonly fresh: number[] = [];
-  /** New objects the pages reach (the others are the output intent's, which the merged file may not write). */
+  /** New objects the pages reach (the others are the output intent's, which the merged file may not write), and their bytes as charged. */
   private pagesFresh = 0;
+  private pagesBytes = 0;
   /** Whether the walk is in the pages (not in the output intent). */
   private inPages = true;
   private readonly freshKeys: (string | undefined)[] = [];
@@ -466,12 +472,24 @@ class InputCopy {
     }
   }
 
-  /** Node `v` as a new object (with its content key, or by identity). */
+  /**
+   * Node `v` as a new object (with its content key, or by identity). One the pages reach is counted first against
+   * the room for objects and for bytes: its bytes as the merged file writes them besides the digits of numbers (as
+   * `fixedLength` in merger.ts counts them) and its 20-byte entry in the cross-reference table. That is never more
+   * than it adds to the part of the file no later add takes away, so it refuses only an add the merged file's
+   * extent would refuse, and it does so before the copy goes on.
+   */
   private keep(v: number, key: string | undefined): void {
     if (this.inPages) {
       const { room, limit } = this.settings.objects;
       if (this.pagesFresh >= room) throw limitError('maxMergedObjects', limit, 'the merged file would have too many objects');
+      let bytes = 20 + 15 + this.bodyEnd[v] - this.bodyStart[v];
+      for (let s = this.slotStart[v]; s < this.slotEnd[v]; s += 2) bytes += this.slots[s + 1] === ROOT ? 5 : 4;
+      const data = this.data[v];
+      if (data !== undefined) bytes += 18 + data.length;
+      if (this.pagesBytes + bytes > this.settings.bytes.room) throw limitError('maxMergedBytes', this.settings.bytes.limit, 'the merged file would be too large');
       this.pagesFresh += 1;
+      this.pagesBytes += bytes;
     }
     const id = this.kept.count + this.fresh.length;
     this.fresh.push(v);

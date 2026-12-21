@@ -248,9 +248,10 @@ export interface MergeLimits {
    */
   maxMergedObjects: number;
   /**
-   * Bytes of the merged file. Default 500 000 000. Checked before an input's objects are kept: by `merge` on the part
-   * of the file no later input can take away (all but the PDF/A objects and `/Lang`), and on the whole file before it
-   * is written; by a merger on the file as it stands.
+   * Bytes of the merged file. Default 500 000 000. Checked as an input's objects are copied (each as it is kept, by
+   * what it adds at least), and before they are kept: by `merge` on the part of the file no later input can take away
+   * (all but the PDF/A objects and `/Lang`), and on the whole file before it is written; by a merger on the file as it
+   * stands.
    */
   maxMergedBytes: number;
 }

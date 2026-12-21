@@ -184,6 +184,19 @@ describe('the limits of the merged file', () => {
     expect(pages.details).toEqual({ limit: 'maxMergedPages', value: 1, input: 0 });
   });
 
+  it('checks one input given back against maxMergedBytes as a merged file of it would be too', async () => {
+    // A notice whose page holds a long literal string: as merged, its bytes are written as a hex string, twice as long.
+    const notice = shop({ resources: `/Properties << /MC0 << /Note (${'Please print this notice on both sides. '.repeat(800)}) >> >>` });
+    const m = new Merger();
+    await m.add(notice);
+    const merged = m.size;
+    expect(merged).toBeGreaterThan(notice.length);
+    const at = await merge([notice], { limits: { maxMergedBytes: merged } });
+    expect(Buffer.from(at.bytes).equals(Buffer.from(notice))).toBe(true);
+    const e = await expectCode(merge([notice], { limits: { maxMergedBytes: merged - 1 } }), 'LIMIT_EXCEEDED');
+    expect(e.details).toEqual({ limit: 'maxMergedBytes', value: merged - 1, input: 0 });
+  });
+
   it('applies the limits of Limits to each input on its own', async () => {
     // Three inputs of two pages each: each is under maxPages 2, the merged file is not.
     const result = await merge([two, two, two], { limits: { maxPages: 2 } });

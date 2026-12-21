@@ -166,8 +166,10 @@ narrow; everything else is refused. What it reads, what it refuses and what it w
   written twice: a resource dictionary that the page tree holds is written once and referred to from each page
   below it.
 - **Limits.** Besides each input's `Limits`, `MergeLimits` bound the merged file: 2,000 inputs, 20,000 pages,
-  2,000,000 objects and 500,000,000 bytes by default, each checked before the work that would pass it; for
-  `createMerger`, on the inputs present. `merge` counts after each input only what no later input can take away (the
+  2,000,000 objects and 500,000,000 bytes by default, each checked before the work that would pass it: the objects
+  and bytes as each object an input's pages reach is kept, so that the copy of an input far over a limit stops early,
+  and again exactly once the input is copied; for `createMerger`, on the inputs present. One input given back by
+  `merge` is checked as a merged file of it alone would be. `merge` counts after each input only what no later input can take away (the
   file without its PDF/A objects and `/Lang`) and checks the finished file before writing it, so it refuses a merge
   exactly when the finished file is over a limit. `timeoutMs` bounds the whole call, and `limits.timeoutMs` each
   input and the writing (for a merger, each call's `timeoutMs`); the abort signal stops the call at any step.

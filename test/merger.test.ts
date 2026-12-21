@@ -10,10 +10,14 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Chunk } from '../src/copy.ts';
-import { inspect } from '../src/index.ts';
+import { copyInput, type Chunk, type CopyRules } from '../src/copy.ts';
+import { analyse, readPages, type PageNode, type Reading } from '../src/document.ts';
+import { inspect, PdfToolsError } from '../src/index.ts';
+import { checkDocument, InputRules, PAGE_DROPS } from '../src/mergeable.ts';
 import { Merger } from '../src/merger.ts';
+import { readArguments } from '../src/options.ts';
 import { isName, PdfDict, PdfRef, type PdfValue } from '../src/values.ts';
+import { drive, Work } from '../src/work.ts';
 import { buildPdf, doc, text } from './support/build.ts';
 import { letter, logo, readBack, streamsWith } from './support/letters.ts';
 import { expectCode, hasTool, runOn } from './support/tools.ts';
@@ -42,6 +46,41 @@ function checkWithTools(bytes: Uint8Array, pages: number): void {
 }
 
 const invoice = (title: string, pages: number, extra: Partial<Parameters<typeof letter>[0]> = {}): Uint8Array => letter({ title, pages, ...extra });
+
+/**
+ * Copies what the pages of `bytes` reach as the first input of a merger, with `room` bytes for it, counting the
+ * streams whose data the copy takes; gives that count, and the error the copy ended with.
+ */
+async function copyCounting(bytes: Uint8Array, room: number): Promise<{ data: number; error: unknown }> {
+  const snapshot = readArguments(bytes, {});
+  const work = new Work(snapshot.limits, undefined);
+  const reading: Partial<Reading> = {};
+  const analysis = await drive(analyse(snapshot, work, reading), work);
+  const { reader, catalog } = reading as Reading;
+  const leaves: PageNode[] = [];
+  const { regular } = await drive(readPages(reader, catalog, 0, leaves), work);
+  const { findings, inherited } = await drive(checkDocument(reader, analysis, catalog, leaves, regular, work), work);
+  const rules = new InputRules(reader, leaves, findings);
+  let data = 0;
+  const counting: CopyRules = {
+    reference: (ref, d) => rules.reference(ref, d),
+    definition: (d) => rules.definition(d),
+    cut: () => rules.cut(),
+    object: (v) => rules.object(v),
+    page: (p) => rules.page(p),
+    data: (d) => {
+      data += 1;
+      return rules.data(d);
+    },
+  };
+  const settings = { padToEven: false, pageDrops: PAGE_DROPS, rules: counting, objects: { room: 1_000_000, limit: 1_000_000 }, bytes: { room, limit: room }, inherited };
+  try {
+    await drive(copyInput(reader, work, catalog, leaves, { count: 0, find: () => undefined }, settings), work);
+  } catch (error) {
+    return { data, error };
+  }
+  return { data, error: undefined };
+}
 
 describe('the merger', () => {
   it('copies the pages in order, with /Parent leading to the merged page tree and the dropped page entries left out', async () => {
@@ -155,6 +194,29 @@ describe('the merger', () => {
     expect(text(forty).split(Buffer.from('How to fill in', 'latin1').toString('hex').toUpperCase()).length - 1).toBe(1);
     expect((forty.length - ten.length) / 30).toBeLessThan(130);
     checkWithTools(forty, 40);
+  });
+
+  it('stops copying an input once what it keeps is over the room for bytes, before the rest is copied', async () => {
+    // An order form whose page reaches 40 stamps of about 8 KB each, all different.
+    const stamps = Array.from({ length: 40 }, (_, i) => i);
+    const order = buildPdf({
+      objects: [
+        { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+        { num: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
+        { num: 3, body: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /XObject << ${stamps.map((i) => `/S${i} ${10 + i} 0 R`).join(' ')} >> >> /Contents 4 0 R >>` },
+        { num: 4, dict: '', stream: 'q /S0 Do Q\n' },
+        ...stamps.map((i) => ({ num: 10 + i, dict: '/Type /XObject /Subtype /Form /BBox [0 0 10 10]', stream: `% stamp ${i}\n${'0 0 1 rg 0 0 10 10 re f\n'.repeat(340)}` })),
+      ],
+    });
+    const all = await copyCounting(order, 1_000_000);
+    expect(all.error).toBeUndefined();
+    expect(all.data).toBe(41);
+    // Room for about five stamps: the copy stops at the stamp that passes it.
+    const room = 5 * 8_300;
+    const few = await copyCounting(order, room);
+    expect(few.error).toBeInstanceOf(PdfToolsError);
+    expect((few.error as PdfToolsError).details).toEqual({ limit: 'maxMergedBytes', value: room });
+    expect(few.data).toBeLessThan(10);
   });
 
   it('pads each input with an odd page count with a blank A4 portrait page, with padToEven', async () => {
