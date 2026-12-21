@@ -6,7 +6,7 @@
 
 import { Lexer, pdfNumber } from '../src/lexer.ts';
 import { DEFAULT_LIMITS } from '../src/options.ts';
-import { ByteWriter, numberText, writeStreamDict, writeValue, type RefWriter } from '../src/serialise.ts';
+import { ByteWriter, numberText, writeEntry, writeEntrySteps, writeStreamDict, writeStreamDictSteps, writeValue, writeValueSteps, type RefWriter } from '../src/serialise.ts';
 import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from '../src/values.ts';
 import { Work } from '../src/work.ts';
 import { expectCode } from './support/tools.ts';
@@ -182,6 +182,83 @@ describe('the value serialiser', () => {
     nested.stream = { data: new Uint8Array(1), declaredLength: 1, source: new Uint8Array(1), start: 0 };
     for (const v of [new PdfKeyword('foo'), [nested], new PdfDict([['K', nested]])]) {
       await expectCode(Promise.resolve().then(() => written(v)), 'DAMAGED');
+      await expectCode(Promise.resolve().then(() => writtenInSteps(v, 0).text), 'DAMAGED');
     }
   });
+
+  it('writes the same bytes in steps, with the same references in the same order, and a step where it is due', () => {
+    const many = Array.from({ length: 2500 }, (_, k) => new PdfRef(10 + k, 0));
+    const values: PdfValue[] = [
+      new PdfDict([
+        ['Type', new PdfName('Page')],
+        ['Resources', new PdfDict([['XObject', new PdfDict([['Im1', new PdfRef(5, 0)]])], ['Rows', many]])],
+        ['Annots', [new PdfRef(3, 0), new PdfDict([['P', new PdfRef(4, 0)]]), [[new PdfRef(6, 0)], 7]]],
+        ['Missing', null],
+      ]),
+      [[1, [2, [3]]], new PdfName('A'), str(bytesOf('x')), true, new PdfRef(3, 2), new PdfDict([])],
+      many,
+      new PdfRef(1, 0),
+      12.5,
+    ];
+    for (const v of values) {
+      const once = writtenWith((w, ref) => writeValue(w, v, ref));
+      // A step due after every 1,000 references, as the copy asks for one; and after every value.
+      for (const every of [1000, 0]) {
+        const steps = writtenInSteps(v, every);
+        expect(steps.text).toBe(once.text);
+        expect(steps.refs).toEqual(once.refs);
+        expect(steps.steps).toBe(every === 0 ? steps.chances : Math.floor(once.refs.length / every));
+      }
+    }
+    const dict = new PdfDict([['Length', new PdfRef(9, 0)], ['Filter', new PdfName('FlateDecode')], ['Rows', many]]);
+    const once = writtenWith((w, ref) => writeStreamDict(w, dict, 1234, ref));
+    const steps = writtenWith(function* (w, ref, due) {
+      yield* writeStreamDictSteps(w, dict, 1234, ref, due);
+    }, 1000);
+    expect(steps.text).toBe(once.text);
+    expect(steps.refs).toEqual(once.refs);
+    expect(steps.steps).toBe(2);
+    const entry = writtenWith((w, ref) => writeEntry(w, 'Rows', many, ref));
+    const entrySteps = writtenWith(function* (w, ref, due) {
+      yield* writeEntrySteps(w, 'Rows', many, ref, due);
+    }, 1000);
+    expect(entrySteps.text).toBe(entry.text);
+    expect(entrySteps.refs).toEqual(entry.refs);
+  });
 });
+
+/**
+ * What `write` writes (run to the end), the references it was given in order, how many steps it gave, and how many
+ * times it asked whether one was due. With `every`, a step is due after every `every` references (0: whenever asked).
+ */
+function writtenWith(
+  write: (w: ByteWriter, ref: RefWriter, due: () => boolean) => Generator<void, void, void> | void,
+  every = 0,
+): { text: string; refs: string[]; steps: number; chances: number } {
+  const w = new ByteWriter(16);
+  const refs: string[] = [];
+  let since = 0;
+  let chances = 0;
+  const ref: RefWriter = (out, r) => {
+    refs.push(`${r.num} ${r.gen}`);
+    since += 1;
+    refText(out, r);
+  };
+  const due = (): boolean => {
+    chances += 1;
+    if (since < every) return false;
+    since = 0;
+    return true;
+  };
+  let steps = 0;
+  const run = write(w, ref, due);
+  if (run !== undefined) while (!run.next().done) steps += 1;
+  return { text: Buffer.from(w.copy()).toString('latin1'), refs, steps, chances };
+}
+
+/** As `writtenWith`, for `writeValueSteps` of `v`. */
+function writtenInSteps(v: PdfValue, every: number): { text: string; refs: string[]; steps: number; chances: number } {
+  return writtenWith(function* (w, ref, due) {
+    yield* writeValueSteps(w, v, ref, due);
+  }, every);
+}

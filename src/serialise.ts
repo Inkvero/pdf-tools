@@ -183,3 +183,52 @@ export function writeStreamDict(w: ByteWriter, dict: PdfDict, length: number, re
   for (const [key, value] of dict.entries) if (key !== 'Length') writeEntry(w, key, value, ref);
   w.text(`/Length ${length}>>`);
 }
+
+// The same, in steps: the same bytes and the same calls of `ref` in the same order, with a chance to give a step after
+// each value inside an array or a dictionary. `due()` says whether to give one there (the caller counts what its
+// `ref` does), so that a value holding many references is written over many steps.
+
+/** A step to give when `due()` says so. */
+export type Due = () => boolean;
+
+const isContainer = (v: PdfValue): v is PdfValue[] | PdfDict => Array.isArray(v) || v instanceof PdfDict;
+
+/** As `writeValue`, in steps. */
+export function* writeValueSteps(w: ByteWriter, v: PdfValue, ref: RefWriter, due: Due): Generator<void, void, void> {
+  if (Array.isArray(v)) {
+    w.byte(0x5b);
+    for (let i = 0; i < v.length; i += 1) {
+      if (i > 0) w.byte(0x20);
+      const x = v[i];
+      if (isContainer(x)) yield* writeValueSteps(w, x, ref, due);
+      else writeValue(w, x, ref);
+      if (due()) yield;
+    }
+    w.byte(0x5d);
+  } else if (v instanceof PdfDict && !v.stream) {
+    w.byte(0x3c);
+    w.byte(0x3c);
+    for (const [key, value] of v.entries) yield* writeEntrySteps(w, key, value, ref, due);
+    w.byte(0x3e);
+    w.byte(0x3e);
+  } else {
+    writeValue(w, v, ref);
+  }
+}
+
+/** As `writeEntry`, in steps. */
+export function* writeEntrySteps(w: ByteWriter, key: string, value: PdfValue, ref: RefWriter, due: Due): Generator<void, void, void> {
+  writeName(w, key);
+  if (!startsWithDelimiter(value)) w.byte(0x20);
+  if (isContainer(value)) yield* writeValueSteps(w, value, ref, due);
+  else writeValue(w, value, ref);
+  if (due()) yield;
+}
+
+/** As `writeStreamDict`, in steps. */
+export function* writeStreamDictSteps(w: ByteWriter, dict: PdfDict, length: number, ref: RefWriter, due: Due): Generator<void, void, void> {
+  w.byte(0x3c);
+  w.byte(0x3c);
+  for (const [key, value] of dict.entries) if (key !== 'Length') yield* writeEntrySteps(w, key, value, ref, due);
+  w.text(`/Length ${length}>>`);
+}

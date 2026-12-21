@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto';
 import type { PageNode } from './document.ts';
 import { limitError, PdfToolsError } from './errors.ts';
 import type { Definition, Reader } from './reader.ts';
-import { ByteWriter, writeEntry, writeName, writeStreamDict, writeValue, type RefWriter } from './serialise.ts';
+import { ByteWriter, writeEntrySteps, writeName, writeStreamDictSteps, writeValueSteps, type RefWriter } from './serialise.ts';
 import { PdfDict, PdfRef, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
@@ -108,6 +108,8 @@ const BLANK_TAIL = new Uint8Array(Buffer.from('/MediaBox[0 0 595.28 841.89]/Reso
 
 /** How much stream data is hashed between two steps. */
 const HASH_STEP = 64 * 1024;
+/** References written between two steps, inside an object that holds many. */
+const REF_STEP = 1024;
 
 const PLAIN = 0;
 /** An annotation: kept by identity. */
@@ -161,6 +163,8 @@ class InputCopy {
   private readonly slots: number[] = [];
   /** Where the bytes of the node being written start. */
   private current = 0;
+  /** References written since the last step. */
+  private sinceStep = 0;
 
   // ---- what is kept ----
   /** The nodes kept as new objects, in the order of their ids. */
@@ -243,6 +247,15 @@ class InputCopy {
     const t = this.target(r);
     if (t === undefined) w.text('null');
     else this.slots.push(w.length - this.current, t);
+    this.sinceStep += 1;
+  };
+
+  /** Whether to give a step inside the object being written: after every REF_STEP references, with a checkpoint. */
+  private readonly due = (): boolean => {
+    if (this.sinceStep < REF_STEP) return false;
+    this.sinceStep = 0;
+    this.work.checkpoint();
+    return true;
   };
 
   /** The pages as local nodes, in order, with their annotations marked to be kept by identity; one step per page. */
@@ -279,21 +292,21 @@ class InputCopy {
     return pages;
   }
 
-  /** Writes node `v`'s bytes and notes its slots. */
-  private write(v: number): void {
+  /** Writes node `v`'s bytes and notes its slots; a step after every REF_STEP references. */
+  private *write(v: number): Generator<void, void, void> {
     const w = this.writer;
     this.current = w.length;
     this.bodyStart[v] = w.length;
     this.slotStart[v] = this.slots.length;
     const value = this.values[v];
     if (this.kinds[v] === PAGE) {
-      this.writePage(w, this.frames[v]!, value as PdfDict);
+      yield* this.writePage(w, this.frames[v]!, value as PdfDict);
     } else if (value instanceof PdfDict && value.stream) {
       const data = this.rules.data(value);
-      writeStreamDict(w, value, data.length, this.ref);
+      yield* writeStreamDictSteps(w, value, data.length, this.ref, this.due);
       this.data[v] = data;
     } else {
-      writeValue(w, value, this.ref);
+      yield* writeValueSteps(w, value, this.ref, this.due);
     }
     this.bodyEnd[v] = w.length;
     this.slotEnd[v] = this.slots.length;
@@ -305,7 +318,7 @@ class InputCopy {
    * nearest node above it that has it, and `/Resources<<>>` when none has resources. An attribute given as null (or
    * as a reference to nothing) counts as not given.
    */
-  private writePage(w: ByteWriter, frame: PageNode, page: PdfDict): void {
+  private *writePage(w: ByteWriter, frame: PageNode, page: PdfDict): Generator<void, void, void> {
     const { reader } = this;
     const given = (node: PdfDict, key: string): boolean => node.has(key) && reader.resolve(node.get(key)) !== null;
     let parent = false;
@@ -324,7 +337,7 @@ class InputCopy {
       }
       if (this.settings.pageDrops.has(key)) continue;
       if (INHERITED.includes(key) && !given(page, key)) continue;
-      writeEntry(w, key, value, this.ref);
+      yield* writeEntrySteps(w, key, value, this.ref, this.due);
     }
     if (!parent) writeParent();
     for (const key of INHERITED) {
@@ -332,7 +345,7 @@ class InputCopy {
       let found = false;
       for (let up = frame.up; up && !found; up = up.up) {
         if (!given(up.node, key)) continue;
-        writeEntry(w, key, this.rules.object(up.node.get(key)!), this.ref);
+        yield* writeEntrySteps(w, key, this.rules.object(up.node.get(key)!), this.ref, this.due);
         found = true;
       }
       // (No resources anywhere: an empty dictionary, which readers take as the default anyway.)
@@ -351,15 +364,16 @@ class InputCopy {
   private counter = 0;
 
   /**
-   * The walk: depth first from each root in order, each node written when it is first met (a checkpoint and a step
-   * each), each strongly connected component settled when the walk leaves it, after everything it points to. A
-   * further call goes on with the nodes the calls before met, as one walk over all the roots would.
+   * The walk: depth first from each root in order, each node written when it is first met, each strongly connected
+   * component settled when the walk leaves it, after everything it points to; a checkpoint and a step for each node
+   * met, each node left and each node of a component kept as it is. A further call goes on with the nodes the calls
+   * before met, as one walk over all the roots would.
    */
   *walk(roots: number[], order: number[]): Generator<void, void, void> {
     const { index, low, onStack, selfLoop, cursor } = this;
     const stack: number[] = [];
     const calls: number[] = [];
-    const visit = (v: number): void => {
+    const visit = (v: number): Generator<void, void, void> => {
       index[v] = this.counter;
       low[v] = this.counter;
       this.counter += 1;
@@ -367,13 +381,11 @@ class InputCopy {
       stack.push(v);
       onStack[v] = true;
       this.work.checkpoint();
-      this.write(v);
-      cursor[v] = this.slotStart[v];
-      calls.push(v);
+      return this.enter(v, calls);
     };
     for (const root of roots) {
       if (index[root] !== undefined) continue;
-      visit(root);
+      yield* visit(root);
       yield;
       while (calls.length > 0) {
         const v = calls[calls.length - 1];
@@ -382,7 +394,7 @@ class InputCopy {
           cursor[v] += 2;
           if (w === ROOT) continue;
           if (index[w] === undefined) {
-            visit(w);
+            yield* visit(w);
             yield;
           } else if (onStack[w]) {
             if (w === v) selfLoop[v] = true;
@@ -399,13 +411,22 @@ class InputCopy {
             onStack[m] = false;
             members.push(m);
           } while (m !== v);
-          if (members.length === 1 && !selfLoop[v] && this.kinds[v] === PLAIN) yield* this.settleByContent(v);
-          else for (const member of members) this.keep(member, undefined);
+          if (members.length === 1 && !selfLoop[v] && this.kinds[v] === PLAIN) {
+            yield* this.settleByContent(v);
+          } else {
+            for (const member of members) {
+              this.keep(member, undefined);
+              this.work.checkpoint();
+              yield;
+            }
+          }
         }
         if (calls.length > 0) {
           const u = calls[calls.length - 1];
           if (low[v] < low[u]) low[u] = low[v];
         }
+        this.work.checkpoint();
+        yield;
       }
     }
   }
@@ -423,6 +444,13 @@ class InputCopy {
     this.result[v] = id;
     this.key[v] = key ?? `I${id};`;
     if (key !== undefined) this.local.set(key, id);
+  }
+
+  /** Writes node `v` (in steps), then puts it on the walk's stack of calls. */
+  private *enter(v: number, calls: number[]): Generator<void, void, void> {
+    yield* this.write(v);
+    this.cursor[v] = this.slotStart[v];
+    calls.push(v);
   }
 
   /** Node `v`, in no cycle: its content key, then the object kept with that key, or itself as a new one. */
@@ -557,7 +585,8 @@ class InputCopy {
 /**
  * Copies what the pages of an input reach, as the objects a merger adds. `leaves` are its pages as `readPages`
  * found them. Nothing of the input's buffer is kept: bytes are written anew, stream data copied. A checkpoint of
- * `work` and a step per object written, per object packed, and per 64 KB of stream data hashed.
+ * `work` and a step per object written (and per 1,024 references inside one), per object the walk leaves, per object
+ * packed, and per 64 KB of stream data hashed.
  */
 export function* copyInput(reader: Reader, work: Work, catalog: PdfDict, leaves: PageNode[], kept: KeptIndex, settings: CopySettings): Generator<void, CopiedInput, void> {
   const copy = new InputCopy(reader, work, kept, settings);
