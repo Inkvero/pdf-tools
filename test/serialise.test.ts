@@ -6,7 +6,19 @@
 
 import { Lexer, pdfNumber } from '../src/lexer.ts';
 import { DEFAULT_LIMITS } from '../src/options.ts';
-import { ByteWriter, numberText, writeEntry, writeEntrySteps, writeStreamDict, writeStreamDictSteps, writeValue, writeValueSteps, type RefWriter } from '../src/serialise.ts';
+import {
+  ByteWriter,
+  numberText,
+  writeEntry,
+  writeEntrySteps,
+  writeHexString,
+  writeHexStringSteps,
+  writeStreamDict,
+  writeStreamDictSteps,
+  writeValue,
+  writeValueSteps,
+  type RefWriter,
+} from '../src/serialise.ts';
 import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from '../src/values.ts';
 import { Work } from '../src/work.ts';
 import { expectCode } from './support/tools.ts';
@@ -224,6 +236,71 @@ describe('the value serialiser', () => {
     }, 1000);
     expect(entrySteps.text).toBe(entry.text);
     expect(entrySteps.refs).toEqual(entry.refs);
+  });
+});
+
+describe('long strings, decoded and written in steps', () => {
+  const STEP = 64 * 1024;
+  /** Long strings as the parser reads them: literal ones with an escape at and across a step's end, plain ones, and hex ones. */
+  const written: string[] = [];
+  for (const at of [STEP - 2, STEP - 1, STEP, STEP + 1, 2 * STEP - 1]) {
+    for (const escape of ['\\n', '\\101', '\\5', '\\\\', '\\(', '\\\r\n', '\\\n', '\\q']) written.push(`(${'a'.repeat(at)}${escape}${'Example Shop '.repeat(6_000)})`);
+  }
+  written.push(`(${'Thank you for your order. '.repeat(10_000)})`);
+  written.push(`(${'b'.repeat(3 * STEP)}\\)`);
+  written.push(`<${'4F 6b\n'.repeat(30_000)}7>`);
+  written.push(`<${'ab'.repeat(STEP)}c>`);
+  written.push(`<${'0123456789abcdef'.repeat(20_000)}>`);
+  const parsed = (s: string): PdfString => readBack(s).value as PdfString;
+
+  it('decode to the bytes a decoding at once gives, with a step after every 64 KB read', () => {
+    for (const s of written) {
+      const string = parsed(s);
+      const steps = string.bytesSteps();
+      let n = 0;
+      let step = steps.next();
+      for (; !step.done; step = steps.next()) n += 1;
+      expect(Buffer.from(step.value).equals(Buffer.from(string.bytes())), s.slice(-24)).toBe(true);
+      expect(n).toBeGreaterThanOrEqual(Math.floor((s.length - 2) / STEP));
+    }
+    // A string the parser did not read gives its bytes at once.
+    const bytes = bytesOf('Example Shop');
+    const own = str(bytes).bytesSteps().next();
+    expect(own.done && own.value).toBe(bytes);
+  });
+
+  it('are written as writeValue writes them, alone, in an array and in a dictionary, with steps inside each', () => {
+    for (const s of written) {
+      const string = parsed(s);
+      for (const v of [string, [1, string, new PdfName('Note')], new PdfDict([['Note', string]])]) {
+        const once = writtenWith((w, ref) => writeValue(w, v, ref));
+        const steps = writtenInSteps(v, 0);
+        expect(steps.text === once.text, s.slice(-24)).toBe(true);
+        expect(steps.steps).toBeGreaterThan(1);
+      }
+      const entry = writtenWith((w, ref) => writeEntry(w, 'Note', string, ref));
+      const entrySteps = writtenWith(function* (w, ref, due) {
+        yield* writeEntrySteps(w, 'Note', string, ref, due);
+      }, 0);
+      expect(entrySteps.text === entry.text).toBe(true);
+    }
+  });
+
+  it('writes the hex string writeHexString writes, with a chance to give a step after every 32 KB of the string', () => {
+    for (const length of [0, 1, 32 * 1024 - 1, 32 * 1024, 32 * 1024 + 1, 100_000]) {
+      const bytes = new Uint8Array(length).map((_, i) => (i * 7 + 3) & 0xff);
+      const once = new ByteWriter(16);
+      writeHexString(once, bytes);
+      const w = new ByteWriter(16);
+      let chances = 0;
+      const steps = writeHexStringSteps(w, bytes, () => {
+        chances += 1;
+        return true;
+      });
+      while (!steps.next().done);
+      expect(Buffer.from(w.copy()).equals(Buffer.from(once.copy())), `${length} bytes`).toBe(true);
+      expect(chances).toBe(Math.ceil(length / (32 * 1024)));
+    }
   });
 });
 

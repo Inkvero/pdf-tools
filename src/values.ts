@@ -12,20 +12,31 @@ export class PdfName {
   }
 }
 
+/**
+ * Decodes a string's bytes: at once, or (given `true`) in steps, as a generator that gives a step after each part it
+ * reads (see lexer.ts). A decoder without steps may give the bytes at once either way.
+ */
+export type StringDecoder = (steps?: true) => Uint8Array | Generator<void, Uint8Array, void>;
+
 /** A literal or hex string; its bytes are decoded only when they are needed (metadata). */
 export class PdfString {
-  private readonly decode: () => Uint8Array;
+  private readonly decode: StringDecoder;
   private readonly check: (() => boolean) | undefined;
   /** How many bytes it is written in, between its delimiters: at least as many as it decodes to. */
   readonly written: number;
-  constructor(decode: () => Uint8Array, irregular?: () => boolean, written = 0) {
+  constructor(decode: StringDecoder, irregular?: () => boolean, written = 0) {
     this.decode = decode;
     this.check = irregular;
     this.written = written;
   }
   /** The decoded bytes. They may be a view of the file's own bytes: read them, never change them. */
   bytes(): Uint8Array {
-    return this.decode();
+    return this.decode() as Uint8Array;
+  }
+  /** The bytes `bytes()` gives, decoded in steps: for a string written in many bytes, a step after every 64 KB read. */
+  *bytesSteps(): Generator<void, Uint8Array, void> {
+    const decoded = this.decode(true);
+    return decoded instanceof Uint8Array ? decoded : yield* decoded;
   }
   /** Whether it is written outside its written form, which readers may decode differently (see lexer.ts). */
   irregular(): boolean {

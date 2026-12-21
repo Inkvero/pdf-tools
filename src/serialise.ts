@@ -185,13 +185,44 @@ export function writeStreamDict(w: ByteWriter, dict: PdfDict, length: number, re
 }
 
 // The same, in steps: the same bytes and the same calls of `ref` in the same order, with a chance to give a step after
-// each value inside an array or a dictionary. `due()` says whether to give one there (the caller counts what its
-// `ref` does), so that a value holding many references is written over many steps.
+// each value inside an array or a dictionary, and inside a long string. `due()` says whether to give one there (the
+// caller counts what its `ref` does and the bytes written), so that a value holding many references, many values or
+// many bytes is written over many steps.
 
 /** A step to give when `due()` says so. */
 export type Due = () => boolean;
 
+/** A string written in more bytes than this is decoded and written in steps. */
+export const LONG_STRING = 64 * 1024;
+/** Bytes of a string written as hex digits between two chances to give a step. */
+const HEX_PART = 32 * 1024;
+
 const isContainer = (v: PdfValue): v is PdfValue[] | PdfDict => Array.isArray(v) || v instanceof PdfDict;
+const isLong = (v: PdfValue): v is PdfString => v instanceof PdfString && v.written > LONG_STRING;
+
+/** As `writeHexString`, in steps: a chance to give a step after every HEX_PART bytes of `bytes`. */
+export function* writeHexStringSteps(w: ByteWriter, bytes: Uint8Array, due: Due): Generator<void, void, void> {
+  w.byte(0x3c);
+  for (let from = 0; from < bytes.length; from += HEX_PART) {
+    const to = Math.min(bytes.length, from + HEX_PART);
+    w.room(2 * (to - from));
+    const b = w.bytes;
+    let at = w.length;
+    for (let i = from; i < to; i += 1) {
+      const c = bytes[i];
+      b[at++] = HEX.charCodeAt(c >> 4);
+      b[at++] = HEX.charCodeAt(c & 15);
+    }
+    w.length = at;
+    if (due()) yield;
+  }
+  w.byte(0x3e);
+}
+
+/** A long string, decoded in steps and written as `writeHexString` writes it, in steps. */
+function* writeLongString(w: ByteWriter, s: PdfString, due: Due): Generator<void, void, void> {
+  yield* writeHexStringSteps(w, yield* s.bytesSteps(), due);
+}
 
 /** As `writeValue`, in steps. */
 export function* writeValueSteps(w: ByteWriter, v: PdfValue, ref: RefWriter, due: Due): Generator<void, void, void> {
@@ -201,6 +232,7 @@ export function* writeValueSteps(w: ByteWriter, v: PdfValue, ref: RefWriter, due
       if (i > 0) w.byte(0x20);
       const x = v[i];
       if (isContainer(x)) yield* writeValueSteps(w, x, ref, due);
+      else if (isLong(x)) yield* writeLongString(w, x, due);
       else writeValue(w, x, ref);
       if (due()) yield;
     }
@@ -211,6 +243,8 @@ export function* writeValueSteps(w: ByteWriter, v: PdfValue, ref: RefWriter, due
     for (const [key, value] of v.entries) yield* writeEntrySteps(w, key, value, ref, due);
     w.byte(0x3e);
     w.byte(0x3e);
+  } else if (isLong(v)) {
+    yield* writeLongString(w, v, due);
   } else {
     writeValue(w, v, ref);
   }
@@ -221,6 +255,7 @@ export function* writeEntrySteps(w: ByteWriter, key: string, value: PdfValue, re
   writeName(w, key);
   if (!startsWithDelimiter(value)) w.byte(0x20);
   if (isContainer(value)) yield* writeValueSteps(w, value, ref, due);
+  else if (isLong(value)) yield* writeLongString(w, value, due);
   else writeValue(w, value, ref);
   if (due()) yield;
 }
