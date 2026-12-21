@@ -232,6 +232,215 @@ export interface PdfDoc {
   readEmbeddedFiles(): EmbeddedFiles;
 }
 
+/**
+ * Bounds on the merged file of one `merge`, besides the `Limits` each input is read under. Each is a whole number
+ * of at least 0, checked before the work that would pass it; past one, the call rejects with
+ * `PdfToolsError('LIMIT_EXCEEDED')`, `details.limit` naming the field and `details.value` the limit in force.
+ */
+export interface MergeLimits {
+  /** Inputs one call may take. Default 2 000. Checked before any input is read. */
+  maxInputs: number;
+  /** Pages of the merged file, blank pages added by `padToEven` included. Default 20 000. Checked before an input's pages are copied. */
+  maxMergedPages: number;
+  /**
+   * Objects of the merged file, its catalog and page tree included. Default 2 000 000. Checked as an input's objects
+   * are copied, and as `maxMergedBytes` is.
+   */
+  maxMergedObjects: number;
+  /**
+   * Bytes of the merged file. Default 500 000 000. Checked as an input's objects are copied (each as it is kept, by
+   * what it adds at least), and before they are kept: by `merge` on the part of the file no later input can take away
+   * (all but the PDF/A objects and `/Lang`), and on the whole file before it is written; by a merger on the file as it
+   * stands.
+   */
+  maxMergedBytes: number;
+}
+
+export interface MergeOptions {
+  /** Add a blank A4 portrait page after each input with an odd number of pages. Default `false`. */
+  padToEven?: boolean;
+  /**
+   * `'keep'` (default): the result claims PDF/A-2b when every input allows it (see docs/api.md: each claims PDF/A-2,
+   * none is a PDF 2.0 file, and all have the same one output intent); `'drop'`: the result claims no PDF/A level.
+   * The claim is carried, not validated.
+   */
+  pdfa?: 'keep' | 'drop';
+  /**
+   * Changes to the default limits: those of `Limits` apply to each input on its own (`timeoutMs` to the reading
+   * and copying of each input), those of `MergeLimits` to the merged file.
+   */
+  limits?: Partial<Limits & MergeLimits>;
+  /** Stops the whole call, as for `open`. */
+  signal?: AbortSignal;
+  /** Time for the whole call, in milliseconds (at least 1). Without it, each input and the writing are bounded by `limits.timeoutMs` alone. */
+  timeoutMs?: number;
+}
+
+/**
+ * Why an entry of an input was left out of the merged file. A fixed word.
+ *
+ * - `document-level`: data about the whole document that a merged file does not carry;
+ * - `structure`: the logical structure (tags) is not carried, so the result is not a tagged file;
+ * - `page-data`: data attached to a page that is not needed to show or print it;
+ * - `named-destination`: a link led to a named destination, and names are not carried.
+ */
+export type MergeDropReason = 'document-level' | 'structure' | 'page-data' | 'named-destination';
+
+/** What was left out of the merged file, by kind (see docs/api.md for the entries each covers). A fixed word. */
+export type MergeDropKind =
+  | 'outline'
+  | 'page-labels'
+  | 'named-destinations'
+  | 'attachments'
+  | 'name-trees'
+  | 'viewer-settings'
+  | 'document-info'
+  | 'open-action'
+  | 'structure'
+  | 'metadata'
+  | 'output-intents'
+  | 'language'
+  | 'version'
+  | 'threads'
+  | 'application-data'
+  | 'thumbnails'
+  | 'page-metadata'
+  | 'beads'
+  | 'link-destinations';
+
+/** One kind of entry left out of the merged file. */
+export interface MergeDrop {
+  kind: MergeDropKind;
+  reason: MergeDropReason;
+  /** How many entries of that kind were left out: one for an entry of the document, one per page or per link for the others. */
+  count: number;
+}
+
+/** What the merge did with one input. */
+export interface MergeInputReport {
+  /** The input's pages, without the blank page added after it. */
+  pages: number;
+  /** Whether a blank page was added after it (`padToEven`). */
+  padded: boolean;
+  /**
+   * Whether the input was returned as it is: the only input of the call. Its bytes are the result, unchanged
+   * (earlier revisions included), so nothing is dropped from it.
+   */
+  unchanged: boolean;
+  /** What was left out, by kind, in the fixed order of `MergeDropKind`. Empty when `unchanged`. */
+  dropped: MergeDrop[];
+  /**
+   * The names of the input's embedded files, none of which is in the result: each file's `/UF`, else its `/F`, or
+   * `null` when it has neither. Text from the file: treat it as untrusted input. Empty when `unchanged`.
+   */
+  attachments: (string | null)[];
+  /** Definitions of objects that an incremental update replaced: left behind, never copied. 0 when `unchanged`. */
+  replacedDefinitions: number;
+  /**
+   * The claims besides PDF/A that the input's XMP metadata makes, none of which the result carries, in the order of
+   * `MergeClaim`. Empty when `unchanged`.
+   */
+  claims: MergeClaim[];
+}
+
+/**
+ * A claim besides PDF/A that an input's XMP metadata makes, and the result does not carry (it has XMP metadata of
+ * its own, or none). A fixed word.
+ *
+ * - `pdf-ua`: a PDF/UA part (`pdfuaid:part`); the result is not a tagged file;
+ * - `e-invoice`: an e-invoice declaration (Factur-X, ZUGFeRD), as `readMetadata().eInvoice` reads it; the invoice
+ *   file it names is not carried either.
+ */
+export type MergeClaim = 'pdf-ua' | 'e-invoice';
+
+/**
+ * Why the result claims no PDF/A level. A fixed word; every one but the first two is about the input that
+ * `pdfaInput` names, the first input that breaks the rule (checked in this order for that input).
+ *
+ * - `not-requested`: the caller passed `pdfa: 'drop'`;
+ * - `unchanged`: the result is the only input, as it was given; it keeps whatever claim it had;
+ * - `no-claim`: the input's XMP metadata claims no PDF/A level (or it has none);
+ * - `other-part`: it claims a PDF/A part other than 2;
+ * - `other-conformance`: it claims PDF/A-2 with a conformance level other than A, B or U, or none;
+ * - `pdf-2.0`: it is a PDF 2.0 file (its header or its catalog's `/Version`);
+ * - `no-output-intent`: its catalog has no output intent, or one whose `/S` is not `/GTS_PDFA1`;
+ * - `several-output-intents`: its catalog has more than one output intent;
+ * - `no-profile`: its output intent has no ICC profile (`/DestOutputProfile`) that can be decoded;
+ * - `bad-output-intent`: its output intent, or something it reaches, is outside the form a merge accepts (it holds
+ *   something a merge refuses, or it is damaged); the input is merged as it would be without the claim;
+ * - `other-profile`: its decoded ICC profile differs from the first input's;
+ * - `other-condition`: its `/OutputConditionIdentifier` differs from the first input's.
+ */
+export type MergePdfaReason =
+  | 'not-requested'
+  | 'unchanged'
+  | 'no-claim'
+  | 'other-part'
+  | 'other-conformance'
+  | 'pdf-2.0'
+  | 'no-output-intent'
+  | 'several-output-intents'
+  | 'no-profile'
+  | 'bad-output-intent'
+  | 'other-profile'
+  | 'other-condition';
+
+export interface MergeReport {
+  /** One entry per input, in order. */
+  inputs: MergeInputReport[];
+  /** Why `pdfa` is `null`; `null` when the result claims a PDF/A level. */
+  pdfaReason: MergePdfaReason | null;
+  /**
+   * The input `pdfaReason` is about, counted from 0: the first input that breaks the rule, or the only input when
+   * `unchanged`; `null` for `not-requested` and when the result claims a PDF/A level.
+   */
+  pdfaInput: number | null;
+}
+
+export interface MergeResult {
+  /** The merged file. */
+  bytes: Uint8Array;
+  /**
+   * The PDF/A level the result claims: `{ part: 2, conformance: 'B' }` when every input allows it (the claim is
+   * carried, not validated), else `null` (`report.pdfaReason` says why). Always `null` for one input given back
+   * as it was, whatever it claims.
+   */
+  pdfa: { part: 2; conformance: 'B' } | null;
+  report: MergeReport;
+}
+
+/**
+ * A merged file built one input at a time (`createMerger`): inputs are added and taken out again, with the exact
+ * length of the file known after each step, and the file is written by `finish`. One call at a time: a call made
+ * while another runs, and any call after `finish` has resolved, rejects (or, for `remove`, throws) with
+ * `PdfToolsError('INVALID_ARGUMENT')`.
+ */
+export interface Merger {
+  /**
+   * Reads one input as `merge` reads each, checks it against the same accepted form and limits, and copies what its
+   * pages reach; the merger keeps no reference to `bytes`. Resolves to the input's id (never given again by this
+   * merger), its pages without padding, and whether a blank page follows it. An add that rejects, for any reason,
+   * leaves the merger as it was. `signal` and `timeoutMs` bound this call.
+   */
+  add(bytes: Uint8Array, call?: { signal?: AbortSignal; timeoutMs?: number }): Promise<{ id: number; pages: number; padded: boolean }>;
+  /**
+   * Takes an input out: its pages, and every object no other input uses, are not in the file; the file is then the
+   * one a merger that never had the input would write. Throws `INVALID_ARGUMENT` for an id the merger does not hold.
+   */
+  remove(id: number): void;
+  /** The exact length in bytes that `finish` would give now: 0 with no input; after `finish`, that of the file it gave. */
+  readonly size: number;
+  /** The pages of the file now, blank pages included; after `finish`, those of the file it gave. */
+  readonly pages: number;
+  /**
+   * Writes the merged file of the inputs present, in the order they were added, with the report of `merge` for them.
+   * Rejects with `INVALID_ARGUMENT` when the merger holds no input. One input is written as a merged file of one
+   * input: only `merge` gives a single input back unchanged. A finish that rejects leaves the merger as it was;
+   * after one that resolves, the merger takes no more calls.
+   */
+  finish(call?: { signal?: AbortSignal; timeoutMs?: number }): Promise<MergeResult>;
+}
+
 /** The options of `readPageImage`: those of `open` without `password` (an encrypted file is refused, not opened), and the page. */
 export interface PageImageOptions {
   /** Changes to the default limits. */

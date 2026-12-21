@@ -1,11 +1,13 @@
 # API reference
 
 ```ts
-import { open, inspect, readPageImage, defaultLimits, PdfToolsError } from '@inkvero/pdf-tools';
+import { open, inspect, readPageImage, merge, createMerger, defaultLimits, defaultMergeLimits, PdfToolsError } from '@inkvero/pdf-tools';
 import type {
   PdfDoc, Inspection, Metadata, EInvoiceClaim, EmbeddedFiles, EmbeddedFile, XmlCheck, OpenOptions, Limits,
   ActiveKind, ActiveCounts, PageSize, InfoField, PdfToolsErrorCode, PdfToolsErrorDetails,
   PageImage, PageImageOptions, PageImageRefusal, PageImageDetail, PageImageMaskFilter,
+  MergeOptions, MergeResult, MergeReport, MergeInputReport, MergeDrop, MergeDropKind, MergeDropReason, MergeClaim,
+  MergePdfaReason, MergeLimits, Merger,
 } from '@inkvero/pdf-tools';
 ```
 
@@ -177,6 +179,359 @@ is not repaired into the form.
 whether the text is visible. The caps (16 content streams, 262,144 and 65,536 bytes, 64 operators, nesting 8, 20,000
 pixels a side, 40,000,000 pixels) are fixed; no option changes them. Each loop over the content checks the time
 limit and the abort signal.
+
+## `merge(inputs, options?): Promise<MergeResult>`
+
+Appends whole documents, in order, into one new file: for printing many letters as one job, for example. Each
+input is read as `open` reads it, checked against the form a merge accepts (below), and its pages are copied with
+everything they reach. What the merged file carries of each input, and what it leaves out, is in `report`.
+Rejects with a `PdfToolsError` for every problem; an input outside the accepted form is refused, never changed into
+it.
+
+```ts
+const { bytes, report } = await merge([letter, invoice, terms], { padToEven: true });
+```
+
+- `inputs`: an array of at least one `Uint8Array` (a `Buffer` is one). Fewer is `INVALID_ARGUMENT` with
+  `details.path` `'inputs'`; an element of another kind is `INVALID_ARGUMENT` at `'inputs[i]'`; more than
+  `maxInputs` is `LIMIT_EXCEEDED` before any input is read. The inputs are read one after another, each copied when
+  its turn comes: change none of them until the call has settled.
+- `options` (`MergeOptions`, optional, a plain object; an unknown key is `INVALID_ARGUMENT`). They are checked
+  before the inputs.
+  - `padToEven?: boolean`: add a blank A4 portrait page (595.28 by 841.89 points, no content) after each input
+    with an odd number of pages, so that each input starts on a new sheet when printed on both sides. Default
+    `false`.
+  - `pdfa?: 'keep' | 'drop'`: default `'keep'`: the result claims PDF/A-2b when every input allows it (see
+    [PDF/A](#pdfa)); `'drop'`: the result claims no PDF/A level, whatever the inputs claim. Any other value is
+    `INVALID_ARGUMENT`.
+  - `limits?: Partial<Limits & MergeLimits>`: the fields of `Limits` apply to each input on its own, as `open` applies
+    them (`maxBytes` to each input, `timeoutMs` to the reading and copying of each input and to the writing of the
+    result); the fields of `MergeLimits` to the merged file.
+  - `signal?: AbortSignal`: stops the whole call, as for `open`.
+  - `timeoutMs?: number`: time for the whole call, in milliseconds, a whole number of at least 1. Without it, the
+    call is bounded only by `limits.timeoutMs` for each input and for the writing.
+
+**The merged file.** A `%PDF-1.7` file with a classic cross-reference table and plain objects (no object streams):
+a catalog, one page tree with every page in order, and the objects the pages reach. An object that several inputs
+hold alike (a logo, a font) is kept once. The attributes a page inherits from its page tree (`/Resources`,
+`/MediaBox`, `/CropBox`, `/Rotate`) are given on each page: the boxes and the rotation written on it, the resources
+referred to from it. A resource dictionary that a node of the page tree holds itself is written once, as an object
+of its own, and each page below that node refers to it, so that it is not written again for every page. A page
+without resources anywhere gets empty ones, which readers take as the default. Boxes and a rotation that a node of
+the page tree holds are therefore written again on each page below it; every other value of an input is written
+once. The catalog holds the page tree; `/Lang` when every input has the same one; and,
+when the result claims PDF/A-2b, its XMP metadata and output intent ([PDF/A](#pdfa)). There is no Info dictionary
+and no date, and `/ID` is made from the file's own bytes, so the same inputs and options give the same bytes.
+
+**One input** is checked as every input is, then given back byte for byte: no padding, nothing left out (earlier
+revisions of an updated file included), with `report.inputs[0].unchanged` set, `pdfa` `null` and
+`report.pdfaReason` `'unchanged'` (the file keeps whatever claim it makes itself). Its copy is made to check it,
+under the limits of the merged file as a merged file of that input alone, and `maxMergedBytes` is checked against the
+input itself too. That copy can be larger than the input (its strings are written as hex strings), so with a
+`maxMergedBytes` between the two lengths the input is refused with `LIMIT_EXCEEDED`, although the file it would give
+back is within the limit. The default limits (inputs of at most 20 MB, a merged file of 500 MB) cannot reach this.
+
+**Time.** Each input is read and copied in short steps, with the event loop given a turn at least every few
+milliseconds; each loop over an input's objects and over the merged file checks the time limit and the abort
+signal. An input that fails or is stopped part way leaves nothing behind. After `abort()` runs, the call rejects
+with `ABORTED` and never resolves with data.
+
+### The accepted form
+
+Everything not listed here is refused. The checks run in a fixed order, so an input outside the form in several
+ways is always refused for the same one: encryption, damage, signatures, active content, the catalog, each page,
+then each object the pages reach.
+
+| An input has | What `merge` does | Why |
+| --- | --- | --- |
+| Encryption of any kind, also with an empty user password | refused, `ENCRYPTED` | decrypting would remove a protection the sender set |
+| A signature anywhere (a signature value with `/ByteRange`, a signature field, `/Perms`, `/DSS`, `/Legal`) | refused, `signature` | a merge breaks a signature |
+| Damage: a file that needed repair to be read, hidden objects, an object that cannot be decoded, an irregular page tree, a page tree node or an object the pages reach that readers read differently (irregular syntax, a key written twice, a further reading of its syntax, a stream whose `/Length` does not give its data, a reference under another generation than the object in force for its number) | refused, `DAMAGED` | the copy would be one reading of a file other readers read otherwise |
+| Incremental updates | kept: only the definitions in force are copied; `replacedDefinitions` counts those left behind | earlier revisions do not reach the result |
+| Object streams and cross-reference streams | kept: read, and written as plain objects | |
+| Active content counted by `inspect()` in any revision: every kind but `uri`, `embeddedFile` and `openAction` (scripts, launch, submit and import actions, XFA, rich media, 3D, media, embedded go-to, active additional actions, and `unresolved`) | refused, `active-content` | |
+| A form with fields, a form field or a widget annotation the pages reach, an XFA form to render | refused, `form` | fields merge by name, and leaving out widgets loses what they show |
+| A form without fields | left out, without a report entry | nothing is lost |
+| Links to the web (a URI action), or to a page of the same input (a destination array, or a go-to action with one) | kept, the page reference leading to the copied page | |
+| A link to a named destination (a name or a string, as `/Dest` or as a go-to action's `/D`) | the destination left out, the link kept; reported as `link-destinations` | names are not carried |
+| Any other link action, a link to a destination that is not a page of the input, an action with a next action | refused, `action` (links to other files and to programs are active content first) | |
+| Additional actions (`/AA`) anywhere the pages reach, and on the catalog | refused, `action` | |
+| An open action that is a destination or a go-to action | left out, reported | |
+| Any other open action | refused, `action` | |
+| Optional content (`/OCProperties`, `/OC` on anything the pages reach, an optional content group) | refused, `optional-content` | leaving it out changes what is shown |
+| An embedded file the pages reach (a file attachment annotation, a file specification with embedded files) | refused, `attachment` | attachments are not carried into the result |
+| Associated files (`/AF`) of the catalog, a page, or an object the pages reach | left out, the files named in `attachments` | |
+| The logical structure (`/StructTreeRoot`, `/MarkInfo`, pages' `/StructParents`) | left out, reported; the marked content in the pages stays | the result is not a tagged file |
+| Other annotations without actions | kept as they are, `/P` leading to the copied page, a popup kept with its parent | |
+| A reference from what the pages reach to the catalog or to a page tree node | refused, `page-tree-reference` | |
+| A page without a usable media box (four numbers) on itself or above it | refused, `DAMAGED`, `no media box` | |
+| A page attribute of the wrong form, as the page has it or else the nearest node above it that gives it (null, or a reference to nothing, does not give it): `/Resources` that is not a dictionary, `/CropBox` that is not four numbers, `/Rotate` that is not a whole multiple of 90 written in digits (`90.0` is not) | refused, `DAMAGED`, `page attribute` | readers skip such a value and take one from further up the page tree, or none, each in its own way; the merged page has nothing above it |
+| No pages | refused, `no-pages` | readers refuse a file without pages |
+| Pages of any size and rotation | kept as they are; padding is A4 portrait | |
+
+The catalog's keys:
+
+| Key | What `merge` does |
+| --- | --- |
+| `/Type`, `/Pages` | kept: the merged file's own catalog and page tree take their place |
+| `/Version`, `/Extensions` | left out, reported as `version`: the merged file has its own |
+| `/PageLabels`, `/Dests`, `/Outlines`, `/Threads`, `/ViewerPreferences`, `/PageLayout`, `/PageMode`, `/PieceInfo` | left out, reported: document-level navigation, settings and application data |
+| `/Names` | each name tree left out and reported (`named-destinations`, `attachments` with the files named, or `name-trees`); an empty tree without an entry; a script in it is active content |
+| `/OpenAction` | a destination or a go-to action left out and reported; any other refused, `action` |
+| `/AF` | left out, the files named |
+| `/StructTreeRoot`, `/MarkInfo` | left out, reported as `structure` |
+| `/Metadata` | left out, reported as `metadata`: a merged file that claims PDF/A has XMP metadata of its own |
+| `/OutputIntents` | when the result claims PDF/A, the first input's output intent is carried (and each input's equals it), so none is reported; otherwise left out, reported as `output-intents` |
+| `/Lang` | carried when every input has the same one (the same bytes), and then not reported; otherwise left out, reported as `language` |
+| `/AcroForm` | a form without fields left out; any other refused, `form` |
+| `/NeedsRendering` | refused, `form` |
+| `/AA` | refused, `action` |
+| `/OCProperties` | refused, `optional-content` |
+| `/Perms`, `/DSS`, `/Legal` | refused, `signature` |
+| `/URI` (the base of relative links: without it, links kept would lead elsewhere), `/Collection`, `/Requirements`, `/DPartRoot`, `/SpiderInfo` | refused, `catalog-key` |
+| any other key | refused, `catalog-key`, without `details.key` |
+
+The trailer's `/Info` dictionary is left out and reported as `document-info`.
+
+A page's keys:
+
+| Key | What `merge` does |
+| --- | --- |
+| `/Type`, `/Parent` (written anew), `/Resources`, `/MediaBox`, `/CropBox`, `/Rotate` (given on each page, inherited or not, as **The merged file** above says), `/LastModified`, `/BleedBox`, `/TrimBox`, `/ArtBox`, `/BoxColorInfo`, `/Contents`, `/Group`, `/Annots` (each annotation checked), `/Tabs`, `/UserUnit`, `/VP`, `/Dur`, `/Trans`, `/ID`, `/PZ`, `/TemplateInstantiated` | kept |
+| `/Thumb`, `/B`, `/PieceInfo`, `/Metadata`, `/AF` | left out, reported as page data (page XMP can hold personal data) |
+| `/StructParents` | left out, reported as `structure` |
+| `/AA` | refused, `action` |
+| `/SeparationInfo`, `/PresSteps`, `/OutputIntents`, `/DPart` | refused, `page-key` |
+| any other key | refused, `page-key`, without `details.key` |
+
+### PDF/A
+
+With `pdfa: 'keep'` (the default), the result claims PDF/A-2b when every input allows it:
+
+- its XMP metadata claims PDF/A part 2, conformance A, B or U (as `inspect()` reads the claim: `pdfa.part` 2);
+- it is not a PDF 2.0 file (neither its header nor its catalog's `/Version` says 2.0);
+- its catalog has exactly one output intent, whose `/S` is `/GTS_PDFA1` and whose ICC profile
+  (`/DestOutputProfile`) can be decoded under the input's limits;
+- that output intent, and everything it reaches, is within [the accepted form](#the-accepted-form): it is copied
+  as the objects the pages reach are, by the same rules. One that is not (it holds something a merge refuses, such
+  as optional content or a reference to the page tree, or something damaged, such as a reference under another
+  generation than the object in force) does not make the input refused: the input is merged as it would be with
+  `pdfa: 'drop'`, and nothing of that output intent is in the result;
+- that profile, decoded, and its `/OutputConditionIdentifier` are the same as the first input's (the profiles are
+  compared by what they decode to, not by how they are stored).
+
+The result then has the first input's output intent, once, copied as the objects the pages reach are (its profile
+kept once, also when the pages use it); a new XMP packet in the catalog's `/Metadata` (an unfiltered UTF-8 stream)
+with `pdfaid:part` 2, `pdfaid:conformance` B, `dc:format` `application/pdf` and `pdf:Producer` naming this package
+and its version, and nothing else: no date, and nothing of the inputs' own metadata; and `/Lang` when every input
+has the same one. A level A or U claim becomes level B: the logical structure is not carried. `result.pdfa` is
+`{ part: 2, conformance: 'B' }`.
+
+**The claim is carried, not validated.** The library does not check that the pages conform to PDF/A-2b; it
+relies on every input's own claim, and on the document objects it writes itself. Validate with veraPDF where it
+matters.
+
+When PDF/A is not kept, the result has no XMP metadata and no output intent (each input's are left out and
+reported), `result.pdfa` is `null`, `report.pdfaReason` says why, and `report.pdfaInput` names the input that
+decided it: the first input that breaks the rule, and for that input the first of these that applies:
+
+| `pdfaReason` | Why | `pdfaInput` |
+| --- | --- | --- |
+| `not-requested` | the call passed `pdfa: 'drop'` | `null` |
+| `unchanged` | one input, given back as it was; it keeps whatever claim it makes | `0` |
+| `no-claim` | the input's XMP metadata claims no PDF/A level, or it has none | the input |
+| `other-part` | it claims a PDF/A part other than 2 (PDF/A-3 e-invoices, for example) | the input |
+| `other-conformance` | it claims PDF/A-2 with a level other than A, B or U, or without one | the input |
+| `pdf-2.0` | its header or its catalog's `/Version` says PDF 2.0 | the input |
+| `no-output-intent` | it has no output intent, or one whose `/S` is not `/GTS_PDFA1` | the input |
+| `several-output-intents` | it has more than one output intent | the input |
+| `no-profile` | its output intent has no ICC profile stream that can be decoded | the input |
+| `bad-output-intent` | its output intent, or something it reaches, is outside the accepted form | the input |
+| `other-profile` | its ICC profile, decoded, differs from the first input's | the input |
+| `other-condition` | its `/OutputConditionIdentifier` differs from the first input's | the input |
+
+**Claims besides PDF/A.** An input's XMP metadata may make other claims, which the result never carries (its own
+XMP holds only the PDF/A claim, and it is not a tagged file). `report.inputs[i].claims` names those of input `i`:
+`'pdf-ua'` for a PDF/UA part (`pdfuaid:part`, read as the PDF/A claim is), `'e-invoice'` for an e-invoice
+declaration as `readMetadata().eInvoice` reads it (its invoice file is an attachment, left out too).
+
+### The result
+
+```ts
+interface MergeResult {
+  bytes: Uint8Array;                            // the merged file
+  pdfa: { part: 2; conformance: 'B' } | null;   // the claim the result carries (see PDF/A), else null
+  report: MergeReport;
+}
+interface MergeReport {
+  inputs: MergeInputReport[];                   // one per input, in order
+  pdfaReason: MergePdfaReason | null;           // why pdfa is null (see PDF/A); null when it is not
+  pdfaInput: number | null;                     // the input pdfaReason is about
+}
+interface MergeInputReport {
+  pages: number;                                // the input's pages, without padding
+  padded: boolean;                              // a blank page was added after it
+  unchanged: boolean;                           // the only input, given back as it was
+  dropped: MergeDrop[];
+  attachments: (string | null)[];               // the names of its embedded files, none of which is in the result
+  replacedDefinitions: number;                  // definitions an incremental update replaced, left behind
+  claims: MergeClaim[];                         // claims besides PDF/A its XMP makes, not carried
+}
+interface MergeDrop {
+  kind: MergeDropKind;                          // a word of the table below
+  reason: MergeDropReason;                      // 'document-level' | 'structure' | 'page-data' | 'named-destination'
+  count: number;
+}
+type MergeClaim = 'pdf-ua' | 'e-invoice';
+// MergePdfaReason: the words of the table under PDF/A, from 'not-requested' to 'other-condition'.
+```
+
+Every type named here is exported. `dropped` lists what was left out of the input, by kind, in the order of the
+table below; `count` is the number of entries left out of that kind: one for an entry of the document, one per page
+or per link for the others.
+`attachments` holds each embedded file's `/UF`, else its `/F`, or `null`: text from the file, so treat it as
+untrusted input. `pdfaReason`, `pdfaInput` and `claims` are described under [PDF/A](#pdfa); for one input given back
+as it was, `dropped`, `attachments` and `claims` are empty.
+
+| `kind` | What was left out | `reason` |
+| --- | --- | --- |
+| `outline` | `/Outlines` | `document-level` |
+| `page-labels` | `/PageLabels` | `document-level` |
+| `named-destinations` | `/Dests`, the `/Dests` name tree | `document-level` |
+| `attachments` | the `/EmbeddedFiles` name tree, `/AF` of the catalog; `/AF` of a page or of an object the pages reach | `document-level`; `page-data` |
+| `name-trees` | any other name tree | `document-level` |
+| `viewer-settings` | `/ViewerPreferences`, `/PageLayout`, `/PageMode` | `document-level` |
+| `document-info` | the trailer's `/Info` | `document-level` |
+| `open-action` | `/OpenAction` | `document-level` |
+| `structure` | `/StructTreeRoot`, `/MarkInfo`, pages' `/StructParents` | `structure` |
+| `metadata` | the catalog's `/Metadata` | `document-level` |
+| `output-intents` | `/OutputIntents`, when the result claims no PDF/A level | `document-level` |
+| `language` | `/Lang`, when the inputs have not all the same one | `document-level` |
+| `version` | `/Version`, `/Extensions` | `document-level` |
+| `threads` | `/Threads` | `document-level` |
+| `application-data` | `/PieceInfo` of the catalog; of a page | `document-level`; `page-data` |
+| `thumbnails` | pages' `/Thumb` | `page-data` |
+| `page-metadata` | pages' `/Metadata` | `page-data` |
+| `beads` | pages' `/B` | `page-data` |
+| `link-destinations` | a link's named destination | `named-destination` |
+
+The reasons: `document-level`, data about the whole document that a merged file does not carry; `structure`, the
+logical structure is not carried, so the result is not a tagged file; `page-data`, data attached to a page that
+is not needed to show or print it; `named-destination`, a link led to a named destination, and names are not
+carried.
+
+### `MergeLimits` and `defaultMergeLimits`
+
+| Limit | Default | Checked |
+| --- | --- | --- |
+| `maxInputs` | 2 000 | inputs of one call of `merge`, before any is read; inputs a merger holds at once, before an add reads its input |
+| `maxMergedPages` | 20 000 | pages of the merged file, blank pages included, before an input's pages are copied |
+| `maxMergedObjects` | 2 000 000 | objects of the merged file, its catalog and page tree included, as an input's objects are copied and before they are kept |
+| `maxMergedBytes` | 500 000 000 | bytes of the merged file, as an input's objects are copied and before they are kept (the length is known exactly then) |
+
+Each is a whole number of at least 0. `defaultMergeLimits` is a frozen object with these values. Past one, the call
+rejects with `LIMIT_EXCEEDED`, `details.limit` naming it, `details.value` its value and, for `merge`,
+`details.input` the input that would pass it (none for `maxInputs`).
+
+**What `merge` counts.** A later input can take something away from the merged file: the first input's output
+intent and the XMP packet once an input breaks the PDF/A rule, `/Lang` once an input has another or none. So after
+each input `merge` counts only what no later input can take away: the file without its PDF/A objects and without
+`/Lang`. That part only grows from one input to the next, so a merge refused part way would be refused for its
+finished file too. When the inputs are all in, the finished file is checked, PDF/A objects and `/Lang` included,
+before it is written; a refusal then names no input. So `merge` refuses a merge exactly when its finished file is
+over a limit (one input alone is checked through its copy, as [`merge`](#mergeinputs-options-promisemergeresult)
+says under "One input").
+
+**What a merger counts.** For `createMerger` the limits count the inputs present and the file as it stands after
+each add, PDF/A objects and `/Lang` included, which is what `size` gives: an add is refused when the file with it
+would be over a limit, also when a later add would make it smaller again. Taking an input out makes room again.
+
+**As an input is copied.** Each object its pages reach is counted against `maxMergedObjects` and `maxMergedBytes`
+as it is kept, before the copy goes on: its bytes as the merged file writes them, without the digits of object
+numbers, and its entry in the cross-reference table. That is never more than it adds to the file, so an input
+refused part way through its copy is one the exact count would refuse too, and the copy of an input far over a
+limit stops early.
+
+### Errors of `merge`
+
+An error about one input (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIMIT_EXCEEDED`,
+`NOT_MERGEABLE`) names it in `details.input`, counted from 0. `TIMEOUT`, `ABORTED`, `INVALID_ARGUMENT` and
+`INTERNAL` do not, nor does a `LIMIT_EXCEEDED` for `maxInputs` or for the finished file (see
+[`MergeLimits`](#mergelimits-and-defaultmergelimits)). A merger's `add` rejects with the same codes, without
+`details.input`: the input is the one it was given.
+
+`NOT_MERGEABLE` means an input holds something outside the accepted form. `details.reason` is one of:
+`'signature'`, `'form'`, `'active-content'`, `'action'`, `'optional-content'`, `'attachment'`,
+`'page-tree-reference'`, `'catalog-key'`, `'page-key'`, `'no-pages'`. Where a key of the tables above is refused,
+`details.key` names it (for example `'OCProperties'`); a key in no table is refused without being named, since
+error details never hold text from the file. `DAMAGED` gives its reason in `details.reason` too; among them
+`'no media box'` and `'page attribute'` for the pages' attributes (see [the accepted form](#the-accepted-form)).
+
+## `createMerger(options?): Merger`
+
+The merge of `merge`, one input at a time: each input is read and copied when it is added, and its buffer is let go
+then, so the caller need not hold every input until the end; the exact length of the file is known after every
+step; and an input can be taken out again, leaving no trace of it in the file. For a print job that must stay under
+a size, for example:
+
+```ts
+const m = createMerger({ padToEven: true });
+for (const letter of letters) {
+  const { id } = await m.add(letter);
+  if (m.size > 50_000_000) {
+    m.remove(id); // the file is now the one a merger that never had this letter writes
+    break;
+  }
+}
+const { bytes, pdfa, report } = await m.finish();
+```
+
+```ts
+function createMerger(options?: Omit<MergeOptions, 'signal' | 'timeoutMs'>): Merger;
+interface Merger {
+  add(bytes: Uint8Array, call?: { signal?: AbortSignal; timeoutMs?: number }): Promise<{ id: number; pages: number; padded: boolean }>;
+  remove(id: number): void;
+  readonly size: number;
+  readonly pages: number;
+  finish(call?: { signal?: AbortSignal; timeoutMs?: number }): Promise<MergeResult>;
+}
+```
+
+- `options`: those of `merge` without `signal` and `timeoutMs` (`padToEven`, `pdfa`, `limits`), checked as `merge`
+  checks them. An invalid one throws `INVALID_ARGUMENT` at once; `signal` and `timeoutMs` are unknown keys here, since
+  each call has its own.
+- `add(bytes, call?)`: reads one input as `merge` reads each (under its `Limits`, against the accepted form and the
+  limits of the merged file), copies what its pages reach, and resolves to `{ id, pages, padded }`: an id this
+  merger never gives again, the input's pages without padding, and whether a blank page follows it. The bytes are
+  copied when the call starts; the merger keeps no reference to them and nothing it keeps is a view of them (it keeps
+  objects written anew and copies of their stream data). `call.signal` and `call.timeoutMs` bound this call
+  (`limits.timeoutMs` when `timeoutMs` is not given). An add that rejects, for any reason (an input refused, a limit,
+  the time limit, an abort, a bad argument), leaves the merger as it was: the same `size`, `pages` and file.
+- `remove(id)`: takes the input out, at once: its pages, and every object no other input present uses, are not in
+  the file. An object it shares with others (a logo) stays, and the file is byte for byte the one a merger that never
+  had the input writes, with the PDF/A decision, `/Lang` and the report made from the inputs present (an input that
+  kept the file from claiming PDF/A-2b no longer does once it is out). An id the merger does not hold (never given,
+  or taken out already) throws `INVALID_ARGUMENT` with `details.path` `'id'`.
+- `size`: the exact length in bytes of the file `finish` would give now, after every add and every remove, PDF/A
+  objects included as the inputs present decide them; 0 with no input. Each add and remove keeps it up to date, so
+  reading it costs nothing.
+- `pages`: the pages of the file now, blank pages included.
+- `finish(call?)`: writes the file of the inputs present, in the order they were added, and resolves to a
+  `MergeResult` as `merge` gives it: `report.inputs` lists the inputs present, in that order, and `pdfaInput` counts
+  among them. With no input it rejects with `INVALID_ARGUMENT`, as `merge([])` does, and the merger takes more
+  inputs. **One input is written as a merged file** (padding, what is left out, the PDF/A rule): only `merge` gives a
+  single input back unchanged. A finish that rejects leaves the merger as it was; after one that resolves the merger
+  takes no more calls, and `size` and `pages` keep the values of the file it gave.
+- **One call at a time.** A call made while an `add` or a `finish` runs, and any call after a `finish` that resolved,
+  is refused with `INVALID_ARGUMENT` and `details.path` `'merger'`: `add` and `finish` reject, `remove` throws. While a
+  call runs, `size` and `pages` give the state before it.
+- **Limits.** Those of `MergeLimits` count the inputs present: `maxInputs` the inputs the merger holds at once, the
+  others the file as it would be with the input being added. Taking an input out makes room again.
+- **Time.** Each add and the finish work in short steps, as `merge` does. `remove` runs at once; its work is bounded
+  by the objects of the input and of a few others, not by the whole file.
+
+`merge(inputs, options)` with two inputs or more gives the bytes, the claim and the report of a merger given the same
+inputs in order and finished.
 
 ## `PdfDoc`
 
@@ -679,6 +1034,9 @@ class PdfToolsError extends Error {
 | `TIMEOUT` | `limit: 'timeoutMs'`, `value` |
 | `ABORTED` | |
 | `INVALID_ARGUMENT` | `path`, for example `'options.limits.maxPages'` |
+| `NOT_MERGEABLE` | `reason` (fixed words, see [`merge`](#errors-of-merge)), `input`, sometimes `key` |
 | `INTERNAL` | `reason`: the class name of the error that was caught |
+
+Errors of `merge` about one input also have `input`, the input counted from 0.
 
 Messages and details never hold text from the file.

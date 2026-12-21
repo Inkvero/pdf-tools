@@ -203,6 +203,16 @@ function numberEnd(bytes: Uint8Array, at: number, step: () => void): number {
 /** Whether a byte can start a number token, as pdf.js's lexer reads it. */
 export const isNumberStart = (c: number | undefined): boolean => c !== undefined && ((c >= 0x30 && c <= 0x39) || c === 0x2b || c === 0x2d || c === 0x2e);
 
+/** Where a string's decoding stands between two parts: the next byte to read, the next to write, a hex digit waiting for its pair (-1: none). */
+interface Decoding {
+  i: number;
+  n: number;
+  first: number;
+}
+
+/** Bytes of a string read between two steps when it is decoded in steps (`bytesSteps`). */
+const DECODE_STEP = 64 * 1024;
+
 /**
  * The bytes of a literal string, decoded as pdf.js decodes them (Lexer.getString). Without a backslash this is
  * `raw` itself, a view of the file's bytes: callers only read string bytes. `step` is called every SCAN_CHECK bytes
@@ -212,13 +222,41 @@ function decodeString(raw: Uint8Array, step: () => void): Uint8Array {
   if (raw.indexOf(0x5c) < 0) return raw;
   // No escape decodes to more bytes than it is written in, so the result fits in as many bytes as `raw`.
   const out = new Uint8Array(raw.length);
-  let n = 0;
-  let next = SCAN_CHECK;
-  for (let i = 0; i < raw.length; i += 1) {
-    if (i >= next) {
-      step();
-      next = i + SCAN_CHECK;
-    }
+  const d: Decoding = { i: 0, n: 0, first: -1 };
+  for (;;) {
+    literalPart(raw, out, d, d.i + SCAN_CHECK);
+    if (d.i >= raw.length) return out.subarray(0, d.n);
+    step();
+  }
+}
+
+/** As `decodeString`, in steps: the same bytes, with `step` called and a step given after every DECODE_STEP bytes read. */
+function* decodeStringSteps(raw: Uint8Array, step: () => void): Generator<void, Uint8Array, void> {
+  for (let at = 0; ; at += DECODE_STEP) {
+    if (at >= raw.length) return raw;
+    if (raw.subarray(at, at + DECODE_STEP).indexOf(0x5c) >= 0) break;
+    step();
+    yield;
+  }
+  const out = new Uint8Array(raw.length);
+  const d: Decoding = { i: 0, n: 0, first: -1 };
+  for (;;) {
+    literalPart(raw, out, d, d.i + DECODE_STEP);
+    if (d.i >= raw.length) return out.subarray(0, d.n);
+    step();
+    yield;
+  }
+}
+
+/**
+ * Decodes the literal string `raw` from `d.i` on into `out` from `d.n` on, as `decodeString` describes, up to the
+ * first byte at or after `to` that starts no escape (an escape is read whole), and notes in `d` where it stopped.
+ */
+function literalPart(raw: Uint8Array, out: Uint8Array, d: Decoding, to: number): void {
+  const end = Math.min(to, raw.length);
+  let n = d.n;
+  let i = d.i;
+  for (; i < end; i += 1) {
     const c = raw[i];
     if (c !== 0x5c) {
       out[n++] = c;
@@ -250,7 +288,9 @@ function decodeString(raw: Uint8Array, step: () => void): Uint8Array {
         }
     }
   }
-  return out.subarray(0, n);
+  // (A backslash at the very end stops the decoding: `i` is past the end then.)
+  d.i = i;
+  d.n = n;
 }
 
 /** Whether a hex string holds a character that is neither a hex digit nor white space (pdf.js skips it, qpdf does not). */
@@ -366,20 +406,49 @@ export function digitsOnly(b: Uint8Array, start: number, end: number): boolean {
 function decodeHex(raw: Uint8Array, step: () => void): Uint8Array {
   // Two digits make a byte and a last odd one a byte of its own: at most half the written length, rounded up.
   const out = new Uint8Array((raw.length + 1) >> 1);
-  let n = 0;
-  let first = -1;
-  for (let i = 0; i < raw.length; i += 1) {
-    if ((i & (SCAN_CHECK - 1)) === SCAN_CHECK - 1) step();
-    const d = hexDigit(raw[i]);
-    if (d < 0) continue;
-    if (first < 0) first = d;
+  const d: Decoding = { i: 0, n: 0, first: -1 };
+  for (;;) {
+    hexPart(raw, out, d, d.i + SCAN_CHECK);
+    if (d.i >= raw.length) return hexEnd(out, d);
+    step();
+  }
+}
+
+/** As `decodeHex`, in steps: the same bytes, with `step` called and a step given after every DECODE_STEP bytes read. */
+function* decodeHexSteps(raw: Uint8Array, step: () => void): Generator<void, Uint8Array, void> {
+  const out = new Uint8Array((raw.length + 1) >> 1);
+  const d: Decoding = { i: 0, n: 0, first: -1 };
+  for (;;) {
+    hexPart(raw, out, d, d.i + DECODE_STEP);
+    if (d.i >= raw.length) return hexEnd(out, d);
+    step();
+    yield;
+  }
+}
+
+/** Decodes the hex string `raw` from `d.i` up to `to` into `out` from `d.n` on, as `decodeHex` describes, and notes in `d` where it stopped. */
+function hexPart(raw: Uint8Array, out: Uint8Array, d: Decoding, to: number): void {
+  const end = Math.min(to, raw.length);
+  let n = d.n;
+  let first = d.first;
+  for (let i = d.i; i < end; i += 1) {
+    const x = hexDigit(raw[i]);
+    if (x < 0) continue;
+    if (first < 0) first = x;
     else {
-      out[n++] = (first << 4) | d;
+      out[n++] = (first << 4) | x;
       first = -1;
     }
   }
-  if (first >= 0) out[n++] = first << 4;
-  return out.subarray(0, n);
+  d.i = end;
+  d.n = n;
+  d.first = first;
+}
+
+/** The bytes of a hex string decoded to its end: a last odd digit is a byte of its own. */
+function hexEnd(out: Uint8Array, d: Decoding): Uint8Array {
+  if (d.first >= 0) out[d.n++] = d.first << 4;
+  return out.subarray(0, d.n);
 }
 
 /** How many occurrences of the spellings of an end of stream data are looked at in one step of the search. */
@@ -1177,11 +1246,11 @@ export class Lexer {
         return new PdfName(t.v);
       case STR: {
         const raw = this.bytes.subarray(t.a, t.b);
-        return new PdfString(() => decodeString(raw, () => this.work.checkpoint()), () => literalIrregular(raw), raw.length);
+        return new PdfString((steps) => (steps ? decodeStringSteps(raw, () => this.work.checkpoint()) : decodeString(raw, () => this.work.checkpoint())), () => literalIrregular(raw), raw.length);
       }
       case HEX: {
         const raw = this.bytes.subarray(t.a, t.b);
-        return new PdfString(() => decodeHex(raw, () => this.work.checkpoint()), () => hexIrregular(raw), raw.length);
+        return new PdfString((steps) => (steps ? decodeHexSteps(raw, () => this.work.checkpoint()) : decodeHex(raw, () => this.work.checkpoint())), () => hexIrregular(raw), raw.length);
       }
       case LIT:
         return t.v;

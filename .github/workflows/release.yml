@@ -50,12 +50,14 @@ jobs:
         if: steps.release.outputs.release == 'true'
         run: npm ci
 
-      # Same as ci.yml: the readers the differential tests compare against.
+      # Same as ci.yml: the readers the differential tests compare against, and the
+      # veraPDF validator (pinned by digest in test/support/verapdf-image.txt).
       - name: Test tools
         if: steps.release.outputs.release == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends qpdf poppler-utils ghostscript
+          docker pull "$(cat test/support/verapdf-image.txt)"
 
       # The timed tests (the `timed` vitest project) are left out here: they ran
       # in CI on the pull request, on the same tree, before the merge. Repeated

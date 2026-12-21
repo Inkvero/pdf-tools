@@ -45,7 +45,8 @@ Structural values (`/N`, `/First`, `/Length`, `/W`, `/Index`, `/Size`, `/Filter`
 - *Descriptions that another reader would contradict.* `readEmbeddedFiles()` describes the embedded files of the document in force, and its `complete` flag says that no other reader shows an embedded file, a name or bytes the report lacks or reports differently (one-directional: on an unusual file a reader may show fewer files or none, fail to open the file, or warn: pdf.js on a cross-reference subsection that starts with a free entry other than object 0, readers that do not read an object stream given a generation other than 0, and pypdf on keys that Python's GBK and the browsers' GBK decode differently are known cases). It is limited to a plain-file profile, where readers were seen to agree: not encrypted (no `/Encrypt` in any trailer; readers differ in decrypting partial cipher blocks and much else), `%PDF-` at byte 0, the file ending exactly with `startxref`, its offset, `%%EOF` and at most one end of line, and each embedded file stored uncompressed or as one whole `/FlateDecode` stream without parameters. Within the profile the whole file must be written in one form, whether the description reads a definition or not, and also in a file without embedded files: no hidden objects, no repair, nothing `unresolved`, object headers at the start of a line with single spaces, no string escape, hex string, key, word, number, control byte or white space that readers read differently, streams with `stream` and its line end, an integer `/Length` and `endstream` after at most one end of line, cross-reference tables of 20-byte entries, cross-reference streams of known entry types, exact cross-reference offsets for sections and for every entry, integers of trailers and structural streams written in digits, every object below the newest `/Size` and below a third of the file length, no object whose whole value is a reference, no generation of 65535, object streams read from their definition in force with headers that match the cross-reference stream, a catalog with `/Type /Catalog`, a `/Pages` node and count pdf.js reads without a warning when it opens the file, no name of more than 127 bytes (pdf.js warns about each), no empty node in the `/EmbeddedFiles` name tree and at most 1 000 entries in it (pypdf lists nothing from a longer one), file specifications of at most 100 entries (MuPDF loses the name and data of a larger one), and every file attachment annotation in the file giving a file the name tree lists; with limits raised past the defaults, also no array or dictionary of more than 100 000 entries, no stream over 75 000 000 bytes as written or (an object stream, a cross-reference stream, an embedded file) decoded, and no more than 250 000 000 bytes of embedded files decoded together, pypdf's limits. Then it is `false` whenever the files described are not exactly the files detection counted, the trailers disagree on the catalog, a generation disagrees anywhere, or any object, key, name or stream read on the way could be read another way (another definition in any revision, but for the catalog in the one form described below, a definition the cross-reference chain does not lead to, a repeated key, name-tree keys that repeat, are out of order, outside their `/Limits` or given by reference, `/F` and `/UF` naming the file differently, a name readers decode differently or an empty one, a name, key, `/Limits` string or date written in more than 4 096 bytes (not read at all), a platform-specific name, two file specifications for one stream, a name-tree key that is not the file name, `/EF /UF` without a `/UF` name, decode parameters, a stream `/Length` that does not match its data). The full list is in [docs/api.md](docs/api.md#embeddedfiles), with how the rules are tested. Every string, dictionary and array the description reads is read once however many places use it by reference, so its work is in proportion to the file; the text a report carries is bounded by the size of the file. Each stream is decoded and checked once, however many file specifications give it, under `maxStreamBytes` and `maxInflateBytes`; a file over them or damaged has no size, never fails the call, and stops the decoding of further files, so that the work a failing decoder does before the budget stops it cannot add up. `complete` was compared with what pdf.js, qpdf, MuPDF and pypdf read, on generated, mutated and published files, in checks run outside the test suite (every file called complete is read by all four, and any difference in key, shown name, size or content, any failure to open the file, any repair, any message about the file's structure, and any warning while a reader opens the file and lists and reads its attachments counts; a file a reader shows through a file attachment annotation that the list lacks counts too. Messages about pages, forms, the outline, other name trees, other annotations, actions, fonts, page content, unrelated stream data and linearization data, and a page a reader fails to load, are not part of `complete`: they are counted by kind, not as disagreements). The test suite itself compares the list with pdf.js on every fuzzed file pdf.js opens, and runs qpdf and pdf.js on its generated files; MuPDF and pypdf are not part of it. It is not a proof about every reader.
 - *Silent failure.* Anything that cannot be read within the limits is an error (`DAMAGED`, `LIMIT_EXCEEDED`, `TIMEOUT`...), never an empty report. A caller that refuses on any error and on any active count fails closed.
 
-Nothing in a file is executed, no file or network access happens, and nothing is written.
+Nothing in a file is executed, no file or network access happens, and nothing is written to disk: `merge` returns
+the file it makes in memory, and changes none of its inputs.
 
 **How a file is read, and whose code does it.** All of it is this library's own code, with no runtime dependencies: the parser for values, the reading of the file structure (header, the sequence of objects, cross-reference tables and streams and their `/Prev` chain, the scan for object headers, object streams), stream decoding, decryption (the standard security handler, revisions 2 to 6, adapted from the Inkvero PDF editor), the page tree, metadata and the detection. The value parser follows pdf.js's tokenizing and parsing rules, so that odd syntax is read as that widely used reader reads it; where pdf.js and qpdf differ in a way that changes what a dictionary holds, the object is read both ways and both readings are inspected; where pdf.js gives up on an object, as much of it as can be read is inspected and the object counts as `unresolved`. [docs/syntax.md](docs/syntax.md) lists every case.
 
@@ -123,6 +124,90 @@ Nothing in a file is executed, no file or network access happens, and nothing is
 - **Not covered**: whether the JPEG itself is valid or harmless; whether the page looks as it should when drawn;
   linearized files, which are refused in this version; a page whose picture is split in several images or has text
   over it, which is refused, not described.
+
+## `merge`
+
+`merge()` reads untrusted inputs and writes a new file from them, so what it accepts is decided in advance and
+narrow; everything else is refused. What it reads, what it refuses and what it writes:
+
+- **It reads each input as `open` reads it**, under that input's own `Limits`, and copies what the input's pages
+  reach: the pages, their resources, contents, fonts, images and annotations. One input is open at a time; what is
+  kept of it are new bytes and copies of its stream data, never a view of the input. `createMerger` holds that
+  between its calls for the inputs present, and nothing else of them; `remove` lets go of the stream data of every
+  object no other input uses, and of an input's other bytes with the last of its objects. A merger's file after
+  `remove` is the one it would have been without the input: nothing of the input's own pages or objects is in it.
+- **It refuses** (`NOT_MERGEABLE`, `DAMAGED` or `ENCRYPTED`, with `details.input`) what would change the meaning of
+  the result or what other readers would read otherwise: encryption of any kind, signatures, damage (a file that
+  needed repair, hidden objects, objects that cannot be decoded or that readers read differently, an irregular
+  page tree, a stream whose `/Length` does not give its data, a reference under another generation than the
+  object in force, a page's resources, crop box or rotation of the wrong form, which readers replace each in their
+  own way), an input without pages, active content of any kind counted by `inspect()`
+  but links to the web and embedded files, forms with fields, optional content, actions other than links to the
+  web or to a page of the same input, embedded files the pages reach, references from the pages to the catalog or
+  the page tree, and every catalog or page key outside its table. The tables are in
+  [docs/api.md](docs/api.md#the-accepted-form). Nothing is repaired into the form.
+- **It leaves out**, and reports, document-level data a print file does not need (outlines, page labels, named
+  destinations, name trees, attachments, viewer settings, the Info dictionary, the open action, each input's
+  metadata, and its output intents and language unless the result carries them), the logical structure, and page data
+  (thumbnails, page metadata, application data, beads). Attachments are named in the report: text from the file, to
+  be treated as untrusted. Claims besides PDF/A in an input's XMP (PDF/UA, an e-invoice declaration) are named, not
+  carried.
+- **PDF/A is carried, not validated.** When every input claims PDF/A-2 with the same output intent (the ICC
+  profiles compared decoded), the result claims PDF/A-2b: it carries the first input's output intent and writes an
+  XMP packet of its own that holds the claim, the format and the producer, and nothing from the inputs; `/Lang` is
+  carried when every input has the same one. An output intent is copied by the rules of the pages' objects: one
+  outside the accepted form is not carried, and the input is merged without the claim (`bad-output-intent`), as
+  with `pdfa: 'drop'`. Nothing checks at run time that the pages conform; the tests check merged files with veraPDF.
+- **It writes** every object again in one form: names with `#` escapes for every byte outside `!` to `~` and for `#` and the delimiters, strings
+  as hex strings, numbers as the shortest decimal that reads back as the same value, never with an exponent,
+  plain objects without object streams, a classic cross-reference table, and each stream's data as stored (never
+  decoded or encoded again) to the length its `/Length` gives, with that `/Length` written as a number. No date, no randomness: the same inputs give the
+  same bytes. Content streams, fonts and images are copied without being parsed or checked. A value of an input is
+  written once, except boxes and a rotation that a node of the page tree holds, which are repeated on each page below
+  it; a resource dictionary that the page tree holds is written once and referred to from each page below it.
+- **Limits.** Besides each input's `Limits`, `MergeLimits` bound the merged file: 2,000 inputs, 20,000 pages,
+  2,000,000 objects and 500,000,000 bytes by default, each checked before the work that would pass it: the objects
+  and bytes as each object an input's pages reach is kept, so that the copy of an input far over a limit stops early,
+  and again exactly once the input is copied; for `createMerger`, on the inputs present. One input given back by
+  `merge` is checked as a merged file of it alone would be; that copy can be larger than the input (strings written as
+  hex), so a `maxMergedBytes` between the two lengths refuses an input that would come back within it (the default
+  limits cannot reach this). `merge` counts after each input only what no later input can take away (the
+  file without its PDF/A objects and `/Lang`) and checks the finished file before writing it, so it refuses a merge
+  exactly when the finished file is over a limit. `timeoutMs` bounds the whole call, and `limits.timeoutMs` each
+  input and the writing (for a merger, each call's `timeoutMs`); the abort signal stops the call at any step.
+- **Memory.** Besides the inputs the caller holds, a merge needs:
+  - **the input being added**: it is read as `open` reads it, which peaks at about 1.6 to 2 KB per object of the
+    input, and copied, which adds a few hundred bytes per object. An input of 249,990 small objects (16.4 MB, at
+    the default `maxObjects` of 250,000) peaks at about 500 MB for `open()` alone and 650 to 680 MB for one
+    merger `add`, measured on Node 26 on an Apple-silicon machine. This is let go when the add ends; only one input
+    is read at a time. Lower `maxObjects` to lower it.
+  - **the merged file**: the copied objects, and at the end the written file besides them, so about twice the
+    output.
+  - **the lists of reached objects**: each input present keeps the list of the objects its pages reach (4 bytes an
+    entry), and each object that several inputs reach keeps the list of those inputs (8 bytes an entry, and up to
+    half as much again while the list grows). So about 12 to 16 bytes for each object of each input's pages, also
+    when the objects are equal and written once: 200 copies of an input of 5,000 objects measured 15.6 bytes an
+    entry. **These lists have no limit on their total.** It is bounded only by `maxInputs` times what each input
+    reaches (at most its `maxObjects`): at the defaults, 2,000 copies of one input of 250,000 objects make 500 million
+    entries, about 6 to 8 GB, for a merged file little larger than one input.
+  - **At the default merge limits, measured** (Node 26 on an Apple-silicon machine with 48 GB, one `merge` in a fresh
+    process):
+    - Ten inputs that make 2,000,000 objects (133 MB in all) peaked at about 1,900 MB of resident memory with Node's
+      default heap, and at about 1,000 MB with `--max-old-space-size=500`. Most of the difference is what reading the
+      inputs leaves to the garbage collector, which a large heap collects late; a smaller heap limit lowers the peak.
+    - Twenty-six inputs that make a file of 500,000,000 bytes peaked at about 1,550 MB, about a third of it the inputs
+      themselves: `merge` needs all of them at once. `createMerger` takes one input at a time and keeps no
+      reference to it, so a caller can let each input go after its `add`.
+  - **With untrusted inputs**, set the limits on your side for the memory you have: `maxInputs` and `maxObjects`
+    bound the lists (their product is the most entries) and `maxObjects` the reading of each input. For example,
+    `maxInputs: 200` and `maxObjects: 50_000` bound the lists to 10 million entries (about 160 MB) and the reading of
+    one input to about 100 MB. Or limit the inputs you pass in, by count and by size, before calling.
+- **Time and size, measured.** On 500 generated three-page letters sharing a 512 KB logo, the whole merge took about
+  1.0 s and a peak RSS of about 200 MB (Node 26, an Apple-silicon machine), for a 7.1 MB result.
+- **Not covered**: the result is checked by this library's reader, `qpdf --check` and Poppler's `pdfinfo` in the
+  tests, not rendered and compared with its inputs; whether a merged file that claims PDF/A-2b conforms
+  (nothing checks it at run time; the tests check it with veraPDF on generated inputs only); whether a content stream,
+  font or image of an input is itself well formed.
 
 ## Measured worst cases
 
