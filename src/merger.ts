@@ -120,6 +120,9 @@ const grow = (a: Int32Array<ArrayBuffer>, n: number): Int32Array<ArrayBuffer> =>
 
 const internal = (reason: string): PdfToolsError => new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason });
 
+/** Whether the merged file, as `state` decides, claims PDF/A-2b and so carries the first input's output intent `intent`. */
+const carriesIntent = (state: PdfaState, intent: Input['intent']): intent is NonNullable<Input['intent']> => state.broken === undefined && state.count > 0 && intent !== undefined;
+
 /**
  * The bytes object `k` of `chunk` takes in the merged file besides the digits of numbers: `n 0 obj`'s ` 0 obj` and
  * its line end, its bytes, ` 0 R` after each reference (and `2`, the page tree's number, for one to the page tree),
@@ -148,6 +151,11 @@ class Store implements KeptIndex {
   /** Per id, while pages reach it: the input whose walk numbers it, and how many references lead to it (from the page tree for a page). */
   home = new Int32Array(1024);
   refs = new Int32Array(1024);
+  /**
+   * Per id, as the length was last worked out: the number of an object numbered by an input whose numbers pass a
+   * power of ten (only those are written), so that a reference to it costs one lookup.
+   */
+  numbers = new Int32Array(1024);
   /** Content key to id. */
   readonly index = new Map<string, number>();
   /**
@@ -241,6 +249,14 @@ function digitsUpTo(m: number): number {
   let total = 0;
   for (let d = 1, low = 1; low <= m; d += 1, low *= 10) total += d * (Math.min(m, low * 10 - 1) - low + 1);
   return total;
+}
+
+/** Runs `steps` to the end at once, with no turn and no clock: for work bounded by a few inputs. */
+function atOnce<T>(steps: Generator<void, T, void>): T {
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
 }
 
 /** What one more input changes, worked out before it is kept. */
@@ -372,36 +388,57 @@ export class Merger {
   /**
    * What is written after the pages' objects, numbered from `next`: with the claim, the objects of the first input's
    * output intent (`intent`) that are not among the pages' objects (`paged`), then the XMP packet. `pageNumber` gives
-   * the number of one of the pages' objects. The objects of `intent` are in the store or in `pending`.
+   * the number of one of the pages' objects, in one lookup. The objects of `intent` are in the store or in `pending`.
+   * One step per 4,096 objects of the intent looked at, and per object measured.
    */
-  private tail(state: PdfaState, intent: Input['intent'], paged: (id: number) => boolean, pageNumber: (id: number) => number, next: number, pending?: Chunk): Tail {
+  private *tail(state: PdfaState, intent: Input['intent'], paged: (id: number) => boolean, pageNumber: (id: number) => number, next: number, pending?: Chunk): Generator<void, Tail, void> {
     const lang = state.lang;
-    if (state.broken !== undefined || state.count === 0 || intent === undefined) return { catalog: catalogText(undefined, undefined, lang), intent: new Map(), xmp: undefined, count: 0, body: 0 };
+    if (!carriesIntent(state, intent)) return { catalog: catalogText(undefined, undefined, lang), intent: new Map(), xmp: undefined, count: 0, body: 0 };
     const extra = new Map<number, number>();
     let n = next;
-    for (const id of intent.order) if (!paged(id) && !extra.has(id)) extra.set(id, n++);
+    let steps = 0;
+    for (const id of intent.order) {
+      if (!paged(id) && !extra.has(id)) extra.set(id, n++);
+      if ((++steps & (XREF_STEP - 1)) === 0) yield;
+    }
+    // (An object of `extra` is not among the pages' objects.)
     const numberOf = (id: number): number => {
-      const v = id === ROOT ? 2 : (extra.get(id) ?? (paged(id) ? pageNumber(id) : 0));
+      const v = id === ROOT ? 2 : paged(id) ? pageNumber(id) : (extra.get(id) ?? 0);
       if (!(v > 0)) throw internal('slot');
       return v;
     };
     let body = 0;
-    for (const [id, num] of extra) body += digits(num) + 7 + this.objectLength(id, numberOf, pending) + 8;
+    for (const [id, num] of extra) {
+      body += digits(num) + 7 + this.objectLength(id, numberOf, pending) + 8;
+      yield;
+    }
     const xmp = n++;
     body += digits(xmp) + 7 + XMP_LENGTH + 8;
     return { catalog: catalogText(xmp, numberOf(intent.root), lang), intent: extra, xmp, count: n - next, body };
   }
 
+  /** The objects and the exact length of the merged file as it is, at once (`lengthSteps`). */
+  private lengthOf(): { objects: number; length: number } {
+    return atOnce(this.lengthSteps());
+  }
+
   /**
    * The objects and the exact length of the merged file: as it is, or with `change` (one more input) and the PDF/A
    * decision `pdfa` with it. A sum over the inputs, and a walk over those whose numbers pass a power of ten (at most
-   * one per power) and over the PDF/A objects.
+   * one per power) and over the PDF/A objects: each reference costs one lookup. One step per 4,096 objects walked,
+   * and as `tail` says.
    */
-  private lengthOf(change?: Change, pdfa: PdfaState = this.pdfa): { objects: number; length: number } {
+  private *lengthSteps(change?: Change, pdfa: PdfaState = this.pdfa): Generator<void, { objects: number; length: number }, void> {
     const { store } = this;
     const added = change?.input;
     const first = change === undefined ? Number.MAX_SAFE_INTEGER : change.chunk.first;
     if (this.inputs.length === 0 && added === undefined) return { objects: 0, length: 0 };
+    const firstInput = this.inputs.length > 0 ? this.inputs[0] : added!;
+    // With the claim, the output intent's references to the pages' objects need their numbers: those of the inputs
+    // walked are noted on the way.
+    const noting = carriesIntent(pdfa, firstInput.intent);
+    if (noting) store.numbers = grow(store.numbers, change === undefined ? store.count : first + change.chunk.count);
+    const { numbers } = store;
     const refsOf = (id: number): number => (id >= first ? change!.freshRefs[id - first] : store.refs[id] + (change?.refDelta.get(id) ?? 0));
     const numbersHere = (input: Input, id: number): boolean =>
       input === added ? id >= first || change!.joining.has(id) : store.pageOwners[id] > 0 && store.home[id] === input.id;
@@ -416,38 +453,47 @@ export class Merger {
     let refDigits = 0;
     let number = 3;
     const walked = new Set<Input>();
-    const sum = (input: Input, refs: number): void => {
+    /** Whether `input`'s numbers, from `number` on, pass a power of ten; if not, the digits of the references to them. */
+    const spans = (input: Input, refs: number): boolean => {
       input.base = number;
       const { count } = input;
-      if (count === 0) return;
+      if (count === 0) return false;
       const d = digits(number);
       if (d === digits(number + count - 1)) {
         refDigits += d * refs;
-      } else {
-        walked.add(input);
-        let n = number;
-        for (const id of input.order) if (numbersHere(input, id)) refDigits += refsOf(id) * digits(n++);
-        if (n !== number + count) throw internal('count');
+        number += count;
+        return false;
       }
-      number += count;
+      return true;
     };
-    for (const input of this.inputs) sum(input, input.refs);
+    /** The digits of each reference to `input`'s objects, from their numbers (noted when `noting`). */
+    const walk = function* (input: Input): Generator<void, void, void> {
+      walked.add(input);
+      let n = number;
+      let steps = 0;
+      for (const id of input.order) {
+        if (numbersHere(input, id)) {
+          if (noting) numbers[id] = n;
+          refDigits += refsOf(id) * digits(n++);
+        }
+        if ((++steps & (XREF_STEP - 1)) === 0) yield;
+      }
+      if (n !== number + input.count) throw internal('count');
+      number = n;
+    };
+    for (const input of this.inputs) if (spans(input, input.refs)) yield* walk(input);
     if (change !== undefined) {
       for (const [input, d] of change.inputDelta) if (!walked.has(input)) refDigits += digits(input.base) * d;
-      sum(change.input, change.input.refs);
+      if (spans(change.input, change.input.refs)) yield* walk(change.input);
     }
     const lastPage = number - 1;
+    // Only the length is worked out here, so a number with as many digits does: the numbers of an input that does not
+    // pass a power of ten all have as many as its first.
     const pageNumber = (id: number): number => {
       const home = homeOf(id);
-      let n = home.base;
-      for (const other of home.order) {
-        if (other === id) return n;
-        if (numbersHere(home, other)) n += 1;
-      }
-      throw internal('slot');
+      return walked.has(home) ? numbers[id] : home.base;
     };
-    const firstInput = this.inputs.length > 0 ? this.inputs[0] : added!;
-    const tail = this.tail(pdfa, firstInput.intent, paged, pageNumber, lastPage + 1, change?.chunk);
+    const tail = yield* this.tail(pdfa, firstInput.intent, paged, pageNumber, lastPage + 1, change?.chunk);
     const pages = this.pageCount + (added?.pages.length ?? 0);
     const pagesBody = KIDS_OPEN.length + 4 * pages + Math.max(0, pages - 1) + KIDS_CLOSE.length + digits(pages) + '>>'.length;
     const body = this.fixed + (change?.fixed ?? 0) + digitsUpTo(lastPage) - digitsUpTo(2) + refDigits + tail.body;
@@ -512,13 +558,15 @@ export class Merger {
     const measured = yield* this.measure(copied, facts, lang, work);
     if (measured.objects > maxMergedObjects) throw limitError('maxMergedObjects', maxMergedObjects, 'the merged file would have too many objects');
     if (measured.length > maxMergedBytes) throw limitError('maxMergedBytes', maxMergedBytes, 'the merged file would be too large');
+    // A time limit that passed during the last step, or an abort, ends the add here, when the work ends.
+    work.checkpoint();
     return { copied, findings, measured };
   }
 
   /**
    * What the input changes: the objects its pages reach that join the pages' objects (its new ones, and those kept
    * before for an output intent only), the references they add, and with them the PDF/A decision and the merged
-   * file's objects and length. One step per 4,096 objects.
+   * file's objects and length. One step per 4,096 objects and references, and as `lengthSteps` says.
    */
   private *measure(copied: CopiedInput, facts: PdfaFacts, lang: string | null, work: Work): Generator<void, Measured, void> {
     const { store } = this;
@@ -534,21 +582,25 @@ export class Merger {
       if (id >= first) freshRefs[id - first] += 1;
       else refDelta.set(id, (refDelta.get(id) ?? 0) + 1);
     };
-    const join = (c: Chunk, k: number): void => {
+    /** Object `k` of `c` joins the pages' objects; returns how many references it holds. */
+    const join = (c: Chunk, k: number): number => {
       fixed += fixedLength(c, k);
       for (let s = c.slotAt[k]; s < c.slotAt[k + 1]; s += 2) if (c.slots[s + 1] !== ROOT) refer(c.slots[s + 1]);
       count += 1;
+      return (c.slotAt[k + 1] - c.slotAt[k]) / 2;
     };
     let steps = 0;
     for (const id of order) {
+      steps += 1;
       if (id >= first) {
         paged[id - first] = 1;
-        join(chunk, id - first);
+        steps += join(chunk, id - first);
       } else if (store.pageOwners[id] === 0) {
         joining.add(id);
-        join(store.chunk(id), id - store.chunk(id).first);
+        steps += join(store.chunk(id), id - store.chunk(id).first);
       }
-      if ((++steps & (XREF_STEP - 1)) === 0) {
+      if (steps >= XREF_STEP) {
+        steps = 0;
         work.checkpoint();
         yield;
       }
@@ -559,6 +611,7 @@ export class Merger {
     const inputDelta = new Map<Input, number>();
     for (const id of order) if (id >= first) refs += freshRefs[id - first];
     for (const [id, d] of refDelta) {
+      if ((++steps & (XREF_STEP - 1)) === 0) yield;
       if (joining.has(id)) {
         refs += d;
         continue;
@@ -572,7 +625,7 @@ export class Merger {
     const input: Input = { id: this.nextId, order, pages, padded: copied.padded, intent: copied.intent, facts, lang, count, refs, base: 0 };
     const change: Change = { input, chunk, paged, freshRefs, joining, refDelta, inputDelta, fixed };
     const pdfa = foldPdfa(this.pdfa, facts, lang);
-    const { objects, length } = this.lengthOf(change, pdfa);
+    const { objects, length } = yield* this.lengthSteps(change, pdfa);
     return { change, pdfa, objects, length };
   }
 
@@ -743,7 +796,7 @@ export class Merger {
       }
     }
     // With the claim: the first input's output intent, what of it no page reaches, then the XMP packet.
-    const tail = this.tail(this.pdfa, this.inputs[0].intent, (id) => num[id] !== 0, (id) => num[id], next);
+    const tail = yield* this.tail(this.pdfa, this.inputs[0].intent, (id) => num[id] !== 0, (id) => num[id], next);
     for (const [id, n] of tail.intent) {
       num[id] = n;
       byNum[n] = id;

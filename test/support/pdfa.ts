@@ -268,3 +268,23 @@ export function pdfaInvoice(o: PdfaInvoiceOptions = {}): Uint8Array {
   const id = Buffer.from(`${title}/${pages}`).toString('hex').padEnd(32, '0').slice(0, 32);
   return buildPdf({ objects, version: o.version, trailer: `/ID [<${id}> <${id}>]` });
 }
+
+/**
+ * A made-up shop's price list that claims PDF/A-2b (as `pdfaInvoice`): its page's resources list `rows` small objects
+ * (numbers 1000 on), and its output intent (object 8, with the usual profile and condition) refers `references` times
+ * to the last of them, so that what the intent refers to is also what the page reaches.
+ */
+export function pdfaPriceList(rows: number, references: number): Uint8Array {
+  const list = Array.from({ length: rows }, (_, k) => ({ num: 1000 + k, body: `<< /Item ${k + 1} /Price ${(k % 97) + 1} >>` }));
+  const last = `${1000 + rows - 1} 0 R`;
+  const intent = {
+    num: 8,
+    body: `<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB IEC61966-2.1) /DestOutputProfile 7 0 R /Notes [${Array.from({ length: references }, () => last).join(' ')}] >>`,
+  };
+  return pdfaInvoice({
+    title: 'Example Shop price list',
+    outputIntents: '[8 0 R]',
+    resources: `/Rows [${list.map((r) => `${r.num} 0 R`).join(' ')}]`,
+    objects: [intent, ...list],
+  });
+}
