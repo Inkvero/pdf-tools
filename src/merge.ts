@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // `merge`: every input added to a merger in order, then the merged file written, all under one time limit and one
-// abort signal. One input alone is checked as every input is, then given back as it was.
+// abort signal. One input alone is checked as every input is, then given back as it was. The report is made once
+// every input is in: what the merged file carries of each (its output intent, its language) depends on them all.
 
 import { limitError, PdfToolsError, reported, type PdfToolsErrorCode } from './errors.ts';
+import type { Findings } from './mergeable.ts';
 import { Merger, type Clock } from './merger.ts';
 import { readArguments, readMergeArguments } from './options.ts';
 import type { MergeInputReport, MergeOptions, MergeResult } from './types.ts';
@@ -34,27 +36,37 @@ export async function merge(inputs: readonly Uint8Array[], options?: MergeOption
     } catch (error) {
       throw aboutInput(error, 0);
     }
-    const m = new Merger({ limits: snapshot.limits, merge: { ...snapshot.merge, maxMergedBytes: Number.MAX_SAFE_INTEGER } });
+    const m = new Merger({ limits: snapshot.limits, merge: { ...snapshot.merge, maxMergedBytes: Number.MAX_SAFE_INTEGER }, pdfa: snapshot.pdfa });
     let pages: number;
     try {
       ({ pages } = await m.add(own, call, clock));
     } catch (error) {
       throw aboutInput(error, 0);
     }
-    const report: MergeInputReport = { pages, padded: false, unchanged: true, dropped: [], attachments: [], replacedDefinitions: 0 };
-    return { bytes: own, pdfa: null, report: { inputs: [report], pdfaReason: 'unchanged' } };
+    const report: MergeInputReport = { pages, padded: false, unchanged: true, dropped: [], attachments: [], replacedDefinitions: 0, claims: [] };
+    return { bytes: own, pdfa: null, report: { inputs: [report], pdfaReason: 'unchanged', pdfaInput: 0 } };
   }
 
-  const m = new Merger({ padToEven: snapshot.padToEven, limits: snapshot.limits, merge: snapshot.merge });
-  const reports: MergeInputReport[] = [];
+  const m = new Merger({ padToEven: snapshot.padToEven, limits: snapshot.limits, merge: snapshot.merge, pdfa: snapshot.pdfa });
+  const added: { pages: number; padded: boolean; findings: Findings }[] = [];
   for (let i = 0; i < snapshot.inputs.length; i += 1) {
     try {
-      const { pages, padded, findings } = await m.add(snapshot.inputs[i], call, clock);
-      reports.push({ pages, padded, unchanged: false, dropped: findings.dropped(), attachments: findings.attachments, replacedDefinitions: findings.replaced });
+      added.push(await m.add(snapshot.inputs[i], call, clock));
     } catch (error) {
       throw aboutInput(error, i);
     }
   }
+  const outcome = m.outcome;
   const bytes = await m.finish(call, clock);
-  return { bytes, pdfa: null, report: { inputs: reports, pdfaReason: 'not-supported' } };
+  const carried = { outputIntents: outcome.pdfa, language: outcome.lang };
+  const reports = added.map(({ pages, padded, findings }): MergeInputReport => ({
+    pages,
+    padded,
+    unchanged: false,
+    dropped: findings.dropped(carried),
+    attachments: findings.attachments,
+    replacedDefinitions: findings.replaced,
+    claims: findings.claims,
+  }));
+  return { bytes, pdfa: outcome.pdfa ? { part: 2, conformance: 'B' } : null, report: { inputs: reports, pdfaReason: outcome.reason, pdfaInput: outcome.input } };
 }

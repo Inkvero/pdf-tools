@@ -25,7 +25,7 @@ describe('merge', () => {
     expect(result.pdfa).toBeNull();
     expect(result.report).toEqual({
       inputs: [
-        { pages: 3, padded: true, unchanged: false, dropped: [], attachments: [], replacedDefinitions: 0 },
+        { pages: 3, padded: true, unchanged: false, dropped: [], attachments: [], replacedDefinitions: 0, claims: [] },
         {
           pages: 1,
           padded: true,
@@ -36,10 +36,12 @@ describe('merge', () => {
           ],
           attachments: ['terms.txt'],
           replacedDefinitions: 0,
+          claims: [],
         },
-        { pages: 1, padded: true, unchanged: false, dropped: [], attachments: [], replacedDefinitions: 0 },
+        { pages: 1, padded: true, unchanged: false, dropped: [], attachments: [], replacedDefinitions: 0, claims: [] },
       ],
-      pdfaReason: 'not-supported',
+      pdfaReason: 'no-claim',
+      pdfaInput: 0,
     });
     const back = await readBack(result.bytes);
     expect(back.pages).toHaveLength(8);
@@ -54,12 +56,13 @@ describe('merge', () => {
     expect(big.details).toEqual({ limit: 'maxPages', value: 2, input: 1 });
   });
 
-  it('accepts pdfa "keep" and "drop", and claims no PDF/A level in this version', async () => {
-    for (const pdfa of ['keep', 'drop'] as const) {
-      const result = await merge([LETTER, LETTER], { pdfa });
-      expect(result.pdfa).toBeNull();
-      expect(result.report.pdfaReason).toBe('not-supported');
-    }
+  it('claims no PDF/A level for inputs without a claim, nor with pdfa "drop"', async () => {
+    const keep = await merge([LETTER, LETTER], { pdfa: 'keep' });
+    expect(keep.pdfa).toBeNull();
+    expect(keep.report).toMatchObject({ pdfaReason: 'no-claim', pdfaInput: 0 });
+    const drop = await merge([LETTER, LETTER], { pdfa: 'drop' });
+    expect(drop.pdfa).toBeNull();
+    expect(drop.report).toMatchObject({ pdfaReason: 'not-requested', pdfaInput: null });
   });
 });
 
@@ -69,7 +72,7 @@ describe('merge with one input', () => {
     const result = await merge([one], { padToEven: true });
     expect(Buffer.from(result.bytes).equals(Buffer.from(one))).toBe(true);
     expect(result.bytes).not.toBe(one);
-    expect(result.report).toEqual({ inputs: [{ pages: 3, padded: false, unchanged: true, dropped: [], attachments: [], replacedDefinitions: 0 }], pdfaReason: 'unchanged' });
+    expect(result.report).toEqual({ inputs: [{ pages: 3, padded: false, unchanged: true, dropped: [], attachments: [], replacedDefinitions: 0, claims: [] }], pdfaReason: 'unchanged', pdfaInput: 0 });
     // What would be left out of it in a merge is not: the file is returned as it is.
     const withOutline = shop({ catalog: '/PageMode /UseOutlines /Outlines << /Type /Outlines /Count 0 >>' });
     expect(Buffer.from((await merge([withOutline])).bytes).equals(Buffer.from(withOutline))).toBe(true);

@@ -13,7 +13,7 @@
 import type { Analysis, PageNode } from './document.ts';
 import { damaged, notMergeable, PdfToolsError } from './errors.ts';
 import type { Definition, Reader } from './reader.ts';
-import type { ActiveKind, MergeDrop, MergeDropKind, MergeDropReason } from './types.ts';
+import type { ActiveKind, MergeClaim, MergeDrop, MergeDropKind, MergeDropReason } from './types.ts';
 import { isName, PdfDict, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
@@ -61,7 +61,9 @@ export const CATALOG_KEYS: ReadonlyMap<string, Rule> = new Map<string, Rule>([
   // The logical structure is not carried: the result is not tagged (marked content stays in the pages).
   ['StructTreeRoot', drop('structure', 'structure')],
   ['MarkInfo', drop('structure', 'structure')],
-  // The document's metadata, output intents and language: not written into a merged file by this version.
+  // The document's metadata: a merged file that claims PDF/A has XMP metadata of its own. Its output intents and
+  // language: a merged file that claims PDF/A carries the first input's output intent, and any merged file the
+  // language every input has; what it does not carry is reported (see `Findings.dropped`).
   ['Metadata', drop('metadata')],
   ['OutputIntents', drop('output-intents')],
   ['Lang', drop('language')],
@@ -145,6 +147,14 @@ const KIND_ORDER: readonly MergeDropKind[] = [
 ];
 const REASON_ORDER: readonly MergeDropReason[] = ['document-level', 'structure', 'page-data', 'named-destination'];
 
+/** What the merged file carries of the entries an input's catalog holds, known only once every input is in. */
+export interface Carried {
+  /** An output intent equal to the input's (the merged file claims PDF/A). */
+  outputIntents: boolean;
+  /** The input's `/Lang` (every input has the same one). */
+  language: boolean;
+}
+
 /** What a merge leaves out of one input, as it is found. */
 export class Findings {
   private readonly counts = new Map<string, number>();
@@ -152,16 +162,19 @@ export class Findings {
   attachments: (string | null)[] = [];
   /** Definitions an update replaced. */
   replaced = 0;
+  /** The claims besides PDF/A its XMP metadata makes. */
+  claims: MergeClaim[] = [];
 
   add(kind: MergeDropKind, reason: MergeDropReason, n = 1): void {
     const key = `${kind} ${reason}`;
     this.counts.set(key, (this.counts.get(key) ?? 0) + n);
   }
 
-  /** The entries, in the fixed order of kinds, then of reasons. */
-  dropped(): MergeDrop[] {
+  /** The entries, in the fixed order of kinds, then of reasons, without those the merged file carries. */
+  dropped(carried: Carried = { outputIntents: false, language: false }): MergeDrop[] {
     const out: MergeDrop[] = [];
     for (const kind of KIND_ORDER) {
+      if ((kind === 'output-intents' && carried.outputIntents) || (kind === 'language' && carried.language)) continue;
       for (const reason of REASON_ORDER) {
         const count = this.counts.get(`${kind} ${reason}`);
         if (count !== undefined) out.push({ kind, reason, count });

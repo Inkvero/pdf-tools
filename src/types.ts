@@ -252,8 +252,9 @@ export interface MergeOptions {
   /** Add a blank A4 portrait page after each input with an odd number of pages. Default `false`. */
   padToEven?: boolean;
   /**
-   * `'keep'` (default) or `'drop'`. Accepted and checked; this version writes no PDF/A claim with either, so the
-   * result's `pdfa` is always `null` and `report.pdfaReason` says why.
+   * `'keep'` (default): the result claims PDF/A-2b when every input allows it (see docs/api.md: each claims PDF/A-2,
+   * none is a PDF 2.0 file, and all have the same one output intent); `'drop'`: the result claims no PDF/A level.
+   * The claim is carried, not validated.
    */
   pdfa?: 'keep' | 'drop';
   /**
@@ -327,27 +328,72 @@ export interface MergeInputReport {
   attachments: (string | null)[];
   /** Definitions of objects that an incremental update replaced: left behind, never copied. 0 when `unchanged`. */
   replacedDefinitions: number;
+  /**
+   * The claims besides PDF/A that the input's XMP metadata makes, none of which the result carries, in the order of
+   * `MergeClaim`. Empty when `unchanged`.
+   */
+  claims: MergeClaim[];
 }
 
 /**
- * Why the result claims no PDF/A level. A fixed word.
+ * A claim besides PDF/A that an input's XMP metadata makes, and the result does not carry (it has XMP metadata of
+ * its own, or none). A fixed word.
  *
- * - `unchanged`: the result is the only input, as it was given; it keeps whatever claim it had;
- * - `not-supported`: this version writes no PDF/A claim into a merged file.
+ * - `pdf-ua`: a PDF/UA part (`pdfuaid:part`); the result is not a tagged file;
+ * - `e-invoice`: an e-invoice declaration (Factur-X, ZUGFeRD), as `readMetadata().eInvoice` reads it; the invoice
+ *   file it names is not carried either.
  */
-export type MergePdfaReason = 'unchanged' | 'not-supported';
+export type MergeClaim = 'pdf-ua' | 'e-invoice';
+
+/**
+ * Why the result claims no PDF/A level. A fixed word; every one but the first two is about the input that
+ * `pdfaInput` names, the first input that breaks the rule (checked in this order for that input).
+ *
+ * - `not-requested`: the caller passed `pdfa: 'drop'`;
+ * - `unchanged`: the result is the only input, as it was given; it keeps whatever claim it had;
+ * - `no-claim`: the input's XMP metadata claims no PDF/A level (or it has none);
+ * - `other-part`: it claims a PDF/A part other than 2;
+ * - `other-conformance`: it claims PDF/A-2 with a conformance level other than A, B or U, or none;
+ * - `pdf-2.0`: it is a PDF 2.0 file (its header or its catalog's `/Version`);
+ * - `no-output-intent`: its catalog has no output intent, or one whose `/S` is not `/GTS_PDFA1`;
+ * - `several-output-intents`: its catalog has more than one output intent;
+ * - `no-profile`: its output intent has no ICC profile (`/DestOutputProfile`) that can be decoded;
+ * - `other-profile`: its decoded ICC profile differs from the first input's;
+ * - `other-condition`: its `/OutputConditionIdentifier` differs from the first input's.
+ */
+export type MergePdfaReason =
+  | 'not-requested'
+  | 'unchanged'
+  | 'no-claim'
+  | 'other-part'
+  | 'other-conformance'
+  | 'pdf-2.0'
+  | 'no-output-intent'
+  | 'several-output-intents'
+  | 'no-profile'
+  | 'other-profile'
+  | 'other-condition';
 
 export interface MergeReport {
   /** One entry per input, in order. */
   inputs: MergeInputReport[];
   /** Why `pdfa` is `null`; `null` when the result claims a PDF/A level. */
   pdfaReason: MergePdfaReason | null;
+  /**
+   * The input `pdfaReason` is about, counted from 0: the first input that breaks the rule, or the only input when
+   * `unchanged`; `null` for `not-requested` and when the result claims a PDF/A level.
+   */
+  pdfaInput: number | null;
 }
 
 export interface MergeResult {
   /** The merged file. */
   bytes: Uint8Array;
-  /** The PDF/A level the result claims. Always `null` in this version. */
+  /**
+   * The PDF/A level the result claims: `{ part: 2, conformance: 'B' }` when every input allows it (the claim is
+   * carried, not validated), else `null` (`report.pdfaReason` says why). Always `null` for one input given back
+   * as it was, whatever it claims.
+   */
   pdfa: { part: 2; conformance: 'B' } | null;
   report: MergeReport;
 }

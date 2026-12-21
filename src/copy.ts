@@ -51,11 +51,16 @@ export interface Chunk {
 /** What one input adds to a merger. */
 export interface CopiedInput {
   chunk: Chunk;
-  /** Every object the input reaches, by id, each once, in the order of the walk (the padding page last). */
+  /** Every object the input's pages reach, by id, each once, in the order of the walk (the padding page last). */
   order: Int32Array;
   /** The input's pages by id, in order, then the padding page if there is one. */
   pages: Int32Array;
   padded: boolean;
+  /**
+   * The output intent, when one was copied: its id, and every object it reaches that the pages do not, by id, each
+   * once, in the order of the walk. These are written only when the merged file carries this input's output intent.
+   */
+  intent: { root: number; order: Int32Array } | undefined;
 }
 
 /** The objects kept already, as `copyInput` looks them up. */
@@ -88,8 +93,10 @@ export interface CopySettings {
   /** The page entries that are not copied (besides `/Parent`, which is written anew). */
   pageDrops: ReadonlySet<string>;
   rules: CopyRules;
-  /** How many new objects the input may add (`room`), and the limit that bounds it (`maxMergedObjects`). */
+  /** How many new objects the input's pages may add (`room`), and the limit that bounds it (`maxMergedObjects`). */
   objects: { room: number; limit: number };
+  /** The output intent to copy after the pages (as the catalog's `/OutputIntents` holds it), if any. */
+  intent?: PdfValue;
 }
 
 /** The page attributes a page may inherit from the nodes above it: written on each page of the copy. */
@@ -158,6 +165,10 @@ class InputCopy {
   // ---- what is kept ----
   /** The nodes kept as new objects, in the order of their ids. */
   private readonly fresh: number[] = [];
+  /** New objects the pages reach (the others are the output intent's, which the merged file may not write). */
+  private pagesFresh = 0;
+  /** Whether the walk is in the pages (not in the output intent). */
+  private inPages = true;
   private readonly freshKeys: (string | undefined)[] = [];
   private readonly local = new Map<string, number>();
   private readonly hashInput = new ByteWriter(1024);
@@ -331,23 +342,27 @@ class InputCopy {
     w.byte(0x3e);
   }
 
+  // ---- the walk's state, kept from one call of `walk` to the next ----
+  private readonly index: number[] = [];
+  private readonly low: number[] = [];
+  private readonly onStack: boolean[] = [];
+  private readonly selfLoop: boolean[] = [];
+  private readonly cursor: number[] = [];
+  private counter = 0;
+
   /**
-   * The walk: depth first from each page in order, each node written when it is first met (a checkpoint and a step
-   * each), each strongly connected component settled when the walk leaves it, after everything it points to.
+   * The walk: depth first from each root in order, each node written when it is first met (a checkpoint and a step
+   * each), each strongly connected component settled when the walk leaves it, after everything it points to. A
+   * further call goes on with the nodes the calls before met, as one walk over all the roots would.
    */
   *walk(roots: number[], order: number[]): Generator<void, void, void> {
-    const index: number[] = [];
-    const low: number[] = [];
-    const onStack: boolean[] = [];
-    const selfLoop: boolean[] = [];
-    const cursor: number[] = [];
+    const { index, low, onStack, selfLoop, cursor } = this;
     const stack: number[] = [];
     const calls: number[] = [];
-    let counter = 0;
     const visit = (v: number): void => {
-      index[v] = counter;
-      low[v] = counter;
-      counter += 1;
+      index[v] = this.counter;
+      low[v] = this.counter;
+      this.counter += 1;
       order.push(v);
       stack.push(v);
       onStack[v] = true;
@@ -397,8 +412,11 @@ class InputCopy {
 
   /** Node `v` as a new object (with its content key, or by identity). */
   private keep(v: number, key: string | undefined): void {
-    const { room, limit } = this.settings.objects;
-    if (this.fresh.length >= room) throw limitError('maxMergedObjects', limit, 'the merged file would have too many objects');
+    if (this.inPages) {
+      const { room, limit } = this.settings.objects;
+      if (this.pagesFresh >= room) throw limitError('maxMergedObjects', limit, 'the merged file would have too many objects');
+      this.pagesFresh += 1;
+    }
     const id = this.kept.count + this.fresh.length;
     this.fresh.push(v);
     this.freshKeys.push(key);
@@ -444,8 +462,20 @@ class InputCopy {
     }
   }
 
+  /**
+   * The node of the output intent, as the catalog's `/OutputIntents` holds it: a reference (followed and checked as
+   * every reference is) or a dictionary; undefined for anything else. From here on, new objects are the intent's.
+   */
+  intentRoot(value: PdfValue): number | undefined {
+    this.inPages = false;
+    if (value instanceof PdfRef) return this.target(value);
+    if (value instanceof PdfDict && !value.stream) return this.node(this.rules.object(value), PLAIN, undefined);
+    return undefined;
+  }
+
   /** The padding page: a blank A4 portrait page, kept by identity. */
   pad(): number {
+    this.inPages = true;
     const v = this.node(null, PAGE, undefined);
     const w = this.writer;
     this.bodyStart[v] = w.length;
@@ -500,9 +530,11 @@ class InputCopy {
     return { first: this.kept.count, count: n, bodies, bodyAt, slots, slotAt, data, keys: this.freshKeys };
   }
 
-  /** Every object the input reaches, by id, each once, in the order of the walk; one step per 4,096. */
-  *ids(order: number[], extra: number | undefined): Generator<void, Int32Array, void> {
-    const seen = new Set<number>();
+  /**
+   * Every object `order` lists, by id, each once, in the order of the walk, without those in `seen` (which gets
+   * them); then `extra`. One step per 4,096.
+   */
+  *ids(order: number[], extra: number | undefined, seen: Set<number>): Generator<void, Int32Array, void> {
     const out: number[] = [];
     let steps = 0;
     for (const v of order) {
@@ -532,11 +564,18 @@ export function* copyInput(reader: Reader, work: Work, catalog: PdfDict, leaves:
   const roots = yield* copy.pages(catalog, leaves);
   const order: number[] = [];
   yield* copy.walk(roots, order);
+  // The output intent, after everything the pages reach: what it shares with them is numbered with them.
+  const split = order.length;
+  const intent = settings.intent === undefined ? undefined : copy.intentRoot(settings.intent);
+  if (intent !== undefined) yield* copy.walk([intent], order);
   const padded = settings.padToEven && roots.length % 2 === 1;
   const blank = padded ? copy.pad() : undefined;
   const chunk = yield* copy.pack();
   const pages = new Int32Array(roots.length + (blank === undefined ? 0 : 1));
   for (let i = 0; i < roots.length; i += 1) pages[i] = copy.idOf(roots[i]);
   if (blank !== undefined) pages[roots.length] = copy.idOf(blank);
-  return { chunk, order: yield* copy.ids(order, blank), pages, padded };
+  const seen = new Set<number>();
+  const pageOrder = yield* copy.ids(order.slice(0, split), blank, seen);
+  const intentOrder = intent === undefined ? undefined : yield* copy.ids(order.slice(split), undefined, seen);
+  return { chunk, order: pageOrder, pages, padded, intent: intent === undefined ? undefined : { root: copy.idOf(intent), order: intentOrder! } };
 }

@@ -27,6 +27,8 @@ import type { Inspection } from './types.ts';
 const STRETCH = 1 << 10;
 
 const NAMESPACE = 'http://www.aiim.org/pdfa/ns/id/';
+/** The namespace of the PDF/UA identification schema (ISO 14289), read by the same rule. */
+const UA_NAMESPACE = 'http://www.aiim.org/pdfua/ns/id/';
 const NAMES = ['part', 'conformance'] as const;
 
 /** JavaScript's `\s`: WhiteSpace and LineTerminator (every one of them is a single UTF-16 unit). */
@@ -150,10 +152,10 @@ function nextColon(xmp: string, from: number): number {
 }
 
 /**
- * The prefixes bound to the pdfaid namespace, in order of first appearance, each once, and the trie of them reversed
- * (built here, its work charged with the rest).
+ * The prefixes bound to `namespace` (the pdfaid namespace, or another identification schema's), in order of first
+ * appearance, each once, and the trie of them reversed (built here, its work charged with the rest).
  */
-function* readPrefixes(xmp: string, checkpoint: () => void): Generator<void, { order: string[]; trie: ReversedTrie }, void> {
+function* readPrefixes(xmp: string, namespace: string, checkpoint: () => void): Generator<void, { order: string[]; trie: ReversedTrie }, void> {
   const seen = new Set<string>();
   const order: string[] = [];
   const trie = new ReversedTrie();
@@ -208,7 +210,7 @@ function* readPrefixes(xmp: string, checkpoint: () => void): Generator<void, { o
         yield;
       }
     }
-    if (!isQuote(xmp.charCodeAt(j)) || !xmp.startsWith(NAMESPACE, j + 1) || !isQuote(xmp.charCodeAt(j + 1 + NAMESPACE.length))) continue;
+    if (!isQuote(xmp.charCodeAt(j)) || !xmp.startsWith(namespace, j + 1) || !isQuote(xmp.charCodeAt(j + 1 + namespace.length))) continue;
     const p = xmp.slice(colon + 1, nameEnd);
     if (!seen.has(p)) {
       seen.add(p);
@@ -370,7 +372,7 @@ function* readFields(xmp: string, prefixes: string[], trie: ReversedTrie, checkp
  * (the time limit and the abort) is called before every yield.
  */
 export function* pdfaClaim(xmp: string, checkpoint: () => void): Generator<void, Inspection['pdfa'], void> {
-  const { order: prefixes, trie } = yield* readPrefixes(xmp, checkpoint);
+  const { order: prefixes, trie } = yield* readPrefixes(xmp, NAMESPACE, checkpoint);
   if (prefixes.length === 0) return null;
   const fields = yield* readFields(xmp, prefixes, trie, checkpoint);
   const field = (k: number, name: (typeof NAMES)[number]): string | undefined => fields.attribute[name][k] ?? fields.element[name][k];
@@ -385,6 +387,23 @@ export function* pdfaClaim(xmp: string, checkpoint: () => void): Generator<void,
     const upper = c.toUpperCase();
     if (!/^[ABUFE]$/.test(upper)) return null;
     return { part: Number(part) as 1 | 2 | 3 | 4, conformance: upper as 'A' | 'B' | 'U' | 'F' | 'E' };
+  }
+  return null;
+}
+
+/**
+ * The PDF/UA part an XMP packet declares (`pdfuaid:part`, any prefix bound to the PDF/UA identification namespace),
+ * read by the rule of `pdfaClaim`: the first prefix with a `part` decides, and a part of one digit from 1 to 9 is a
+ * claim. `checkpoint` is called before every yield.
+ */
+export function* pdfuaClaim(xmp: string, checkpoint: () => void): Generator<void, number | null, void> {
+  const { order: prefixes, trie } = yield* readPrefixes(xmp, UA_NAMESPACE, checkpoint);
+  if (prefixes.length === 0) return null;
+  const fields = yield* readFields(xmp, prefixes, trie, checkpoint);
+  for (let k = 0; k < prefixes.length; k += 1) {
+    const part = fields.attribute.part[k] ?? fields.element.part[k];
+    if (part === undefined) continue;
+    return /^[1-9]$/.test(part) ? Number(part) : null;
   }
   return null;
 }
