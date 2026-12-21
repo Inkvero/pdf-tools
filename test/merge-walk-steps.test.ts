@@ -96,6 +96,25 @@ describe('the checks of what a page reaches, in steps', () => {
     expect(inSteps.dropped()).toEqual(atOnce.dropped());
   });
 
+  it('check a value nested 20,000 deep without running out of stack', async () => {
+    const { reader, leaves } = await read(catalogue(['[1 2 3]']));
+    // [[[…<< /Item 1 /AF [] >>…]]], built in memory: the checks leave /AF out, so every level is made anew.
+    const depth = 20_000;
+    let deep: PdfValue = new PdfDict([['Item', 1], ['AF', []]]);
+    for (let i = 0; i < depth; i += 1) deep = [deep];
+    const findings = new Findings();
+    const stepped = run(new InputRules(reader, leaves, findings).objectSteps(deep));
+    let v: PdfValue = stepped.value;
+    let w: PdfValue = deep;
+    for (let i = 0; i < depth; i += 1) {
+      expect(Array.isArray(v) && v.length === 1 && v !== w).toBe(true);
+      v = (v as PdfValue[])[0];
+      w = (w as PdfValue[])[0];
+    }
+    expect(v).toEqual(new PdfDict([['Item', 1]]));
+    expect(findings.dropped()).toEqual([{ kind: 'attachments', reason: 'page-data', count: 1 }]);
+  });
+
   it('find the same fault first in a file with two: the one the first reference leads to, inside a large array', async () => {
     // Object 10 holds, at the end of a large array, a dictionary with optional content (refused); object 11 is referred
     // to with the wrong generation (damaged). The first is met first, as it was when the checks were made at once.

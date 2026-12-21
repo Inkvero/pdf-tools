@@ -504,6 +504,71 @@ function flatSize(v: PdfValue[] | PdfDict): number {
   return entries.length;
 }
 
+/**
+ * A container being checked in steps, as `value` and `dict` hold it in their loops: the array or the dictionary (with
+ * the entries it skips and those it leaves out), the next entry to look at, and its value made so far (undefined while
+ * nothing changed).
+ */
+interface Walking {
+  array: PdfValue[] | undefined;
+  dict: PdfDict | undefined;
+  skip: ReadonlySet<string> | undefined;
+  leave: Set<string> | undefined;
+  i: number;
+  out: PdfValue[] | undefined;
+  entries: [string, PdfValue][] | undefined;
+}
+
+/** What `next` gives at the end of a container, and for an entry that is not checked (written as it is or left out). */
+const DONE = Symbol('done');
+const SKIP = Symbol('skip');
+
+/**
+ * The next entry of `f` to check, a container: for an array, its next element that is one; for a dictionary, its next
+ * entry's value, as `dict` takes it (an entry left out or skipped, or one that holds no container, is put at once:
+ * SKIP). DONE at the end. `put` gives back the value made for the container returned.
+ */
+function next(f: Walking): PdfValue[] | PdfDict | typeof DONE | typeof SKIP {
+  if (f.array !== undefined) {
+    const v = f.array;
+    if (f.i >= v.length) return DONE;
+    const x = v[f.i];
+    if (Array.isArray(x) || x instanceof PdfDict) return x;
+    f.i += 1;
+    return SKIP;
+  }
+  const d = f.dict!;
+  if (f.i >= d.entries.length) return DONE;
+  const i = f.i;
+  const [k, x] = d.entries[i];
+  if (f.leave!.has(k)) {
+    f.entries ??= d.entries.slice(0, i);
+    f.i += 1;
+    return SKIP;
+  }
+  // (A page's /Parent is written anew, and the entries it leaves out are not copied.)
+  if ((f.skip !== undefined && (f.skip.has(k) || k === 'Parent')) || (!Array.isArray(x) && !(x instanceof PdfDict))) {
+    f.entries?.push(d.entries[i]);
+    f.i += 1;
+    return SKIP;
+  }
+  return x;
+}
+
+/** The value `y` made for the container `next` gave last, put in `f`'s value as `value` and `dict` put it. */
+function put(f: Walking, y: PdfValue): void {
+  const i = f.i;
+  f.i += 1;
+  if (f.array !== undefined) {
+    if (y !== f.array[i]) (f.out ??= f.array.slice())[i] = y;
+    return;
+  }
+  const d = f.dict!;
+  const entry = d.entries[i];
+  if (y !== entry[1]) f.entries ??= d.entries.slice(0, i);
+  f.entries?.push(y === entry[1] ? entry : [entry[0], y]);
+}
+
 /** `d` itself when no entry changed (`entries` undefined), else a new dictionary of `entries` with `d`'s stream data. */
 function withEntries(d: PdfDict, entries: [string, PdfValue][] | undefined): PdfValue {
   if (entries === undefined) return d;
@@ -565,7 +630,7 @@ export class InputRules {
 
   /** As `object`, in steps. */
   objectSteps(value: PdfValue): Generator<void, PdfValue, void> {
-    return this.valueSteps(value);
+    return this.walkSteps(value, undefined);
   }
 
   /** The value to write for a page: its entries left out by the table are not looked at (the copy leaves them out). */
@@ -575,7 +640,7 @@ export class InputRules {
 
   /** As `page`, in steps. */
   *pageSteps(page: PdfDict): Generator<void, PdfDict, void> {
-    return (yield* this.dictSteps(page, PAGE_DROPS)) as PdfDict;
+    return (yield* this.walkSteps(page, PAGE_DROPS)) as PdfDict;
   }
 
   /** A stream's data, as the `/Length` in force gives it. */
@@ -639,8 +704,10 @@ export class InputRules {
     return leave;
   }
 
-  // The same checks in steps: `value` and `dict` as they are above, each value counted as it is looked at. A
-  // container that holds no container and has at most FLAT_AT_ONCE entries is checked by `value` at once.
+  // The same checks in steps: `value` and `dict` as they are above, each value counted as it is looked at, the
+  // containers being checked kept on a stack of their own (a value may be nested far deeper than the call stack
+  // allows a generator to go). A container that holds no container and has at most FLAT_AT_ONCE entries is checked
+  // by `value` at once.
 
   /** Counts `n` more values looked at; true, after a checkpoint, when a step is due. */
   private due(n: number): boolean {
@@ -651,52 +718,52 @@ export class InputRules {
     return true;
   }
 
-  /** A container inside the value being checked, as `value` checks it: at once when it is small and flat. */
-  private *inner(x: PdfValue[] | PdfDict): Generator<void, PdfValue, void> {
-    const n = flatSize(x);
-    if (n < 0) return yield* this.valueSteps(x);
-    if (this.due(n)) yield;
-    return this.value(x);
-  }
-
-  /** As `value`, in steps. */
-  private *valueSteps(v: PdfValue): Generator<void, PdfValue, void> {
-    if (Array.isArray(v)) {
-      let out: PdfValue[] | undefined;
-      for (let i = 0; i < v.length; i += 1) {
+  /** As `value` of `root` (as `dict(root, skip)` for a dictionary), in steps. */
+  private *walkSteps(root: PdfValue, skip: ReadonlySet<string> | undefined): Generator<void, PdfValue, void> {
+    if (!Array.isArray(root) && !(root instanceof PdfDict)) return root;
+    const stack: Walking[] = [];
+    // The container to start on next (with the entries its dictionary skips), and the value a container just
+    // finished gave, for the one below it on the stack.
+    let opening: PdfValue[] | PdfDict | undefined = root;
+    let skipping = skip;
+    let made: PdfValue | undefined;
+    for (;;) {
+      if (opening !== undefined) {
+        if (Array.isArray(opening)) {
+          stack.push({ array: opening, dict: undefined, skip: undefined, leave: undefined, i: 0, out: undefined, entries: undefined });
+        } else {
+          if (this.due(opening.entries.length)) yield;
+          const leave = this.ownEntries(opening, skipping);
+          stack.push({ array: undefined, dict: opening, skip: skipping, leave, i: 0, out: undefined, entries: undefined });
+        }
+        opening = undefined;
+        skipping = undefined;
+      }
+      const f = stack[stack.length - 1];
+      if (made !== undefined) {
+        put(f, made);
+        made = undefined;
+      }
+      // Its entries from `f.i` on, until one is a container to check in steps.
+      while (opening === undefined) {
+        const x = next(f);
+        if (x === DONE) break;
         if (this.due(1)) yield;
-        const x = v[i];
-        if (!Array.isArray(x) && !(x instanceof PdfDict)) continue;
-        const y = yield* this.inner(x);
-        if (y !== x) (out ??= v.slice())[i] = y;
+        if (x === SKIP) continue;
+        const n = flatSize(x);
+        if (n < 0) {
+          opening = x;
+          break;
+        }
+        if (this.due(n)) yield;
+        put(f, this.value(x));
       }
-      return out ?? v;
+      if (opening !== undefined) continue;
+      stack.pop();
+      const value = f.array !== undefined ? (f.out ?? f.array) : withEntries(f.dict!, f.entries);
+      if (stack.length === 0) return value;
+      made = value;
     }
-    if (v instanceof PdfDict) return yield* this.dictSteps(v, undefined);
-    return v;
-  }
-
-  /** As `dict`, in steps (its own entries' checks counted as one look at each entry). */
-  private *dictSteps(d: PdfDict, skip: ReadonlySet<string> | undefined): Generator<void, PdfValue, void> {
-    if (this.due(d.entries.length)) yield;
-    const leave = this.ownEntries(d, skip);
-    let entries: [string, PdfValue][] | undefined;
-    for (let i = 0; i < d.entries.length; i += 1) {
-      if (this.due(1)) yield;
-      const [k, x] = d.entries[i];
-      if (leave.has(k)) {
-        entries ??= d.entries.slice(0, i);
-        continue;
-      }
-      if ((skip !== undefined && (skip.has(k) || k === 'Parent')) || (!Array.isArray(x) && !(x instanceof PdfDict))) {
-        entries?.push(d.entries[i]);
-        continue;
-      }
-      const y = yield* this.inner(x);
-      if (y !== x) entries ??= d.entries.slice(0, i);
-      entries?.push(y === x ? d.entries[i] : [k, y]);
-    }
-    return withEntries(d, entries);
   }
 
   /** An annotation's rules; the entries to leave out are added to `leave`. */
