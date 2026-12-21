@@ -14,7 +14,7 @@ import { PdfDict, PdfName, PdfString } from '../src/values.ts';
 import { text } from './support/build.ts';
 import { invoiceXmp } from './support/attachments.ts';
 import { readBack } from './support/letters.ts';
-import { pdfaInvoice, rgbProfile, type PdfaInvoiceOptions } from './support/pdfa.ts';
+import { PDFUA_EXTENSION_SCHEMA, pdfaInvoice, rgbProfile, type PdfaInvoiceOptions } from './support/pdfa.ts';
 import { LETTER, shop } from './support/shop.ts';
 import { hasTool, runOn } from './support/tools.ts';
 
@@ -365,6 +365,17 @@ describe('claims besides PDF/A', () => {
   it('do not name a PDF/UA part that is not one digit', async () => {
     const xmp = invoiceXmpWith('<rdf:Description rdf:about="" xmlns:ua="http://www.aiim.org/pdfua/ns/id/"><ua:part>x</ua:part></rdf:Description>');
     expect((await merge([invoice('Invoice 2304', { xmp }), GOOD[0]])).report.inputs[0].claims).toEqual([]);
+  });
+
+  it('do not name the PDF/A extension schema that describes the PDF/UA schema, which claims nothing', async () => {
+    const described = invoice('Invoice 2305', { xmp: invoiceXmpWith(PDFUA_EXTENSION_SCHEMA) });
+    expect((await inspect(described)).pdfa).toEqual(CLAIM);
+    expect((await merge([described, GOOD[0]])).report.inputs[0].claims).toEqual([]);
+    // A file that claims PDF/A-2 and PDF/UA-1 carries both the schema and the claim: the claim is named.
+    const claimed = invoice('Invoice 2306', { conformance: 'A', pdfua: true });
+    expect(text(claimed)).toContain('<pdfaSchema:namespaceURI>http://www.aiim.org/pdfua/ns/id/</pdfaSchema:namespaceURI>');
+    expect((await inspect(claimed)).pdfa).toEqual({ part: 2, conformance: 'A' });
+    expect((await merge([claimed, GOOD[0]])).report.inputs[0].claims).toEqual(['pdf-ua']);
   });
 });
 

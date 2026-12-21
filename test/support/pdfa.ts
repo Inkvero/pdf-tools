@@ -184,13 +184,37 @@ export interface PdfaInvoiceOptions {
   objects?: PdfObject[];
 }
 
-/** The XMP packet of an invoice: the PDF/A identification as given, PDF/UA if asked, and the format. */
+/**
+ * The PDF/A extension schema that describes the PDF/UA identification schema (`pdfuaid`, with its `part`). PDF/A-2
+ * allows XMP properties outside its predefined schemas only when an extension schema in the packet describes them,
+ * so a file that claims both PDF/A-2 and PDF/UA-1 carries this. It names the PDF/UA namespace as text only: it binds
+ * no prefix to it and makes no claim.
+ */
+export const PDFUA_EXTENSION_SCHEMA =
+  '<rdf:Description rdf:about="" xmlns:pdfaExtension="http://www.aiim.org/pdfa/ns/extension/" xmlns:pdfaSchema="http://www.aiim.org/pdfa/ns/schema#" xmlns:pdfaProperty="http://www.aiim.org/pdfa/ns/property#">' +
+  '<pdfaExtension:schemas><rdf:Bag><rdf:li rdf:parseType="Resource">' +
+  '<pdfaSchema:schema>PDF/UA Universal Accessibility Schema</pdfaSchema:schema>' +
+  '<pdfaSchema:namespaceURI>http://www.aiim.org/pdfua/ns/id/</pdfaSchema:namespaceURI>' +
+  '<pdfaSchema:prefix>pdfuaid</pdfaSchema:prefix>' +
+  '<pdfaSchema:property><rdf:Seq><rdf:li rdf:parseType="Resource">' +
+  '<pdfaProperty:name>part</pdfaProperty:name>' +
+  '<pdfaProperty:valueType>Integer</pdfaProperty:valueType>' +
+  '<pdfaProperty:category>internal</pdfaProperty:category>' +
+  '<pdfaProperty:description>Indicates which part of ISO 14289 the file conforms to</pdfaProperty:description>' +
+  '</rdf:li></rdf:Seq></pdfaSchema:property>' +
+  '</rdf:li></rdf:Bag></pdfaExtension:schemas>' +
+  '</rdf:Description>\n';
+
+/**
+ * The XMP packet of an invoice: the PDF/A identification as given, PDF/UA if asked (with the extension schema that
+ * PDF/A-2 needs for it), and the format.
+ */
 export function invoiceXmpPdfa(part: string | null, conformance: string | null, pdfua = false): string {
   const id =
     part === null
       ? ''
       : `<rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"><pdfaid:part>${part}</pdfaid:part>${conformance === null ? '' : `<pdfaid:conformance>${conformance}</pdfaid:conformance>`}</rdf:Description>\n`;
-  const ua = pdfua ? '<rdf:Description rdf:about="" xmlns:pdfuaid="http://www.aiim.org/pdfua/ns/id/"><pdfuaid:part>1</pdfuaid:part></rdf:Description>\n' : '';
+  const ua = pdfua ? `${PDFUA_EXTENSION_SCHEMA}<rdf:Description rdf:about="" xmlns:pdfuaid="http://www.aiim.org/pdfua/ns/id/"><pdfuaid:part>1</pdfuaid:part></rdf:Description>\n` : '';
   return (
     '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>\n<x:xmpmeta xmlns:x="adobe:ns:meta/">\n<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">\n' +
     id +
