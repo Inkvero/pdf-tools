@@ -61,6 +61,11 @@ export interface CopiedInput {
    * once, in the order of the walk. These are written only when the merged file carries this input's output intent.
    */
   intent: { root: number; order: Int32Array } | undefined;
+  /**
+   * Whether the output intent was left out because it, or something it reaches, is outside the form a merge accepts
+   * (`NOT_MERGEABLE` or `DAMAGED` from its copy): then nothing of it is kept, as if it had not been asked for.
+   */
+  intentRefused: boolean;
 }
 
 /** The objects kept already, as `copyInput` looks them up. */
@@ -95,8 +100,11 @@ export interface CopySettings {
   rules: CopyRules;
   /** How many new objects the input's pages may add (`room`), and the limit that bounds it (`maxMergedObjects`). */
   objects: { room: number; limit: number };
-  /** The output intent to copy after the pages (as the catalog's `/OutputIntents` holds it), if any. */
-  intent?: PdfValue;
+  /**
+   * The output intent to copy after the pages (as the catalog's `/OutputIntents` holds it), if any, and the rules
+   * its objects are copied by (those of the pages, noting what they find apart, so that a refused intent notes nothing).
+   */
+  intent?: { value: PdfValue; rules: CopyRules };
 }
 
 /** The page attributes a page may inherit from the nodes above it: written on each page of the copy. */
@@ -141,7 +149,8 @@ class InputCopy {
   private readonly cut = new Set<PdfDict>();
   /** The definitions checked by `rules.definition`. */
   private readonly checked = new Set<Definition>();
-  private readonly rules: CopyRules;
+  /** The rules in force: the pages', then the output intent's. */
+  private rules: CopyRules;
 
   // ---- the local nodes, by index ----
   private readonly values: PdfValue[] = [];
@@ -492,13 +501,35 @@ class InputCopy {
 
   /**
    * The node of the output intent, as the catalog's `/OutputIntents` holds it: a reference (followed and checked as
-   * every reference is) or a dictionary; undefined for anything else. From here on, new objects are the intent's.
+   * every reference is) or a dictionary; undefined for anything else. From here on, new objects are the intent's,
+   * copied by `rules`.
    */
-  intentRoot(value: PdfValue): number | undefined {
+  intentRoot(value: PdfValue, rules: CopyRules): number | undefined {
     this.inPages = false;
+    this.rules = rules;
     if (value instanceof PdfRef) return this.target(value);
     if (value instanceof PdfDict && !value.stream) return this.node(this.rules.object(value), PLAIN, undefined);
     return undefined;
+  }
+
+  /** How many new objects are kept now: a mark to go back to with `back`. */
+  mark(): number {
+    return this.fresh.length;
+  }
+
+  /**
+   * Back to `mark`, after the walk from it was given up: the objects it kept are not kept, and later ones are not found
+   * equal to them. Everything before the mark is as it was: the walk from it settled only nodes it met first.
+   */
+  back(mark: number): void {
+    const first = this.kept.count + mark;
+    for (let k = mark; k < this.fresh.length; k += 1) {
+      const key = this.freshKeys[k];
+      if (key !== undefined && this.local.get(key) === first + (k - mark)) this.local.delete(key);
+    }
+    this.fresh.length = mark;
+    this.freshKeys.length = mark;
+    this.rules = this.settings.rules;
   }
 
   /** The padding page: a blank A4 portrait page, kept by identity. */
@@ -593,10 +624,24 @@ export function* copyInput(reader: Reader, work: Work, catalog: PdfDict, leaves:
   const roots = yield* copy.pages(catalog, leaves);
   const order: number[] = [];
   yield* copy.walk(roots, order);
-  // The output intent, after everything the pages reach: what it shares with them is numbered with them.
+  // The output intent, after everything the pages reach: what it shares with them is numbered with them. An intent
+  // outside the accepted form (a refusal or damage found in its copy) is left out, and nothing of it is kept.
   const split = order.length;
-  const intent = settings.intent === undefined ? undefined : copy.intentRoot(settings.intent);
-  if (intent !== undefined) yield* copy.walk([intent], order);
+  let intent: number | undefined;
+  let intentRefused = false;
+  if (settings.intent !== undefined) {
+    const mark = copy.mark();
+    try {
+      intent = copy.intentRoot(settings.intent.value, settings.intent.rules);
+      if (intent !== undefined) yield* copy.walk([intent], order);
+    } catch (error) {
+      if (!(error instanceof PdfToolsError) || (error.code !== 'NOT_MERGEABLE' && error.code !== 'DAMAGED')) throw error;
+      copy.back(mark);
+      order.length = split;
+      intent = undefined;
+      intentRefused = true;
+    }
+  }
   const padded = settings.padToEven && roots.length % 2 === 1;
   const blank = padded ? copy.pad() : undefined;
   const chunk = yield* copy.pack();
@@ -606,5 +651,5 @@ export function* copyInput(reader: Reader, work: Work, catalog: PdfDict, leaves:
   const seen = new Set<number>();
   const pageOrder = yield* copy.ids(order.slice(0, split), blank, seen);
   const intentOrder = intent === undefined ? undefined : yield* copy.ids(order.slice(split), undefined, seen);
-  return { chunk, order: pageOrder, pages, padded, intent: intent === undefined ? undefined : { root: copy.idOf(intent), order: intentOrder! } };
+  return { chunk, order: pageOrder, pages, padded, intent: intent === undefined ? undefined : { root: copy.idOf(intent), order: intentOrder! }, intentRefused };
 }

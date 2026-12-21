@@ -8,7 +8,7 @@
 
 import { SaxesParser } from 'saxes';
 import pkg from '../package.json' with { type: 'json' };
-import { inspect, merge, open, type MergeOptions, type MergeResult } from '../src/index.ts';
+import { createMerger, inspect, merge, open, type MergeOptions, type MergeResult } from '../src/index.ts';
 import { Merger } from '../src/merger.ts';
 import { PdfDict, PdfName, PdfString } from '../src/values.ts';
 import { text } from './support/build.ts';
@@ -225,6 +225,92 @@ describe('merge does not keep PDF/A-2b', () => {
       const signal = { addEventListener() {}, removeEventListener() {}, get aborted() { seen += 1; return seen > n; } } as unknown as AbortSignal;
       await expect(merge(GOOD, { signal })).rejects.toMatchObject({ code: 'ABORTED' });
     }
+  });
+});
+
+describe('an output intent outside the accepted form', () => {
+  /** An invoice whose output intent is object 60, with `extra` entries, and `objects` besides. */
+  const badIntent = (title: string, extra: string, o: PdfaInvoiceOptions = {}): Uint8Array =>
+    invoice(title, {
+      ...o,
+      outputIntents: '[60 0 R]',
+      objects: [{ num: 60, body: `<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB IEC61966-2.1) /DestOutputProfile 7 0 R ${extra} >>` }, ...(o.objects ?? [])],
+    });
+  const NOTE = '(Example Shop, terms of delivery)';
+  const LAYER = { num: 61, body: '<< /Type /OCG /Name (Prices) >>' };
+  const BAD: [string, Uint8Array][] = [
+    ['an entry a merge refuses anywhere (optional content)', badIntent('Invoice 2401', '/OC 61 0 R', { objects: [LAYER] })],
+    ['a reference under another generation than the object in force', badIntent('Invoice 2402', '/Extra 61 1 R', { objects: [{ num: 61, body: NOTE }] })],
+    ['an object it reaches with a key written twice', badIntent('Invoice 2403', '/Extra 61 0 R', { objects: [{ num: 61, body: '<< /Note (one) /Note (two) >>' }] })],
+    ['a reference to the page tree', badIntent('Invoice 2404', '/Extra 2 0 R')],
+    [
+      'a damaged object found after another object it reaches was kept',
+      badIntent('Invoice 2405', '/Extra [61 0 R 63 0 R]', { objects: [{ num: 61, body: NOTE }, { num: 62, body: '(x)' }, { num: 63, body: '<< /Note 62 1 R >>' }] }),
+    ],
+    ['an entry a merge refuses, with a profile the page uses too', badIntent('Invoice 2406', '/OC 61 0 R', { resources: '/ColorSpace << /CS0 [/ICCBased 7 0 R] >>', objects: [LAYER] })],
+  ];
+  /** An input whose page reaches an object equal to one the output intents above reach. */
+  const noted = invoice('Invoice 2407', { resources: '/Properties << /P1 70 0 R >>', objects: [{ num: 70, body: NOTE }] });
+
+  for (const [what, bad] of BAD) {
+    it(`with ${what}: merges the input without the claim, as with pdfa "drop", and names it`, async () => {
+      const inputs = [GOOD[0], bad, noted];
+      const kept = await merge(inputs, { padToEven: true });
+      await expectNoClaim(kept, 'bad-output-intent', 1);
+      const dropped = await merge(inputs, { padToEven: true, pdfa: 'drop' });
+      expect(Buffer.from(kept.bytes).equals(Buffer.from(dropped.bytes))).toBe(true);
+      expect(kept.report.inputs).toEqual(dropped.report.inputs);
+      // As the first input.
+      await expectNoClaim(await merge([bad, GOOD[0]]), 'bad-output-intent', 0);
+      // An earlier reason of the same input comes first; an earlier input that breaks the rule decides.
+      await expectNoClaim(await merge([GOOD[0], bad, invoice('Invoice 2408', { part: null })]), 'bad-output-intent', 1);
+      await expectNoClaim(await merge([GOOD[0], invoice('Invoice 2409', { profile: rgbProfile(4) }), bad]), 'other-profile', 1);
+    });
+  }
+
+  it('still ends the call when it is stopped while that output intent is copied, never resolving with data', async () => {
+    const inputs = [GOOD[0], BAD[4][1]];
+    let reads = 0;
+    const counting = { addEventListener() {}, removeEventListener() {}, get aborted() { reads += 1; return false; } } as unknown as AbortSignal;
+    await merge(inputs, { signal: counting });
+    for (let n = 0; n < reads; n += 1) {
+      let seen = 0;
+      const signal = { addEventListener() {}, removeEventListener() {}, get aborted() { seen += 1; return seen > n; } } as unknown as AbortSignal;
+      await expect(merge(inputs, { signal })).rejects.toMatchObject({ code: 'ABORTED' });
+    }
+  });
+
+  it('is not the reason for an input that breaks the rule before its output intent is copied', async () => {
+    const bad = badIntent('Invoice 2410', '/OC 61 0 R', { conformance: 'E', objects: [LAYER] });
+    await expectNoClaim(await merge([GOOD[0], bad]), 'other-conformance', 1);
+  });
+
+  it('in a merger: the claim is decided again when that input is taken out, and the file is that of a merger without it', async () => {
+    for (const [, bad] of BAD) {
+      for (const at of [0, 1]) {
+        const m = createMerger({ padToEven: true });
+        const ids: number[] = [];
+        for (const input of at === 0 ? [bad, GOOD[0], noted] : [GOOD[0], bad, noted]) ids.push((await m.add(input)).id);
+        const size = m.size;
+        const dropped = await merge(at === 0 ? [bad, GOOD[0], noted] : [GOOD[0], bad, noted], { padToEven: true, pdfa: 'drop' });
+        expect(size).toBe(dropped.bytes.length);
+        m.remove(ids[at]);
+        const result = await m.finish();
+        expect(result.pdfa).toEqual(CLAIM);
+        const without = await merge([GOOD[0], noted], { padToEven: true });
+        expect(Buffer.from(result.bytes).equals(Buffer.from(without.bytes))).toBe(true);
+        expect(result.report).toEqual(without.report);
+      }
+    }
+  });
+
+  it('in a merger: with that input present, gives the bytes of pdfa "drop"', async () => {
+    const m = createMerger();
+    for (const input of [GOOD[0], BAD[0][1], GOOD[1]]) await m.add(input);
+    const result = await m.finish();
+    await expectNoClaim(result, 'bad-output-intent', 1);
+    const dropped = await merge([GOOD[0], BAD[0][1], GOOD[1]], { pdfa: 'drop' });
+    expect(Buffer.from(result.bytes).equals(Buffer.from(dropped.bytes))).toBe(true);
   });
 });
 

@@ -588,15 +588,20 @@ export class Merger {
     findings.claims = yield* readClaims(analysis, work);
     const lang = readLang(reader, catalog);
     let facts = this.pdfaOption === 'keep' ? yield* readPdfaFacts(reader, analysis, catalog, work) : NO_FACTS;
+    // What the copy of the output intent finds is noted apart, and kept only when the intent is.
+    const intentFindings = new Findings();
     const copied = yield* copyInput(reader, work, catalog, leaves, this.store, {
       padToEven: this.padToEven,
       pageDrops: PAGE_DROPS,
       rules: new InputRules(reader, leaves, findings),
       objects: { room: maxMergedObjects - (2 + this.written), limit: maxMergedObjects },
-      intent: facts.breaks === undefined ? facts.intent : undefined,
+      intent: facts.breaks === undefined && facts.intent !== undefined ? { value: facts.intent, rules: new InputRules(reader, leaves, intentFindings) } : undefined,
     });
-    // (The intent's value is the input's: only the copy needs it.)
-    facts = { ...facts, intent: undefined, breaks: facts.breaks === undefined && copied.intent === undefined ? 'no-output-intent' : facts.breaks };
+    if (copied.intent !== undefined) findings.absorb(intentFindings);
+    // (The intent's value is the input's: only the copy needs it.) An intent outside the accepted form lets the input
+    // merge as it would without the claim.
+    const breaks = facts.breaks ?? (copied.intentRefused ? 'bad-output-intent' : copied.intent === undefined ? 'no-output-intent' : undefined);
+    facts = { ...facts, intent: undefined, breaks };
     // A lookup on the way that found an object only by repairing the file.
     if (reader.repaired) throw damaged('repaired file');
     const measured = yield* this.measure(copied, facts, lang, work);

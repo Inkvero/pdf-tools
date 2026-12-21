@@ -303,6 +303,11 @@ With `pdfa: 'keep'` (the default), the result claims PDF/A-2b when every input a
 - it is not a PDF 2.0 file (neither its header nor its catalog's `/Version` says 2.0);
 - its catalog has exactly one output intent, whose `/S` is `/GTS_PDFA1` and whose ICC profile
   (`/DestOutputProfile`) can be decoded under the input's limits;
+- that output intent, and everything it reaches, is within [the accepted form](#the-accepted-form): it is copied
+  as the objects the pages reach are, by the same rules. One that is not (it holds something a merge refuses, such
+  as optional content or a reference to the page tree, or something damaged, such as a reference under another
+  generation than the object in force) does not make the input refused: the input is merged as it would be with
+  `pdfa: 'drop'`, and nothing of that output intent is in the result;
 - that profile, decoded, and its `/OutputConditionIdentifier` are the same as the first input's (the profiles are
   compared by what they decode to, not by how they are stored).
 
@@ -332,6 +337,7 @@ decided it: the first input that breaks the rule, and for that input the first o
 | `no-output-intent` | it has no output intent, or one whose `/S` is not `/GTS_PDFA1` | the input |
 | `several-output-intents` | it has more than one output intent | the input |
 | `no-profile` | its output intent has no ICC profile stream that can be decoded | the input |
+| `bad-output-intent` | its output intent, or something it reaches, is outside the accepted form | the input |
 | `other-profile` | its ICC profile, decoded, differs from the first input's | the input |
 | `other-condition` | its `/OutputConditionIdentifier` differs from the first input's | the input |
 

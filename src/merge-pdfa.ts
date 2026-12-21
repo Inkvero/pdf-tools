@@ -6,6 +6,8 @@
 // - its XMP metadata claims PDF/A part 2, conformance A, B or U (as `inspect()` reads the claim);
 // - it is not a PDF 2.0 file (its header or its catalog's `/Version`);
 // - its catalog has exactly one output intent, with `/S /GTS_PDFA1` and an ICC profile that can be decoded;
+// - that output intent, and everything it reaches, is within the form a merge accepts (it is copied as the pages'
+//   objects are; one outside it is left out, and the input merged as it would be without the claim);
 // - its decoded profile and its `/OutputConditionIdentifier` are those of the first input.
 //
 // The first input that breaks the rule decides, with the first of these reasons that applies to it. The merged file
@@ -78,7 +80,8 @@ const HASH_STEP = 64 * 1024;
 /**
  * What an input brings to the decision: the first reason it breaks the rule, or its decoded profile's hash, its
  * condition and its output intent. The profile is decoded under the input's limits (a limit passed is the input's
- * error); one that cannot be decoded is `no-profile`.
+ * error); one that cannot be decoded is `no-profile`. (Whether the output intent is within the accepted form is
+ * found when it is copied: `bad-output-intent`.)
  */
 export function* readPdfaFacts(reader: Reader, analysis: Analysis, catalog: PdfDict, work: Work): Generator<void, PdfaFacts, void> {
   const none = (breaks: MergePdfaReason): PdfaFacts => ({ breaks, profile: '', condition: null, intent: undefined });

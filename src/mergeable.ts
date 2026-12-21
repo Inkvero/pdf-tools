@@ -170,6 +170,11 @@ export class Findings {
     this.counts.set(key, (this.counts.get(key) ?? 0) + n);
   }
 
+  /** Adds the entries left out that `other` noted. */
+  absorb(other: Findings): void {
+    for (const [key, n] of other.counts) this.counts.set(key, (this.counts.get(key) ?? 0) + n);
+  }
+
   /** The entries, in the fixed order of kinds, then of reasons, without those the merged file carries. */
   dropped(carried: Carried = { outputIntents: false, language: false }): MergeDrop[] {
     const out: MergeDrop[] = [];

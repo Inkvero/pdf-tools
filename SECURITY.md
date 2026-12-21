@@ -154,8 +154,9 @@ narrow; everything else is refused. What it reads, what it refuses and what it w
 - **PDF/A is carried, not validated.** When every input claims PDF/A-2 with the same output intent (the ICC
   profiles compared decoded), the result claims PDF/A-2b: it carries the first input's output intent and writes an
   XMP packet of its own that holds the claim, the format and the producer, and nothing from the inputs; `/Lang` is
-  carried when every input has the same one. Nothing checks at run time that the pages conform; the tests check
-  merged files with veraPDF.
+  carried when every input has the same one. An output intent is copied by the rules of the pages' objects: one
+  outside the accepted form is not carried, and the input is merged without the claim (`bad-output-intent`), as
+  with `pdfa: 'drop'`. Nothing checks at run time that the pages conform; the tests check merged files with veraPDF.
 - **It writes** every object again in one form: names with `#` escapes for every byte outside `!` to `~` and for `#` and the delimiters, strings
   as hex strings, numbers as the shortest decimal that reads back as the same value, never with an exponent,
   plain objects without object streams, a classic cross-reference table, and each stream's data as stored (never

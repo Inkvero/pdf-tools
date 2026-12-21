@@ -6,7 +6,7 @@
 // XMP metadata that claims PDF/A-2 and an output intent whose ICC profile (a display RGB profile with the sRGB
 // primaries) is made here too. Every part of the claim can be changed or left out, one at a time.
 
-import { buildPdf, flate } from './build.ts';
+import { buildPdf, flate, type PdfObject } from './build.ts';
 
 // ---- the ICC profile ----
 
@@ -180,8 +180,8 @@ export interface PdfaInvoiceOptions {
   catalog?: string;
   /** Extra entries of the first page's resources. */
   resources?: string;
-  /** Further objects (numbers 20 to 99). */
-  objects?: { num: number; body?: string; dict?: string; stream?: Uint8Array | string }[];
+  /** Further objects (numbers 50 to 99: 10 to 47 are the glyphs). */
+  objects?: PdfObject[];
 }
 
 /** The XMP packet of an invoice: the PDF/A identification as given, PDF/UA if asked, and the format. */
@@ -210,7 +210,7 @@ const utf8 = (s: string): Uint8Array => new TextEncoder().encode(s);
 export function pdfaInvoice(o: PdfaInvoiceOptions = {}): Uint8Array {
   const pages = o.pages ?? 1;
   const title = blockText(o.title ?? 'Example Shop invoice');
-  const objects: { num: number; body?: string; dict?: string; stream?: Uint8Array | string }[] = [];
+  const objects: PdfObject[] = [];
   const chars = Object.keys(GLYPHS);
   const procs = chars.map((c, i) => ({ c, num: 10 + i }));
   const codes = new Map(chars.map((c) => [c.charCodeAt(0), c]));

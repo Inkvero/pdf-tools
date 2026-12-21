@@ -365,6 +365,8 @@ export type MergeClaim = 'pdf-ua' | 'e-invoice';
  * - `no-output-intent`: its catalog has no output intent, or one whose `/S` is not `/GTS_PDFA1`;
  * - `several-output-intents`: its catalog has more than one output intent;
  * - `no-profile`: its output intent has no ICC profile (`/DestOutputProfile`) that can be decoded;
+ * - `bad-output-intent`: its output intent, or something it reaches, is outside the form a merge accepts (it holds
+ *   something a merge refuses, or it is damaged); the input is merged as it would be without the claim;
  * - `other-profile`: its decoded ICC profile differs from the first input's;
  * - `other-condition`: its `/OutputConditionIdentifier` differs from the first input's.
  */
@@ -378,6 +380,7 @@ export type MergePdfaReason =
   | 'no-output-intent'
   | 'several-output-intents'
   | 'no-profile'
+  | 'bad-output-intent'
   | 'other-profile'
   | 'other-condition';
 
