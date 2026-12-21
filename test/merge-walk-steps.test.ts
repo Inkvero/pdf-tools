@@ -115,6 +115,22 @@ describe('the checks of what a page reaches, in steps', () => {
     expect(findings.dropped()).toEqual([{ kind: 'attachments', reason: 'page-data', count: 1 }]);
   });
 
+  it('merge what a page refers to nested deep, with maxDepth raised, as the checks at once did', async () => {
+    // Arrays nested 1,900 and 2,000 deep, dictionaries 1,150 and 1,300 deep: well inside what the writer takes, but
+    // past what checks that recursed through generators took.
+    const cases: [string, string, number][] = [
+      ['[', ']', 1_900],
+      ['[', ']', 2_000],
+      ['<< /Rows ', ' >>', 1_150],
+      ['<< /Rows ', ' >>', 1_300],
+    ];
+    for (const [open, close, depth] of cases) {
+      const list = catalogue([`${open.repeat(depth)}<< /Item 1 /AF [] >>${close.repeat(depth)}`]);
+      const merged = await merge([LETTER, list, LETTER], { limits: { maxDepth: depth + 10 } });
+      expect(merged.report.inputs[1].dropped, `${open.trim()} ${depth}`).toEqual([{ kind: 'attachments', reason: 'page-data', count: 1 }]);
+    }
+  });
+
   it('find the same fault first in a file with two: the one the first reference leads to, inside a large array', async () => {
     // Object 10 holds, at the end of a large array, a dictionary with optional content (refused); object 11 is referred
     // to with the wrong generation (damaged). The first is met first, as it was when the checks were made at once.
