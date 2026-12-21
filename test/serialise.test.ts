@@ -17,6 +17,7 @@ import {
   writeStreamDictSteps,
   writeValue,
   writeValueSteps,
+  type RefSteps,
   type RefWriter,
 } from '../src/serialise.ts';
 import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from '../src/values.ts';
@@ -237,6 +238,35 @@ describe('the value serialiser', () => {
     expect(entrySteps.text).toBe(entry.text);
     expect(entrySteps.refs).toEqual(entry.refs);
   });
+
+  it('runs the steps a reference comes with where the reference is met: in an array, as an entry and in a stream dictionary', () => {
+    const log: string[] = [];
+    // Each reference: two steps of its own, then its text.
+    const ref: RefSteps = (out, r) =>
+      (function* (): Generator<void, void, void> {
+        log.push(`start ${r.num}`);
+        yield;
+        yield;
+        log.push(`end ${r.num}`);
+        out.text(`${r.num} 0 R`);
+      })();
+    const run = (steps: Generator<void, void, void>): number => {
+      let n = 0;
+      while (!steps.next().done) n += 1;
+      return n;
+    };
+    const w = new ByteWriter(16);
+    const v = new PdfDict([['Rows', [new PdfRef(1, 0), new PdfRef(2, 0), 3]], ['Logo', new PdfRef(3, 0)]]);
+    expect(run(writeValueSteps(w, v, ref, () => false))).toBe(6);
+    expect(Buffer.from(w.copy()).toString('latin1')).toBe('<</Rows[1 0 R 2 0 R 3]/Logo 3 0 R>>');
+    expect(log).toEqual(['start 1', 'end 1', 'start 2', 'end 2', 'start 3', 'end 3']);
+    const s = new ByteWriter(16);
+    expect(run(writeStreamDictSteps(s, new PdfDict([['Length', 5], ['Rows', [new PdfRef(4, 0)]]]), 5, ref, () => false))).toBe(2);
+    expect(Buffer.from(s.copy()).toString('latin1')).toBe('<</Rows[4 0 R]/Length 5>>');
+    const one = new ByteWriter(16);
+    expect(run(writeValueSteps(one, new PdfRef(6, 0), ref, () => false))).toBe(2);
+    expect(Buffer.from(one.copy()).toString('latin1')).toBe('6 0 R');
+  });
 });
 
 describe('long strings, decoded and written in steps', () => {
@@ -309,17 +339,18 @@ describe('long strings, decoded and written in steps', () => {
  * times it asked whether one was due. With `every`, a step is due after every `every` references (0: whenever asked).
  */
 function writtenWith(
-  write: (w: ByteWriter, ref: RefWriter, due: () => boolean) => Generator<void, void, void> | void,
+  write: (w: ByteWriter, ref: RefSteps, due: () => boolean) => Generator<void, void, void> | void,
   every = 0,
 ): { text: string; refs: string[]; steps: number; chances: number } {
   const w = new ByteWriter(16);
   const refs: string[] = [];
   let since = 0;
   let chances = 0;
-  const ref: RefWriter = (out, r) => {
+  const ref: RefSteps = (out, r) => {
     refs.push(`${r.num} ${r.gen}`);
     since += 1;
     refText(out, r);
+    return undefined;
   };
   const due = (): boolean => {
     chances += 1;

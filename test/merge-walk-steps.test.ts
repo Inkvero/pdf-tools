@@ -1,0 +1,144 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The checks a merge makes of what a page reaches, made in steps: the same value and the same findings as the checks
+// made at once, with a step after every 4,096 values looked at; the same first fault in a file with two; and the merge
+// of a page whose resources refer to large arrays gives the bytes and the report it gave before the checks were made in
+// steps. The inputs are made in code.
+
+import { createHash } from 'node:crypto';
+import { analyse, readPages, type PageNode, type Reading } from '../src/document.ts';
+import { createMerger, merge } from '../src/index.ts';
+import { checkDocument, Findings, InputRules } from '../src/mergeable.ts';
+import { readArguments } from '../src/options.ts';
+import type { Reader } from '../src/reader.ts';
+import { PdfDict, PdfRef, type PdfValue } from '../src/values.ts';
+import { drive, Work } from '../src/work.ts';
+import { buildPdf, type PdfObject } from './support/build.ts';
+import { expectCode } from './support/tools.ts';
+import { LETTER } from './support/shop.ts';
+
+/** `bytes` read as a merge reads an input: the reader and the pages. */
+async function read(bytes: Uint8Array): Promise<{ reader: Reader; leaves: PageNode[] }> {
+  const snapshot = readArguments(bytes, {});
+  const work = new Work(snapshot.limits, undefined);
+  const reading: Partial<Reading> = {};
+  const analysis = await drive(analyse(snapshot, work, reading), work);
+  const { reader, catalog } = reading as Reading;
+  const leaves: PageNode[] = [];
+  const { regular } = await drive(readPages(reader, catalog, 0, leaves), work);
+  await drive(checkDocument(reader, analysis, catalog, leaves, regular, work), work);
+  return { reader, leaves };
+}
+
+/** Runs `steps` to the end: its value and how many steps it gave. */
+function run<T>(steps: Generator<void, T, void>): { value: T; steps: number } {
+  let n = 0;
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return { value: step.value, steps: n };
+    n += 1;
+  }
+}
+
+/** The values in `v`: each element of an array and each value of a dictionary, at every depth. */
+function valuesIn(v: PdfValue): number {
+  if (Array.isArray(v)) return v.reduce((n: number, x) => n + 1 + valuesIn(x), 0);
+  if (v instanceof PdfDict) return v.entries.reduce((n: number, [, x]) => n + 1 + valuesIn(x), 0);
+  return 0;
+}
+
+/** A one-page catalogue of a made-up shop whose page refers, through its resources, to objects 10 on (`bodies`). */
+function catalogue(bodies: string[], page = ''): Uint8Array {
+  const refs = bodies.map((_, i) => `/P${i} ${10 + i} 0 R`).join(' ');
+  const objects: PdfObject[] = [
+    { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+    { num: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
+    { num: 3, body: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Properties << ${refs} >> >> /Contents 4 0 R ${page}>>` },
+    { num: 4, dict: '', stream: 'BT /F1 12 Tf 72 760 Td (Spring catalogue) Tj ET\n' },
+    ...bodies.map((body, i) => ({ num: 10 + i, body })),
+  ];
+  return buildPdf({ objects });
+}
+
+/** `n` item dictionaries, every third with associated files (which a merge leaves out), every fifth with a list in it. */
+const items = (n: number): string =>
+  Array.from({ length: n }, (_, i) => (i % 3 === 0 ? `<</Item ${i} /AF []>>` : i % 5 === 0 ? `<</Item ${i} /Sizes [1 2 3]>>` : `<</Item ${i}>>`)).join(' ');
+
+describe('the checks of what a page reaches, in steps', () => {
+  it('give the value and the findings the checks at once give, with a step after every 4,096 values', async () => {
+    const bodies = [
+      // Changed (entries left out), at three depths, with a flat array of more than 1,024 values inside.
+      `[${items(12_000)} [${items(3_000)} [${'7 '.repeat(5_000)}]] << /Rows [${items(2_000)}] /Note (spring) >>]`,
+      // Nothing to change: the same value back.
+      `<< /Rows [${Array.from({ length: 9_000 }, (_, i) => `<</Item ${i} /Sizes [${i} 2]>>`).join(' ')}] /Count 9000 >>`,
+      // Small and flat.
+      '[1 2 3]',
+    ];
+    const { reader, leaves } = await read(catalogue(bodies, '/Tabs /S'));
+    for (let i = 0; i < bodies.length; i += 1) {
+      const value = reader.resolve(new PdfRef(10 + i, 0));
+      const atOnce = new Findings();
+      const inSteps = new Findings();
+      const expected = new InputRules(reader, leaves, atOnce).object(value);
+      const stepped = run(new InputRules(reader, leaves, inSteps).objectSteps(value));
+      expect(stepped.value, `object ${10 + i}`).toEqual(expected);
+      if (expected === value) expect(stepped.value).toBe(value);
+      else expect(stepped.value).not.toBe(value);
+      expect(inSteps.dropped()).toEqual(atOnce.dropped());
+      expect(stepped.steps, `object ${10 + i}`).toBeGreaterThanOrEqual(Math.floor(valuesIn(value) / 4096));
+    }
+    const page = leaves[0].node;
+    const atOnce = new Findings();
+    const inSteps = new Findings();
+    const stepped = run(new InputRules(reader, leaves, inSteps).pageSteps(page));
+    expect(stepped.value).toEqual(new InputRules(reader, leaves, atOnce).page(page));
+    expect(inSteps.dropped()).toEqual(atOnce.dropped());
+  });
+
+  it('find the same fault first in a file with two: the one the first reference leads to, inside a large array', async () => {
+    // Object 10 holds, at the end of a large array, a dictionary with optional content (refused); object 11 is referred
+    // to with the wrong generation (damaged). The first is met first, as it was when the checks were made at once.
+    const bytes = buildPdf({
+      objects: [
+        { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+        { num: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
+        { num: 3, body: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Properties << /List [10 0 R 11 1 R] >> >> /Contents 4 0 R >>' },
+        { num: 4, dict: '', stream: 'BT /F1 12 Tf 72 760 Td (Price list) Tj ET\n' },
+        { num: 10, body: `[${items(20_000)} <</Item 1 /OC 12 0 R>>]` },
+        { num: 11, body: '<< /Item 2 >>' },
+        { num: 12, body: '<< /Type /OCG /Name (Prices) >>' },
+      ],
+    });
+    const error = await expectCode(merge([LETTER, bytes, LETTER]), 'NOT_MERGEABLE');
+    expect(error.details).toMatchObject({ reason: 'optional-content', input: 1 });
+  });
+
+  it('give a merge of a page that refers to large arrays the bytes and the report it had before', async () => {
+    const bodies = Array.from({ length: 4 }, (_, k) => `[${items(15_000 + k)}]`);
+    const list = catalogue(bodies);
+    const sha = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex');
+    const merged = await merge([LETTER, list, LETTER]);
+    expect(sha(merged.bytes)).toBe(PINNED.merge);
+    expect(merged.report).toEqual(PINNED.report);
+    const m = createMerger({ padToEven: true });
+    await m.add(list);
+    await m.add(LETTER);
+    expect(sha((await m.finish()).bytes)).toBe(PINNED.merger);
+  });
+});
+
+/** What the merges above gave when the checks were made at once (0.4.0). */
+const PINNED = {
+  merge: '353522c3db7f995d330b5dd74dbc8649f1d6387bc1c6c2d0e786daa8f369be57',
+  report: {
+    inputs: [
+      { pages: 1, padded: false, unchanged: false, dropped: [], attachments: [], replacedDefinitions: 0, claims: [] },
+      { pages: 1, padded: false, unchanged: false, dropped: [{ kind: 'attachments', reason: 'page-data', count: 20_003 }], attachments: [], replacedDefinitions: 0, claims: [] },
+      { pages: 1, padded: false, unchanged: false, dropped: [], attachments: [], replacedDefinitions: 0, claims: [] },
+    ],
+    pdfaReason: 'no-claim',
+    pdfaInput: 0,
+  },
+  merger: 'ebd268b62b7266e0e22d9329dabcaec3123b3d80f4a5cb1e0eb5803b462a5c43',
+};

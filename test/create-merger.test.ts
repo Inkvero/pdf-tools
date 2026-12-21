@@ -9,7 +9,7 @@
 
 import { createMerger, merge, type Merger, type MergeOptions, type MergeResult } from '../src/index.ts';
 import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString } from '../src/values.ts';
-import { doc, flate, text } from './support/build.ts';
+import { buildPdf, doc, flate, text } from './support/build.ts';
 import { attachmentDoc } from './support/attachments.ts';
 import { letter, logo, readBack } from './support/letters.ts';
 import { pdfaInvoice, rgbProfile, type PdfaInvoiceOptions } from './support/pdfa.ts';
@@ -32,6 +32,21 @@ const D = letter({ title: 'Order 8003', pages: 2, picture: logo(22), fontProgram
 const ONLY_LOGO = logo(23);
 const ONLY_FONT = bytesOf('a font program used by one statement only');
 const ONLY = letter({ title: 'Statement 8100', pages: 2, picture: ONLY_LOGO, fontProgram: ONLY_FONT });
+// A price list whose page reaches 2,000 objects of its own, with the shop's logo and font as the letters have them.
+const PRICES = buildPdf({
+  objects: [
+    { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+    { num: 2, body: '<< /Type /Pages /Kids [10 0 R] /Count 1 >>' },
+    { num: 3, body: '<< /Font << /F1 4 0 R >> /XObject << /Logo 7 0 R >> /Properties << /Rows 9 0 R >> /ProcSet [/PDF /Text /ImageC] >>' },
+    { num: 4, body: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>' },
+    { num: 7, dict: '/Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms 8 0 R', stream: flate(SHOP_LOGO) },
+    { num: 8, body: '<< /Predictor 1 /Colors 3 /Columns 4 /BitsPerComponent 8 >>' },
+    { num: 9, body: `[${Array.from({ length: 2_000 }, (_, i) => `${100 + i} 0 R`).join(' ')}]` },
+    { num: 10, body: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources 3 0 R /Contents 11 0 R >>' },
+    { num: 11, dict: '', stream: 'q 120 0 0 60 400 740 cm /Logo Do Q\nBT /F1 14 Tf 72 760 Td (Price list of Example Shop) Tj ET\n' },
+    ...Array.from({ length: 2_000 }, (_, i) => ({ num: 100 + i, body: `<< /Item ${i} /Price ${(i % 97) + 1} >>` })),
+  ],
+});
 
 // Invoices that claim PDF/A-2, and inputs that break the claim one way each.
 const invoice = (title: string, o: PdfaInvoiceOptions = {}): Uint8Array => pdfaInvoice({ title, ...o });
@@ -152,6 +167,26 @@ describe('createMerger: an input taken out', () => {
     await check([A, B, C, 2]);
     expect(contains((await check([A, B, C, 0, 2])).bytes, flate(SHOP_LOGO))).toBe(false);
     await check([C, A, D, A, 0, 3]);
+  });
+
+  it('still finds what the inputs present share after one with more objects than all of them is taken out, or one with fewer', async () => {
+    // PRICES has far more objects than A: taken out beside it, the objects it shares with A (the logo, the font) stay,
+    // and C, added after, is found to share them; PRICES added again keeps its own objects anew.
+    await check([PRICES, A, 0, C]);
+    await check([PRICES, A, 0, PRICES]);
+    await check([PRICES, A, C, 0, 1, PRICES, A]);
+    // A has far fewer: taken out beside PRICES and C, and added again.
+    await check([A, PRICES, C, 0, A]);
+    await check([A, PRICES, 1, PRICES, 0, C], { padToEven: true });
+    // The profile of the first invoice's output intent, which the file carries, is also what the second's first page and
+    // its picture use: once the second is out, only the intent holds it; added again (its numbers passing 100), its pages
+    // refer to it as before.
+    const picture = invoice('Invoice 2202', {
+      pages: 60,
+      resources: '/ColorSpace << /CS0 [/ICCBased 7 0 R] >> /XObject << /Im0 50 0 R >>',
+      objects: [{ num: 50, dict: '/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace [/ICCBased 7 0 R] /BitsPerComponent 8', stream: '\x80\x80\x80' }],
+    });
+    await check([GOOD[0], picture, 1, picture]);
   });
 
   it('leaves out every stream only that input had', async () => {

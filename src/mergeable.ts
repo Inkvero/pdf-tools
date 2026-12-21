@@ -486,6 +486,33 @@ export function* checkDocument(
   return { findings, inherited };
 }
 
+/** Values the checks in steps look at between two steps (each element of an array, each entry of a dictionary). */
+const WALK_STEP = 4096;
+/** A container that holds no container and has at most this many entries is checked at once, in one step. */
+const FLAT_AT_ONCE = 1024;
+
+/** The entries of a container that holds no container and has at most FLAT_AT_ONCE of them; -1 for any other. */
+function flatSize(v: PdfValue[] | PdfDict): number {
+  if (Array.isArray(v)) {
+    if (v.length > FLAT_AT_ONCE) return -1;
+    for (let i = 0; i < v.length; i += 1) if (Array.isArray(v[i]) || v[i] instanceof PdfDict) return -1;
+    return v.length;
+  }
+  const { entries } = v;
+  if (entries.length > FLAT_AT_ONCE) return -1;
+  for (let i = 0; i < entries.length; i += 1) if (Array.isArray(entries[i][1]) || entries[i][1] instanceof PdfDict) return -1;
+  return entries.length;
+}
+
+/** `d` itself when no entry changed (`entries` undefined), else a new dictionary of `entries` with `d`'s stream data. */
+function withEntries(d: PdfDict, entries: [string, PdfValue][] | undefined): PdfValue {
+  if (entries === undefined) return d;
+  const out = new PdfDict(entries);
+  out.stream = d.stream;
+  out.reals = d.reals;
+  return out;
+}
+
 /**
  * The checks of each object the pages reach, as the copy reaches it, and the value it writes: the object's own,
  * or one with entries left out. Every dictionary in it is checked, also those written inside another object:
@@ -498,11 +525,17 @@ export function* checkDocument(
  * - associated files (`/AF`): left out, the files named;
  * - an annotation: kept without actions; a link with a destination or a go-to action to a page of the input, or a
  *   link to the web, as it is; a link to a named destination without it (reported); any other action refused.
+ *
+ * Each check is also made in steps (`objectSteps`, `pageSteps`), as the copy makes them: the same checks of the same
+ * values in the same order, the same value made, with a checkpoint and a step after every WALK_STEP values looked at,
+ * so that one large value, or many checked one after another, never hold the event loop long.
  */
 export class InputRules {
   private readonly reader: Reader;
   private readonly pages: ReadonlySet<PdfDict>;
   private readonly findings: Findings;
+  /** Values the checks in steps have looked at since their last step. */
+  private looked = 0;
 
   constructor(reader: Reader, leaves: readonly PageNode[], findings: Findings) {
     this.reader = reader;
@@ -530,9 +563,19 @@ export class InputRules {
     return this.value(value);
   }
 
+  /** As `object`, in steps. */
+  objectSteps(value: PdfValue): Generator<void, PdfValue, void> {
+    return this.valueSteps(value);
+  }
+
   /** The value to write for a page: its entries left out by the table are not looked at (the copy leaves them out). */
   page(page: PdfDict): PdfDict {
     return this.dict(page, PAGE_DROPS) as PdfDict;
+  }
+
+  /** As `page`, in steps. */
+  *pageSteps(page: PdfDict): Generator<void, PdfDict, void> {
+    return (yield* this.dictSteps(page, PAGE_DROPS)) as PdfDict;
   }
 
   /** A stream's data, as the `/Length` in force gives it. */
@@ -556,20 +599,7 @@ export class InputRules {
   }
 
   private dict(d: PdfDict, skip: ReadonlySet<string> | undefined): PdfValue {
-    const { reader } = this;
-    if (repeatedKey(d)) throw damaged('more than one reading');
-    const type = reader.resolve(d.get('Type'));
-    if (d.has('OC') || isName(type, 'OCG') || isName(type, 'OCMD')) throw notMergeable('optional-content');
-    if (d.has('ByteRange') || isName(type, 'Sig') || isName(type, 'DocTimeStamp')) throw notMergeable('signature');
-    if (d.has('FT')) throw notMergeable('form');
-    if (d.has('EF') || isName(type, 'EmbeddedFile')) throw notMergeable('attachment');
-    if (d.has('AA')) throw notMergeable('action');
-    const leave = new Set<string>();
-    if (d.has('AF') && skip === undefined) {
-      leave.add('AF');
-      this.findings.add('attachments', 'page-data');
-    }
-    if (isName(type, 'Annot') || (d.has('Subtype') && d.has('Rect') && !d.stream)) this.annotation(d, leave);
+    const leave = this.ownEntries(d, skip);
     // The entries, with the dictionaries in them checked; a new dictionary only where something changed.
     let entries: [string, PdfValue][] | undefined;
     for (let i = 0; i < d.entries.length; i += 1) {
@@ -587,11 +617,86 @@ export class InputRules {
       if (y !== x) entries ??= d.entries.slice(0, i);
       entries?.push(y === x ? d.entries[i] : [k, y]);
     }
-    if (entries === undefined) return d;
-    const out = new PdfDict(entries);
-    out.stream = d.stream;
-    out.reals = d.reals;
-    return out;
+    return withEntries(d, entries);
+  }
+
+  /** The checks of a dictionary's own entries, before the values in it are checked: gives the entries to leave out. */
+  private ownEntries(d: PdfDict, skip: ReadonlySet<string> | undefined): Set<string> {
+    const { reader } = this;
+    if (repeatedKey(d)) throw damaged('more than one reading');
+    const type = reader.resolve(d.get('Type'));
+    if (d.has('OC') || isName(type, 'OCG') || isName(type, 'OCMD')) throw notMergeable('optional-content');
+    if (d.has('ByteRange') || isName(type, 'Sig') || isName(type, 'DocTimeStamp')) throw notMergeable('signature');
+    if (d.has('FT')) throw notMergeable('form');
+    if (d.has('EF') || isName(type, 'EmbeddedFile')) throw notMergeable('attachment');
+    if (d.has('AA')) throw notMergeable('action');
+    const leave = new Set<string>();
+    if (d.has('AF') && skip === undefined) {
+      leave.add('AF');
+      this.findings.add('attachments', 'page-data');
+    }
+    if (isName(type, 'Annot') || (d.has('Subtype') && d.has('Rect') && !d.stream)) this.annotation(d, leave);
+    return leave;
+  }
+
+  // The same checks in steps: `value` and `dict` as they are above, each value counted as it is looked at. A
+  // container that holds no container and has at most FLAT_AT_ONCE entries is checked by `value` at once.
+
+  /** Counts `n` more values looked at; true, after a checkpoint, when a step is due. */
+  private due(n: number): boolean {
+    this.looked += n;
+    if (this.looked < WALK_STEP) return false;
+    this.looked = 0;
+    this.reader.work.checkpoint();
+    return true;
+  }
+
+  /** A container inside the value being checked, as `value` checks it: at once when it is small and flat. */
+  private *inner(x: PdfValue[] | PdfDict): Generator<void, PdfValue, void> {
+    const n = flatSize(x);
+    if (n < 0) return yield* this.valueSteps(x);
+    if (this.due(n)) yield;
+    return this.value(x);
+  }
+
+  /** As `value`, in steps. */
+  private *valueSteps(v: PdfValue): Generator<void, PdfValue, void> {
+    if (Array.isArray(v)) {
+      let out: PdfValue[] | undefined;
+      for (let i = 0; i < v.length; i += 1) {
+        if (this.due(1)) yield;
+        const x = v[i];
+        if (!Array.isArray(x) && !(x instanceof PdfDict)) continue;
+        const y = yield* this.inner(x);
+        if (y !== x) (out ??= v.slice())[i] = y;
+      }
+      return out ?? v;
+    }
+    if (v instanceof PdfDict) return yield* this.dictSteps(v, undefined);
+    return v;
+  }
+
+  /** As `dict`, in steps (its own entries' checks counted as one look at each entry). */
+  private *dictSteps(d: PdfDict, skip: ReadonlySet<string> | undefined): Generator<void, PdfValue, void> {
+    if (this.due(d.entries.length)) yield;
+    const leave = this.ownEntries(d, skip);
+    let entries: [string, PdfValue][] | undefined;
+    for (let i = 0; i < d.entries.length; i += 1) {
+      if (this.due(1)) yield;
+      const [k, x] = d.entries[i];
+      if (leave.has(k)) {
+        entries ??= d.entries.slice(0, i);
+        continue;
+      }
+      if ((skip !== undefined && (skip.has(k) || k === 'Parent')) || (!Array.isArray(x) && !(x instanceof PdfDict))) {
+        entries?.push(d.entries[i]);
+        continue;
+      }
+      const y = yield* this.inner(x);
+      if (y !== x) entries ??= d.entries.slice(0, i);
+      entries?.push(y === x ? d.entries[i] : [k, y]);
+    }
+    return withEntries(d, entries);
   }
 
   /** An annotation's rules; the entries to leave out are added to `leave`. */

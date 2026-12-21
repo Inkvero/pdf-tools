@@ -16,14 +16,16 @@
 // - pages, annotations and every object in a cycle are kept as they are, by identity: each is its own object.
 //
 // What is copied is decided by the rules a merge accepts inputs by (mergeable.ts): each definition met is checked,
-// each object's value may come back with entries left out, and a stream's data is what its /Length gives.
+// each object's value may come back with entries left out, and a stream's data is what its /Length gives. The rules
+// check each value in steps, where the copy meets it (a reference where the writer meets it), so that the checks run
+// in the order they would at once and a file outside the form in two ways is refused for the same one.
 
 import { createHash } from 'node:crypto';
 import type { PageNode } from './document.ts';
 import { limitError, PdfToolsError } from './errors.ts';
 import { INHERITED, type Inheritance } from './mergeable.ts';
 import type { Definition, Reader } from './reader.ts';
-import { ByteWriter, writeEntrySteps, writeName, writeStreamDictSteps, writeValueSteps, type RefWriter } from './serialise.ts';
+import { ByteWriter, writeEntrySteps, writeName, writeStreamDictSteps, writeValueSteps, type RefSteps } from './serialise.ts';
 import { PdfDict, PdfRef, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
@@ -85,10 +87,10 @@ export interface CopyRules {
   definition(d: Definition): void;
   /** A reference that leads to the catalog or to a page tree node above the pages: throws to refuse the input, or returns, and the reference is written null. */
   cut(): void;
-  /** The value to write for an object the pages reach (or an attribute a page inherits). */
-  object(value: PdfValue): PdfValue;
-  /** The value to write for a page dictionary. */
-  page(page: PdfDict): PdfDict;
+  /** The value to write for an object the pages reach (or an attribute a page inherits), in steps. */
+  objectSteps(value: PdfValue): Generator<void, PdfValue, void>;
+  /** The value to write for a page dictionary, in steps. */
+  pageSteps(page: PdfDict): Generator<void, PdfDict, void>;
   /** The data to write for a stream. */
   data(dict: PdfDict): Uint8Array;
 }
@@ -142,6 +144,9 @@ function int32(w: ByteWriter, n: number): void {
   w.length = at + 4;
 }
 
+/** What `find` gives for an object met for the first time, which the rules check before it is a node (`walkNew`). */
+const NEW = -2;
+
 const internal = (reason: string): PdfToolsError => new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason });
 
 /** The copy of one input: its objects as local nodes, numbered in the order the walk first meets them. */
@@ -156,6 +161,9 @@ class InputCopy {
   private readonly checked = new Set<Definition>();
   /** The rules in force: the pages', then the output intent's. */
   private rules: CopyRules;
+  /** The object `find` last gave NEW for: its definition and value. */
+  private newDefinition: Definition | undefined;
+  private newValue: PdfValue = null;
 
   // ---- the local nodes, by index ----
   private readonly values: PdfValue[] = [];
@@ -232,9 +240,10 @@ class InputCopy {
 
   /**
    * The node of the object `ref` leads to, following a chain of references as `Reader.resolve` does, each
-   * reference and definition on the way checked; undefined when it leads to nothing (written as null).
+   * reference and definition on the way checked; undefined when it leads to nothing (written as null). NEW for an
+   * object met for the first time: `walkNew` checks it and makes its node.
    */
-  private target(ref: PdfRef): number | undefined {
+  private find(ref: PdfRef): number | undefined {
     const { reader } = this;
     let definition = reader.inForce(ref.num);
     let value: PdfValue = definition ? definition.value : null;
@@ -253,24 +262,53 @@ class InputCopy {
       }
     }
     if (definition === undefined || value === null) return undefined;
-    let t = this.byDef.get(definition);
+    const t = this.byDef.get(definition);
     if (t !== undefined) return t;
     if (value instanceof PdfDict && this.cut.has(value)) {
       this.rules.cut();
       return undefined;
     }
-    t = this.node(this.rules.object(value), PLAIN, undefined);
+    this.newDefinition = definition;
+    this.newValue = value;
+    return NEW;
+  }
+
+  /** The node of the object `find` gave NEW for (`definition`, `value`): its value as the rules make it, in steps. */
+  private *walkNew(definition: Definition, value: PdfValue): Generator<void, number, void> {
+    const t = this.node(yield* this.rules.objectSteps(value), PLAIN, undefined);
     this.byDef.set(definition, t);
     return t;
   }
 
-  /** References in the bytes being written: a slot, or `null` for a reference that leads to nothing kept. */
-  private readonly ref: RefWriter = (w, r) => {
-    const t = this.target(r);
+  /** As `find`, with an object met for the first time checked (in steps) and made a node. */
+  private *target(ref: PdfRef): Generator<void, number | undefined, void> {
+    const t = this.find(ref);
+    return t === NEW ? yield* this.walkNew(this.newDefinition!, this.newValue) : t;
+  }
+
+  /** A slot for node `t` where the writer is, or `null` for a reference that leads to nothing kept. */
+  private slot(w: ByteWriter, t: number | undefined): void {
     if (t === undefined) w.text('null');
     else this.slots.push(w.length - this.current, t);
     this.sinceStep += 1;
+  }
+
+  /**
+   * References in the bytes being written: a slot, at once, or after the steps that check an object met for the first
+   * time (the writer runs them where it meets the reference).
+   */
+  private readonly ref: RefSteps = (w, r) => {
+    const t = this.find(r);
+    if (t !== NEW) {
+      this.slot(w, t);
+      return undefined;
+    }
+    return this.slotNew(w, this.newDefinition!, this.newValue);
   };
+
+  private *slotNew(w: ByteWriter, definition: Definition, value: PdfValue): Generator<void, void, void> {
+    this.slot(w, yield* this.walkNew(definition, value));
+  }
 
   /**
    * Whether to give a step inside the object being written: after every REF_STEP references and every BYTE_STEP
@@ -306,7 +344,7 @@ class InputCopy {
       const known = definition === undefined ? undefined : this.byDef.get(definition);
       // A page the tree lists twice is copied twice: each place in the tree is a page of its own (references to it
       // lead to the first).
-      const v = this.node(this.rules.page(leaf.node), PAGE, leaf);
+      const v = this.node(yield* this.rules.pageSteps(leaf.node), PAGE, leaf);
       if (definition !== undefined && known === undefined) this.byDef.set(definition, v);
       pages.push(v);
     }
@@ -318,7 +356,7 @@ class InputCopy {
       for (const a of annots) {
         if ((++steps & 4095) === 0) yield;
         if (!(a instanceof PdfRef)) continue;
-        const t = this.target(a);
+        const t = yield* this.target(a);
         if (t !== undefined && this.kinds[t] === PLAIN) this.kinds[t] = IDENTITY;
       }
     }
@@ -390,7 +428,7 @@ class InputCopy {
       if (key === 'Resources' && from.value instanceof PdfDict) {
         let t = this.shared.get(from.holder);
         if (t === undefined) {
-          t = this.node(this.rules.object(from.value), PLAIN, undefined);
+          t = this.node(yield* this.rules.objectSteps(from.value), PLAIN, undefined);
           this.shared.set(from.holder, t);
         }
         writeName(w, key);
@@ -399,7 +437,7 @@ class InputCopy {
         this.sinceStep += 1;
         continue;
       }
-      yield* writeEntrySteps(w, key, this.rules.object(from.value), this.ref, this.due);
+      yield* writeEntrySteps(w, key, yield* this.rules.objectSteps(from.value), this.ref, this.due);
     }
     w.byte(0x3e);
     w.byte(0x3e);
@@ -584,11 +622,11 @@ class InputCopy {
    * every reference is) or a dictionary; undefined for anything else. From here on, new objects are the intent's,
    * copied by `rules`.
    */
-  intentRoot(value: PdfValue, rules: CopyRules): number | undefined {
+  *intentRoot(value: PdfValue, rules: CopyRules): Generator<void, number | undefined, void> {
     this.inPages = false;
     this.rules = rules;
-    if (value instanceof PdfRef) return this.target(value);
-    if (value instanceof PdfDict && !value.stream) return this.node(this.rules.object(value), PLAIN, undefined);
+    if (value instanceof PdfRef) return yield* this.target(value);
+    if (value instanceof PdfDict && !value.stream) return this.node(yield* this.rules.objectSteps(value), PLAIN, undefined);
     return undefined;
   }
 
@@ -732,7 +770,7 @@ export function* copyInput(reader: Reader, work: Work, catalog: PdfDict, leaves:
   if (settings.intent !== undefined) {
     const mark = copy.mark();
     try {
-      intent = copy.intentRoot(settings.intent.value, settings.intent.rules);
+      intent = yield* copy.intentRoot(settings.intent.value, settings.intent.rules);
       if (intent !== undefined) yield* copy.walk([intent], order);
     } catch (error) {
       if (!(error instanceof PdfToolsError) || (error.code !== 'NOT_MERGEABLE' && error.code !== 'DAMAGED')) throw error;

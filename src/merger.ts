@@ -167,7 +167,9 @@ class Store implements KeptIndex {
    */
   numbers = new Int32Array(1024);
   /** Content key to id. */
-  readonly index = new Map<string, number>();
+  index = new Map<string, number>();
+  /** While `takeOut` lets objects go: the keys they leave in `index`, each with its id (`dropKeys` takes them out). */
+  private dropping: (string | number)[] | undefined;
   /**
    * For each object the pages of two inputs or more reach: the ids of those inputs, in order, from `head` on (some
    * may be of inputs taken out since, until the list is tidied).
@@ -208,7 +210,10 @@ class Store implements KeptIndex {
     if (copied.intent) for (const id of copied.intent.order) this.owners[id] += 1;
   }
 
-  /** One list less holds object `id`; when none does, the object is let go (its stream data, its key, and its chunk with the last of them). */
+  /**
+   * One list less holds object `id`; when none does, the object is let go (its stream data, its key, and its chunk with
+   * the last of them). Between `startDropping` and `dropKeys`, the key is taken out of the index by `dropKeys`.
+   */
   release(id: number): void {
     this.owners[id] -= 1;
     if (this.owners[id] > 0) return;
@@ -218,10 +223,56 @@ class Store implements KeptIndex {
     const k = id - chunk.first;
     chunk.data[k] = undefined;
     const key = chunk.keys[k];
-    if (key !== undefined && this.index.get(key) === id) this.index.delete(key);
+    if (key !== undefined) {
+      if (this.dropping !== undefined) this.dropping.push(key, id);
+      else if (this.index.get(key) === id) this.index.delete(key);
+    }
     chunk.keys[k] = undefined;
     this.alive[c] -= 1;
     if (this.alive[c] === 0) this.chunks[c] = undefined;
+  }
+
+  /** From here on, the keys of the objects let go are kept for `dropKeys`. */
+  startDropping(): void {
+    this.dropping = [];
+  }
+
+  /**
+   * Takes the keys of the objects let go since `startDropping` out of the index, as `release` would one by one: one by
+   * one when they are fewer than the objects the inputs present hold, else by a new index of the keys of those objects.
+   * Either way the work is bounded by the keys taken out (at most two lookups for each), and the index then maps the
+   * same keys to the same ids.
+   */
+  dropKeys(present: readonly Input[]): void {
+    const dropped = this.dropping;
+    if (dropped === undefined) throw internal('dropping');
+    this.dropping = undefined;
+    const keys = dropped.length / 2;
+    let held = 0;
+    for (const input of present) held += input.order.length + (input.intent === undefined ? 0 : input.intent.order.length);
+    if (held >= keys) {
+      for (let i = 0; i < dropped.length; i += 2) {
+        const key = dropped[i] as string;
+        if (this.index.get(key) === dropped[i + 1]) this.index.delete(key);
+      }
+      return;
+    }
+    // (Every object an input present holds is in its lists, and every object the index leads to is held by one.)
+    const index = new Map<string, number>();
+    const keep = (ids: Int32Array): void => {
+      for (let i = 0; i < ids.length; i += 1) {
+        const id = ids[i];
+        const chunk = this.chunks[this.chunkOf[id]];
+        if (chunk === undefined) throw internal('released');
+        const key = chunk.keys[id - chunk.first];
+        if (key !== undefined && this.index.get(key) === id) index.set(key, id);
+      }
+    };
+    for (const input of present) {
+      keep(input.order);
+      if (input.intent !== undefined) keep(input.intent.order);
+    }
+    this.index = index;
   }
 }
 
@@ -734,11 +785,14 @@ export class Merger {
     this.inputs.splice(this.inputs.indexOf(input), 1);
     this.pageCount -= input.pages.length;
     this.written -= input.count;
-    for (const t of input.order) store.pageOwners[t] -= 1;
-    // What leaves the pages' objects, and what another input now numbers.
+    // What leaves the pages' objects, and what another input now numbers. (The order lists each object once, so each
+    // is looked at once its count is down.)
     const leaving: number[] = [];
     const moving: number[] = [];
-    for (const t of input.order) {
+    const { order } = input;
+    for (let i = 0; i < order.length; i += 1) {
+      const t = order[i];
+      store.pageOwners[t] -= 1;
       if (store.pageOwners[t] === 0) {
         leaving.push(t);
       } else if (store.home[t] === input.id) {
@@ -751,22 +805,22 @@ export class Merger {
         else if (list.ids.length - list.head > 2 * store.pageOwners[t] + 8) store.reachers.set(t, { ids: list.ids.slice(list.head).filter((i) => this.byId.has(i)), head: 0 });
       }
     }
-    // An object that leaves takes its references with it.
-    for (const t of leaving) {
+    // An object that leaves takes its references with it. (Those to objects that leave too are not counted down: their
+    // counts are set to 0.)
+    for (let i = 0; i < leaving.length; i += 1) {
+      const t = leaving[i];
       const chunk = store.chunk(t);
       const k = t - chunk.first;
       this.fixed -= fixedLength(chunk, k);
       for (let s = chunk.slotAt[k]; s < chunk.slotAt[k + 1]; s += 2) {
         const u = chunk.slots[s + 1];
-        if (u === ROOT) continue;
+        if (u === ROOT || store.pageOwners[u] === 0) continue;
         store.refs[u] -= 1;
-        if (store.pageOwners[u] === 0 || store.home[u] === input.id) continue;
+        if (store.home[u] === input.id) continue;
         const home = this.byId.get(store.home[u]);
         if (home === undefined) throw internal('home');
         home.refs -= 1;
       }
-    }
-    for (const t of leaving) {
       store.refs[t] = 0;
       store.home[t] = -1;
       store.reachers.delete(t);
@@ -784,9 +838,11 @@ export class Merger {
       this.written += 1;
       if (store.pageOwners[t] === 1) store.reachers.delete(t);
     }
-    // Objects no list holds any more are let go.
+    // Objects no list holds any more are let go, and their keys taken out of the index.
+    store.startDropping();
     for (const t of input.order) store.release(t);
     if (input.intent) for (const t of input.intent.order) store.release(t);
+    store.dropKeys(this.inputs);
     // The decision and the length, from the inputs that remain.
     let pdfa = startPdfa(this.pdfaOption);
     for (const remaining of this.inputs) pdfa = foldPdfa(pdfa, remaining.facts, remaining.lang);

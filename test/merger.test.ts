@@ -66,8 +66,8 @@ async function copyCounting(bytes: Uint8Array, room: number): Promise<{ data: nu
     reference: (ref, d) => rules.reference(ref, d),
     definition: (d) => rules.definition(d),
     cut: () => rules.cut(),
-    object: (v) => rules.object(v),
-    page: (p) => rules.page(p),
+    objectSteps: (v) => rules.objectSteps(v),
+    pageSteps: (p) => rules.pageSteps(p),
     data: (d) => {
       data += 1;
       return rules.data(d);
