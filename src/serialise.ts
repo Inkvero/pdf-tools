@@ -187,10 +187,19 @@ export function writeStreamDict(w: ByteWriter, dict: PdfDict, length: number, re
 // The same, in steps: the same bytes and the same calls of `ref` in the same order, with a chance to give a step after
 // each value inside an array or a dictionary, and inside a long string. `due()` says whether to give one there (the
 // caller counts what its `ref` does and the bytes written), so that a value holding many references, many values or
-// many bytes is written over many steps.
+// many bytes is written over many steps. A reference may come with steps of its own (work its writer does before it
+// writes it): they run where the reference is met, before anything after it is written.
 
 /** A step to give when `due()` says so. */
 export type Due = () => boolean;
+
+/** Writes a reference, as `RefWriter` does, or gives the steps that do (undefined when it is written at once). */
+export type RefSteps = (w: ByteWriter, ref: PdfRef) => Generator<void, void, void> | undefined;
+
+/** For `writeValue` of a value that is not a reference (the stepped writers write references themselves). */
+const noRef: RefWriter = () => {
+  throw new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason: 'reference' });
+};
 
 /** A string written in more bytes than this is decoded and written in steps. */
 export const LONG_STRING = 64 * 1024;
@@ -225,15 +234,19 @@ function* writeLongString(w: ByteWriter, s: PdfString, due: Due): Generator<void
 }
 
 /** As `writeValue`, in steps. */
-export function* writeValueSteps(w: ByteWriter, v: PdfValue, ref: RefWriter, due: Due): Generator<void, void, void> {
+export function* writeValueSteps(w: ByteWriter, v: PdfValue, ref: RefSteps, due: Due): Generator<void, void, void> {
   if (Array.isArray(v)) {
     w.byte(0x5b);
     for (let i = 0; i < v.length; i += 1) {
       if (i > 0) w.byte(0x20);
       const x = v[i];
       if (isContainer(x)) yield* writeValueSteps(w, x, ref, due);
-      else if (isLong(x)) yield* writeLongString(w, x, due);
-      else writeValue(w, x, ref);
+      else if (x instanceof PdfRef) {
+        // (Its steps, if any, run here; none are made for a reference written at once.)
+        const steps = ref(w, x);
+        if (steps !== undefined) yield* steps;
+      } else if (isLong(x)) yield* writeLongString(w, x, due);
+      else writeValue(w, x, noRef);
       if (due()) yield;
     }
     w.byte(0x5d);
@@ -243,25 +256,31 @@ export function* writeValueSteps(w: ByteWriter, v: PdfValue, ref: RefWriter, due
     for (const [key, value] of v.entries) yield* writeEntrySteps(w, key, value, ref, due);
     w.byte(0x3e);
     w.byte(0x3e);
+  } else if (v instanceof PdfRef) {
+    const steps = ref(w, v);
+    if (steps !== undefined) yield* steps;
   } else if (isLong(v)) {
     yield* writeLongString(w, v, due);
   } else {
-    writeValue(w, v, ref);
+    writeValue(w, v, noRef);
   }
 }
 
 /** As `writeEntry`, in steps. */
-export function* writeEntrySteps(w: ByteWriter, key: string, value: PdfValue, ref: RefWriter, due: Due): Generator<void, void, void> {
+export function* writeEntrySteps(w: ByteWriter, key: string, value: PdfValue, ref: RefSteps, due: Due): Generator<void, void, void> {
   writeName(w, key);
   if (!startsWithDelimiter(value)) w.byte(0x20);
   if (isContainer(value)) yield* writeValueSteps(w, value, ref, due);
-  else if (isLong(value)) yield* writeLongString(w, value, due);
-  else writeValue(w, value, ref);
+  else if (value instanceof PdfRef) {
+    const steps = ref(w, value);
+    if (steps !== undefined) yield* steps;
+  } else if (isLong(value)) yield* writeLongString(w, value, due);
+  else writeValue(w, value, noRef);
   if (due()) yield;
 }
 
 /** As `writeStreamDict`, in steps. */
-export function* writeStreamDictSteps(w: ByteWriter, dict: PdfDict, length: number, ref: RefWriter, due: Due): Generator<void, void, void> {
+export function* writeStreamDictSteps(w: ByteWriter, dict: PdfDict, length: number, ref: RefSteps, due: Due): Generator<void, void, void> {
   w.byte(0x3c);
   w.byte(0x3c);
   for (const [key, value] of dict.entries) if (key !== 'Length') yield* writeEntrySteps(w, key, value, ref, due);

@@ -5,12 +5,18 @@
 // array of 40,000 short strings, or a page tree that is a long chain of nodes. Each step of the checks and of the
 // copy is timed on its own, after the input is read and its page tree walked (the reader's own work, which reads one
 // object in one step, is not timed here). If a value were written, decoded or hashed in one step, or each page looked
-// up its attributes through the whole chain, one step would take tens of milliseconds. The inputs are made in code.
+// up its attributes through the whole chain, one step would take tens of milliseconds. So would the checks of what a
+// page reaches, if they looked at a large value in one step, or at many in one step: 19 arrays of 49,990 dictionaries
+// that a page refers to (1.9 million values, inside the default limits), or one of 975,000 (with maxObjectValues
+// raised). Those inputs make about a million objects each: each is copied twice from a collected heap and the
+// shorter longest step counts, since a long step of the copy is there in every run and a collection that stops the
+// process lands in one. The inputs are made in code.
 
 import { copyInput } from '../src/copy.ts';
 import { analyse, readPages, type PageNode, type Reading } from '../src/document.ts';
 import { checkDocument, InputRules, PAGE_DROPS } from '../src/mergeable.ts';
 import { readArguments } from '../src/options.ts';
+import type { Limits } from '../src/types.ts';
 import { drive, Work } from '../src/work.ts';
 import { buildPdf, type PdfObject } from './support/build.ts';
 import { allowance, sample, slowdown } from './support/pace.ts';
@@ -27,8 +33,8 @@ function timed<T>(steps: Generator<void, T, void>): { value: T; longest: number 
 }
 
 /** The longest step of the merge's own work on `bytes` once it is read and its pages found: the checks and the copy. */
-async function longestStep(bytes: Uint8Array): Promise<number> {
-  const snapshot = readArguments(bytes, {});
+async function longestStep(bytes: Uint8Array, limits: Partial<Limits> = {}): Promise<number> {
+  const snapshot = readArguments(bytes, { limits });
   const work = new Work(snapshot.limits, undefined);
   const reading: Partial<Reading> = {};
   const analysis = await drive(analyse(snapshot, work, reading), work);
@@ -63,6 +69,42 @@ const listWith = (body: string): Uint8Array =>
     ],
   });
 
+/** An array of `n` small dictionaries with associated files (left out by a merge, so each is made anew). */
+const rows = (n: number): string => `[${'<</AF []>>'.repeat(n)}]`;
+
+/** A one-page price list that refers, from its resources, to 19 arrays of 49,990 dictionaries: `how` they are listed. */
+function referring(how: 'array' | 'entries' | 'annotations'): Uint8Array {
+  const nums = Array.from({ length: 19 }, (_, i) => 10 + i);
+  const list = nums.map((n) => `${n} 0 R`);
+  const resources = how === 'array' ? `/Properties << /Rows [${list.join(' ')}] >>` : how === 'entries' ? `/Properties << ${list.map((r, i) => `/R${i} ${r}`).join(' ')} >>` : '';
+  const annots = how === 'annotations' ? `/Annots [${list.join(' ')}]` : '';
+  const objects: PdfObject[] = [
+    { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+    { num: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
+    { num: 3, body: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << ${resources} >> ${annots} /Contents 5 0 R >>` },
+    { num: 5, dict: '', stream: 'BT /F1 12 Tf 72 760 Td (Price list) Tj ET\n' },
+    ...nums.map((num) => ({
+      num,
+      body: how === 'annotations' ? `<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] /Rows ${rows(49_980)} >>` : rows(49_990),
+    })),
+  ];
+  return buildPdf({ objects });
+}
+
+/** A one-page price list with one array of 975,000 dictionaries: referred to, on the page itself, or on the node above it. */
+function holding(where: 'referred' | 'page' | 'node'): Uint8Array {
+  const big = rows(975_000);
+  const resources = where === 'referred' ? '<< /Properties << /Rows 10 0 R >> >>' : `<< /Properties << /Rows ${big} >> >>`;
+  const objects: PdfObject[] = [
+    { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+    { num: 2, body: `<< /Type /Pages /Kids [3 0 R] /Count 1 ${where === 'node' ? `/Resources ${resources}` : ''} >>` },
+    { num: 3, body: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] ${where === 'node' ? '' : `/Resources ${resources}`} /Contents 5 0 R >>` },
+    { num: 5, dict: '', stream: 'BT /F1 12 Tf 72 760 Td (Price list) Tj ET\n' },
+  ];
+  if (where === 'referred') objects.push({ num: 10, body: big });
+  return buildPdf({ objects });
+}
+
 /** A registration form of 4 pages under a chain of `depth` nodes of the page tree, the media box and the resources at its top. */
 function chain(depth: number): Uint8Array {
   const objects: PdfObject[] = [
@@ -91,6 +133,31 @@ describe('the steps of a merge, inside one value', () => {
     const before = sample();
     const longest: number[] = [];
     for (const [, input] of inputs) longest.push(await longestStep(input));
+    const factor = slowdown([...before, ...sample()]);
+    for (let i = 0; i < inputs.length; i += 1) expect(longest[i], inputs[i][0]).toBeLessThan(allowance(15, factor, 50));
+  });
+
+  it('stay short for the checks of 19 arrays of 49,990 dictionaries that a page refers to, and of one of 975,000', async () => {
+    const inputs: [string, () => Uint8Array, Partial<Limits>][] = [
+      ['19 references in an array of the resources', () => referring('array'), {}],
+      ['19 references as entries of the resources', () => referring('entries'), {}],
+      ['19 annotations', () => referring('annotations'), {}],
+      ['one array of 975,000 dictionaries referred to', () => holding('referred'), { maxObjectValues: 2_000_000 }],
+      ['one array of 975,000 dictionaries on the page', () => holding('page'), { maxObjectValues: 2_000_000 }],
+      ['one array of 975,000 dictionaries on the node above the page', () => holding('node'), { maxObjectValues: 2_000_000 }],
+    ];
+    const gc = (globalThis as { gc?: () => void }).gc;
+    const before = sample();
+    const longest: number[] = [];
+    for (const [, make, limits] of inputs) {
+      const bytes = make();
+      let best = Infinity;
+      for (let run = 0; run < 2; run += 1) {
+        gc?.();
+        best = Math.min(best, await longestStep(bytes, limits));
+      }
+      longest.push(best);
+    }
     const factor = slowdown([...before, ...sample()]);
     for (let i = 0; i < inputs.length; i += 1) expect(longest[i], inputs[i][0]).toBeLessThan(allowance(15, factor, 50));
   });

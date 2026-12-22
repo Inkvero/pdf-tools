@@ -205,14 +205,20 @@ function repeatedKey(d: PdfDict): boolean {
  * Whether a definition has one reading only: it can be decoded, its syntax is read alike by every reader, no
  * reader reads its syntax otherwise, and (for an object in an object stream) the same holds for that stream.
  * Further readings with another stream length are left to `streamData`, which takes the length in force.
+ *
+ * With `passed`, the look through the definitions of a number, which depends on the number alone, is made once for
+ * each number: `passed` holds the numbers whose definitions were looked through and found to have one reading, and
+ * those passed here are added. (Many objects of one object stream share its number.)
  */
-export function checkDefinition(reader: Reader, d: Definition): void {
+export function checkDefinition(reader: Reader, d: Definition, passed?: Set<number>): void {
   for (let def: Definition | undefined = d; def; def = def.container) {
     if (def.undecodable) throw damaged('undecodable object');
     if (def.irregular) throw damaged('irregular syntax');
+    if (passed?.has(def.num)) continue;
     for (const other of reader.definitionsOf(def.num)) {
       if (other.alternateOf !== undefined && (other.syntax || other.irregular)) throw damaged('more than one reading');
     }
+    passed?.add(def.num);
   }
 }
 
@@ -243,9 +249,9 @@ export function resolveChecked(reader: Reader, v: PdfValue | undefined): { value
 /**
  * The data a stream's `/Length` gives: a whole number written in the dictionary, which must be the data's length,
  * or a reference to a whole number, after which the data may hold one end of line before `endstream` (left out
- * here). Any other `/Length` gives data whose extent readers find differently.
+ * here). Any other `/Length` gives data whose extent readers find differently. `passed` as `checkDefinition` takes it.
  */
-export function streamData(reader: Reader, dict: PdfDict): Uint8Array {
+export function streamData(reader: Reader, dict: PdfDict, passed?: Set<number>): Uint8Array {
   const { data } = dict.stream!;
   const declared = dict.get('Length');
   if (typeof declared === 'number') {
@@ -254,7 +260,7 @@ export function streamData(reader: Reader, dict: PdfDict): Uint8Array {
   }
   if (!(declared instanceof PdfRef)) throw damaged('stream length');
   const { value, definition } = resolveChecked(reader, declared);
-  if (definition !== undefined) checkDefinition(reader, definition);
+  if (definition !== undefined) checkDefinition(reader, definition, passed);
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > data.length) throw damaged('stream length');
   const rest = data.length - value;
   const endOfLine = (rest === 1 && (data[value] === 0x0a || data[value] === 0x0d)) || (rest === 2 && data[value] === 0x0d && data[value + 1] === 0x0a);
@@ -262,10 +268,8 @@ export function streamData(reader: Reader, dict: PdfDict): Uint8Array {
   return rest === 0 ? data : data.subarray(0, value);
 }
 
-/** Whether a name tree (a node of `/Names`) lists nothing: no `/Kids`, and `/Names` absent or empty. */
-function emptyTree(reader: Reader, v: PdfValue): boolean {
-  const t = reader.resolve(v);
-  if (!(t instanceof PdfDict)) return t === null;
+/** Whether the root of a name tree (an entry of `/Names`, resolved) lists nothing: no `/Kids`, and `/Names` absent or empty. */
+function emptyTree(reader: Reader, t: PdfDict): boolean {
   const kids = reader.resolve(t.get('Kids'));
   const names = reader.resolve(t.get('Names'));
   return (kids === null || (Array.isArray(kids) && kids.length === 0)) && (names === null || (Array.isArray(names) && names.length === 0));
@@ -302,18 +306,41 @@ export interface Given {
  */
 export type Inheritance = ReadonlyMap<PageNode, readonly (Given | undefined)[]>;
 
+/** Entries the checks of the whole input look at between two steps (a dictionary looked into counts as all of its entries). */
+const LOOK_STEP = 4096;
+
+/**
+ * Counts the entries a check of the whole input looks at, for its steps: `due(n)`, called before `n` more are looked
+ * at, is true (after a checkpoint) when they would take the count since the last step past LOOK_STEP, and the step then
+ * comes before them. So a step looks at LOOK_STEP entries at most, or at one larger dictionary alone.
+ */
+function looks(work: Work): (n: number) => boolean {
+  let looked = 0;
+  return (n: number): boolean => {
+    const due = looked > 0 && looked + n > LOOK_STEP;
+    if (due) {
+      work.checkpoint();
+      looked = 0;
+    }
+    looked += n;
+    return due;
+  };
+}
+
 /** Whether `node` gives `key`: it holds it, as a value that is not null and not a reference that leads to nothing. */
 const gives = (reader: Reader, node: PdfDict, key: string): boolean => node.has(key) && reader.resolve(node.get(key)) !== null;
 
 /**
  * The inherited attributes of every page and of each node above one, worked out once for each node from the node
- * above it, so that a deep tree costs one look at each node however many pages it has. A step per 1,024 nodes.
+ * above it, so that a deep tree costs one look at each node however many pages it has. A step per 1,024 nodes, and
+ * one when the entries of the nodes looked into since the last step pass LOOK_STEP (see `looks`).
  */
-function* inheritance(reader: Reader, leaves: readonly PageNode[], work: Work): Generator<void, Inheritance, void> {
+export function* inheritance(reader: Reader, leaves: readonly PageNode[], work: Work): Generator<void, Inheritance, void> {
   const memo = new Map<PageNode, readonly (Given | undefined)[]>();
   const none: readonly (Given | undefined)[] = INHERITED.map(() => undefined);
   const path: PageNode[] = [];
   let steps = 0;
+  const due = looks(work);
   for (const leaf of leaves) {
     for (let n: PageNode | undefined = leaf; n !== undefined && !memo.has(n); n = n.up) {
       path.push(n);
@@ -325,6 +352,8 @@ function* inheritance(reader: Reader, leaves: readonly PageNode[], work: Work): 
     // From the top down: each node's attributes are those above it, with the ones it gives itself in their place.
     while (path.length > 0) {
       const n = path.pop()!;
+      // (Each attribute is looked up in the node's entries.)
+      if (due(n.node.entries.length)) yield;
       const above = n.up === undefined ? none : memo.get(n.up)!;
       let own: (Given | undefined)[] | undefined;
       for (let i = 0; i < INHERITED.length; i += 1) {
@@ -410,14 +439,12 @@ export function* checkDocument(
     if (repeatedKey(n.node)) throw damaged('more than one reading');
   }
 
-  // A signature anywhere in the file, in any revision: a signature value, or a signature field.
-  let steps = 0;
+  // A signature anywhere in the file, in any revision: a signature value, or a signature field. Each definition is
+  // counted for the steps, and a dictionary as all of its entries besides.
+  const scanned = looks(work);
   for (const d of reader.defs) {
-    if ((++steps & 4095) === 0) {
-      work.checkpoint();
-      yield;
-    }
     const v = d.value;
+    if (scanned(v instanceof PdfDict ? 1 + v.entries.length : 1)) yield;
     if (!(v instanceof PdfDict)) continue;
     if (v.has('ByteRange') || isName(v.get('FT'), 'Sig') || isName(v.get('Type'), 'Sig') || isName(v.get('Type'), 'DocTimeStamp')) throw notMergeable('signature');
   }
@@ -438,9 +465,26 @@ export function* checkDocument(
     if (key === 'Names') {
       if (!(v instanceof PdfDict)) continue;
       const kinds = new Set<MergeDropKind>();
+      // Each tree's root is looked into once, however many entries lead to it; a step after every LOOK_STEP entries.
+      const empty = new Map<PdfDict, boolean>();
+      const due = looks(work);
       for (const [tree, t] of v.entries) {
-        if (tree === 'Type' || emptyTree(reader, t)) continue;
-        kinds.add(NAME_TREES.get(tree) ?? 'name-trees');
+        if (due(1)) yield;
+        if (tree === 'Type') continue;
+        const root = reader.resolve(t);
+        let none: boolean;
+        if (root instanceof PdfDict) {
+          let known = empty.get(root);
+          if (known === undefined) {
+            if (due(root.entries.length)) yield;
+            known = emptyTree(reader, root);
+            empty.set(root, known);
+          }
+          none = known;
+        } else {
+          none = root === null;
+        }
+        if (!none) kinds.add(NAME_TREES.get(tree) ?? 'name-trees');
       }
       for (const kind of kinds) findings.add(kind, 'document-level');
     } else if (key === 'OpenAction') {
@@ -486,6 +530,98 @@ export function* checkDocument(
   return { findings, inherited };
 }
 
+/** Values the checks in steps look at between two steps (each element of an array, each entry of a dictionary). */
+const WALK_STEP = 4096;
+/** A container that holds no container and has at most this many entries is checked at once, in one step. */
+const FLAT_AT_ONCE = 1024;
+
+/** The entries of a container that holds no container and has at most FLAT_AT_ONCE of them; -1 for any other. */
+function flatSize(v: PdfValue[] | PdfDict): number {
+  if (Array.isArray(v)) {
+    if (v.length > FLAT_AT_ONCE) return -1;
+    for (let i = 0; i < v.length; i += 1) if (Array.isArray(v[i]) || v[i] instanceof PdfDict) return -1;
+    return v.length;
+  }
+  const { entries } = v;
+  if (entries.length > FLAT_AT_ONCE) return -1;
+  for (let i = 0; i < entries.length; i += 1) if (Array.isArray(entries[i][1]) || entries[i][1] instanceof PdfDict) return -1;
+  return entries.length;
+}
+
+/**
+ * A container being checked in steps, as `value` and `dict` hold it in their loops: the array or the dictionary (with
+ * the entries it skips and those it leaves out), the next entry to look at, and its value made so far (undefined while
+ * nothing changed).
+ */
+interface Walking {
+  array: PdfValue[] | undefined;
+  dict: PdfDict | undefined;
+  skip: ReadonlySet<string> | undefined;
+  leave: Set<string> | undefined;
+  i: number;
+  out: PdfValue[] | undefined;
+  entries: [string, PdfValue][] | undefined;
+}
+
+/** What `next` gives at the end of a container, and for an entry that is not checked (written as it is or left out). */
+const DONE = Symbol('done');
+const SKIP = Symbol('skip');
+
+/**
+ * The next entry of `f` to check, a container: for an array, its next element that is one; for a dictionary, its next
+ * entry's value, as `dict` takes it (an entry left out or skipped, or one that holds no container, is put at once:
+ * SKIP). DONE at the end. `put` gives back the value made for the container returned.
+ */
+function next(f: Walking): PdfValue[] | PdfDict | typeof DONE | typeof SKIP {
+  if (f.array !== undefined) {
+    const v = f.array;
+    if (f.i >= v.length) return DONE;
+    const x = v[f.i];
+    if (Array.isArray(x) || x instanceof PdfDict) return x;
+    f.i += 1;
+    return SKIP;
+  }
+  const d = f.dict!;
+  if (f.i >= d.entries.length) return DONE;
+  const i = f.i;
+  const [k, x] = d.entries[i];
+  if (f.leave!.has(k)) {
+    f.entries ??= d.entries.slice(0, i);
+    f.i += 1;
+    return SKIP;
+  }
+  // (A page's /Parent is written anew, and the entries it leaves out are not copied.)
+  if ((f.skip !== undefined && (f.skip.has(k) || k === 'Parent')) || (!Array.isArray(x) && !(x instanceof PdfDict))) {
+    f.entries?.push(d.entries[i]);
+    f.i += 1;
+    return SKIP;
+  }
+  return x;
+}
+
+/** The value `y` made for the container `next` gave last, put in `f`'s value as `value` and `dict` put it. */
+function put(f: Walking, y: PdfValue): void {
+  const i = f.i;
+  f.i += 1;
+  if (f.array !== undefined) {
+    if (y !== f.array[i]) (f.out ??= f.array.slice())[i] = y;
+    return;
+  }
+  const d = f.dict!;
+  const entry = d.entries[i];
+  if (y !== entry[1]) f.entries ??= d.entries.slice(0, i);
+  f.entries?.push(y === entry[1] ? entry : [entry[0], y]);
+}
+
+/** `d` itself when no entry changed (`entries` undefined), else a new dictionary of `entries` with `d`'s stream data. */
+function withEntries(d: PdfDict, entries: [string, PdfValue][] | undefined): PdfValue {
+  if (entries === undefined) return d;
+  const out = new PdfDict(entries);
+  out.stream = d.stream;
+  out.reals = d.reals;
+  return out;
+}
+
 /**
  * The checks of each object the pages reach, as the copy reaches it, and the value it writes: the object's own,
  * or one with entries left out. Every dictionary in it is checked, also those written inside another object:
@@ -498,11 +634,19 @@ export function* checkDocument(
  * - associated files (`/AF`): left out, the files named;
  * - an annotation: kept without actions; a link with a destination or a go-to action to a page of the input, or a
  *   link to the web, as it is; a link to a named destination without it (reported); any other action refused.
+ *
+ * Each check is also made in steps (`objectSteps`, `pageSteps`), as the copy makes them: the same checks of the same
+ * values in the same order, the same value made, with a checkpoint and a step after every WALK_STEP values looked at,
+ * so that one large value, or many checked one after another, never hold the event loop long.
  */
 export class InputRules {
   private readonly reader: Reader;
   private readonly pages: ReadonlySet<PdfDict>;
   private readonly findings: Findings;
+  /** Values the checks in steps have looked at since their last step. */
+  private looked = 0;
+  /** The numbers whose definitions were looked through (see `checkDefinition`): each once, for objects and stream lengths alike. */
+  private readonly passed = new Set<number>();
 
   constructor(reader: Reader, leaves: readonly PageNode[], findings: Findings) {
     this.reader = reader;
@@ -517,7 +661,7 @@ export class InputRules {
 
   /** Each definition the copy reaches, before its value is used. */
   definition(d: Definition): void {
-    checkDefinition(this.reader, d);
+    checkDefinition(this.reader, d, this.passed);
   }
 
   /** A reference to the catalog or to a page tree node above the pages: refused. */
@@ -530,14 +674,24 @@ export class InputRules {
     return this.value(value);
   }
 
+  /** As `object`, in steps. */
+  objectSteps(value: PdfValue): Generator<void, PdfValue, void> {
+    return this.walkSteps(value, undefined);
+  }
+
   /** The value to write for a page: its entries left out by the table are not looked at (the copy leaves them out). */
   page(page: PdfDict): PdfDict {
     return this.dict(page, PAGE_DROPS) as PdfDict;
   }
 
+  /** As `page`, in steps. */
+  *pageSteps(page: PdfDict): Generator<void, PdfDict, void> {
+    return (yield* this.walkSteps(page, PAGE_DROPS)) as PdfDict;
+  }
+
   /** A stream's data, as the `/Length` in force gives it. */
   data(dict: PdfDict): Uint8Array {
-    return streamData(this.reader, dict);
+    return streamData(this.reader, dict, this.passed);
   }
 
   private value(v: PdfValue): PdfValue {
@@ -556,20 +710,7 @@ export class InputRules {
   }
 
   private dict(d: PdfDict, skip: ReadonlySet<string> | undefined): PdfValue {
-    const { reader } = this;
-    if (repeatedKey(d)) throw damaged('more than one reading');
-    const type = reader.resolve(d.get('Type'));
-    if (d.has('OC') || isName(type, 'OCG') || isName(type, 'OCMD')) throw notMergeable('optional-content');
-    if (d.has('ByteRange') || isName(type, 'Sig') || isName(type, 'DocTimeStamp')) throw notMergeable('signature');
-    if (d.has('FT')) throw notMergeable('form');
-    if (d.has('EF') || isName(type, 'EmbeddedFile')) throw notMergeable('attachment');
-    if (d.has('AA')) throw notMergeable('action');
-    const leave = new Set<string>();
-    if (d.has('AF') && skip === undefined) {
-      leave.add('AF');
-      this.findings.add('attachments', 'page-data');
-    }
-    if (isName(type, 'Annot') || (d.has('Subtype') && d.has('Rect') && !d.stream)) this.annotation(d, leave);
+    const leave = this.ownEntries(d, skip);
     // The entries, with the dictionaries in them checked; a new dictionary only where something changed.
     let entries: [string, PdfValue][] | undefined;
     for (let i = 0; i < d.entries.length; i += 1) {
@@ -587,11 +728,98 @@ export class InputRules {
       if (y !== x) entries ??= d.entries.slice(0, i);
       entries?.push(y === x ? d.entries[i] : [k, y]);
     }
-    if (entries === undefined) return d;
-    const out = new PdfDict(entries);
-    out.stream = d.stream;
-    out.reals = d.reals;
-    return out;
+    return withEntries(d, entries);
+  }
+
+  /** The checks of a dictionary's own entries, before the values in it are checked: gives the entries to leave out. */
+  private ownEntries(d: PdfDict, skip: ReadonlySet<string> | undefined): Set<string> {
+    const { reader } = this;
+    if (repeatedKey(d)) throw damaged('more than one reading');
+    const type = reader.resolve(d.get('Type'));
+    if (d.has('OC') || isName(type, 'OCG') || isName(type, 'OCMD')) throw notMergeable('optional-content');
+    if (d.has('ByteRange') || isName(type, 'Sig') || isName(type, 'DocTimeStamp')) throw notMergeable('signature');
+    if (d.has('FT')) throw notMergeable('form');
+    if (d.has('EF') || isName(type, 'EmbeddedFile')) throw notMergeable('attachment');
+    if (d.has('AA')) throw notMergeable('action');
+    const leave = new Set<string>();
+    if (d.has('AF') && skip === undefined) {
+      leave.add('AF');
+      this.findings.add('attachments', 'page-data');
+    }
+    if (isName(type, 'Annot') || (d.has('Subtype') && d.has('Rect') && !d.stream)) this.annotation(d, leave);
+    return leave;
+  }
+
+  // The same checks in steps: `value` and `dict` as they are above, each value counted as it is looked at, the
+  // containers being checked kept on a stack of their own (a value may be nested far deeper than the call stack
+  // allows a generator to go). A container that holds no container and has at most FLAT_AT_ONCE entries is checked
+  // by `value` at once.
+
+  /** Counts `n` more values looked at; true, after a checkpoint, when a step is due. */
+  private due(n: number): boolean {
+    this.looked += n;
+    if (this.looked < WALK_STEP) return false;
+    this.looked = 0;
+    this.reader.work.checkpoint();
+    return true;
+  }
+
+  /** As `value` of `root` (as `dict(root, skip)` for a dictionary), in steps. */
+  private *walkSteps(root: PdfValue, skip: ReadonlySet<string> | undefined): Generator<void, PdfValue, void> {
+    if (!Array.isArray(root) && !(root instanceof PdfDict)) return root;
+    const stack: Walking[] = [];
+    // The container to start on next (with the entries its dictionary skips), and the value a container just
+    // finished gave, for the one below it on the stack.
+    let opening: PdfValue[] | PdfDict | undefined = root;
+    let skipping = skip;
+    let made: PdfValue | undefined;
+    for (;;) {
+      if (opening !== undefined) {
+        if (Array.isArray(opening)) {
+          stack.push({ array: opening, dict: undefined, skip: undefined, leave: undefined, i: 0, out: undefined, entries: undefined });
+        } else {
+          if (this.due(opening.entries.length)) yield;
+          const leave = this.ownEntries(opening, skipping);
+          stack.push({ array: undefined, dict: opening, skip: skipping, leave, i: 0, out: undefined, entries: undefined });
+        }
+        opening = undefined;
+        skipping = undefined;
+      }
+      const f = stack[stack.length - 1];
+      if (made !== undefined) {
+        put(f, made);
+        made = undefined;
+      }
+      // Its entries from `f.i` on, until one is a container to check in steps.
+      while (opening === undefined) {
+        const x = next(f);
+        if (x === DONE) break;
+        if (this.due(1)) yield;
+        if (x === SKIP) continue;
+        const n = flatSize(x);
+        if (n < 0) {
+          opening = x;
+          break;
+        }
+        if (this.due(n)) yield;
+        put(f, this.value(x));
+      }
+      if (opening !== undefined) continue;
+      stack.pop();
+      const value = f.array !== undefined ? (f.out ?? f.array) : withEntries(f.dict!, f.entries);
+      if (stack.length === 0) return value;
+      made = value;
+    }
+  }
+
+  /**
+   * `d`, a dictionary that a check looks through although the walk does not count it there (an annotation's action,
+   * an object of its own): the look is counted as all of its entries, so that many annotations that share one large
+   * action still give steps.
+   */
+  private scan(d: PdfDict): PdfDict {
+    this.looked += d.entries.length;
+    return d;
   }
 
   /** An annotation's rules; the entries to leave out are added to `leave`. */
@@ -604,12 +832,12 @@ export class InputRules {
     if (d.has('A')) {
       if (!link) throw notMergeable('action');
       const a = reader.resolve(d.get('A'));
-      if (!(a instanceof PdfDict) || a.has('Next')) throw notMergeable('action');
-      const s = reader.resolve(a.get('S'));
+      if (!(a instanceof PdfDict) || this.scan(a).has('Next')) throw notMergeable('action');
+      const s = reader.resolve(this.scan(a).get('S'));
       if (isName(s, 'GoTo')) {
-        const dest = reader.resolve(a.get('D'));
+        const dest = reader.resolve(this.scan(a).get('D'));
         if (named(dest)) leave.add('A');
-        else if (!toPage(reader, this.pages, dest) || a.has('SD')) throw notMergeable('action');
+        else if (!toPage(reader, this.pages, dest) || this.scan(a).has('SD')) throw notMergeable('action');
       } else if (!isName(s, 'URI')) {
         throw notMergeable('action');
       }

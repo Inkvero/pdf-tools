@@ -175,6 +175,13 @@ narrow; everything else is refused. What it reads, what it refuses and what it w
   file without its PDF/A objects and `/Lang`) and checks the finished file before writing it, so it refuses a merge
   exactly when the finished file is over a limit. `timeoutMs` bounds the whole call, and `limits.timeoutMs` each
   input and the writing (for a merger, each call's `timeoutMs`); the abort signal stops the call at any step.
+- **Steps.** The objects the pages reach are checked in steps, with the event loop given a turn between them and the
+  time limit and the abort signal seen inside the check. The checks of one dictionary's own keys (a key written twice,
+  and the keys the accepted form refuses) run in one step. At the default `maxObjectValues` of 100,000 (it counts a
+  dictionary's values, not its keys), that step took about 6 ms for a dictionary of 99,990 entries; with
+  `maxObjectValues` raised to 2,000,000, one dictionary of 1,400,000 entries held the event loop for about 170 ms, as in
+  0.4.0 (Node 26, an Apple-silicon machine). Callers who raise `maxObjectValues` far past its default should expect
+  steps of that length.
 - **Memory.** Besides the inputs the caller holds, a merge needs:
   - **the input being added**: it is read as `open` reads it, which peaks at about 1.6 to 2 KB per object of the
     input, and copied, which adds a few hundred bytes per object. An input of 249,990 small objects (16.4 MB, at

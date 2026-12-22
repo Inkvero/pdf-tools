@@ -19,6 +19,7 @@
 import { createHash } from 'node:crypto';
 import type { Analysis } from './document.ts';
 import { PdfToolsError } from './errors.ts';
+import { decode, filtersOfSteps } from './filters.ts';
 import { streamData } from './mergeable.ts';
 import { pdfuaClaim } from './pdfa.ts';
 import type { Reader } from './reader.ts';
@@ -95,11 +96,15 @@ export function* readPdfaFacts(reader: Reader, analysis: Analysis, catalog: PdfD
   if (list.length > 1) return none('several-output-intents');
   const intent = reader.resolve(list[0]);
   if (!(intent instanceof PdfDict) || !isName(reader.resolve(intent.get('S')), 'GTS_PDFA1')) return none('no-output-intent');
-  const { value: profile, definition } = reader.resolveWithDefinition(intent.get('DestOutputProfile'));
+  const profile = reader.resolve(intent.get('DestOutputProfile'));
   if (!(profile instanceof PdfDict) || !profile.stream) return none('no-profile');
   let decoded: Uint8Array;
   try {
-    decoded = yield* reader.streamData(definition, profile, streamData(reader, profile));
+    // The data the stream's /Length gives, then its filters, read in steps, then decoded. (An encrypted input is
+    // refused before this: its data needs no decryption.)
+    const data = streamData(reader, profile);
+    const { names, parms } = yield* filtersOfSteps(profile, (v) => reader.resolve(v), work);
+    decoded = yield* decode(data, names, parms, work);
   } catch (error) {
     if (error instanceof PdfToolsError && error.code === 'DAMAGED') return none('no-profile');
     throw error;

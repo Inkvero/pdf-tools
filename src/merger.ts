@@ -167,7 +167,9 @@ class Store implements KeptIndex {
    */
   numbers = new Int32Array(1024);
   /** Content key to id. */
-  readonly index = new Map<string, number>();
+  index = new Map<string, number>();
+  /** While `takeOut` lets objects go: the keys they leave in `index`, each with its id (`dropKeys` takes them out). */
+  private dropping: (string | number)[] | undefined;
   /**
    * For each object the pages of two inputs or more reach: the ids of those inputs, in order, from `head` on (some
    * may be of inputs taken out since, until the list is tidied).
@@ -208,7 +210,10 @@ class Store implements KeptIndex {
     if (copied.intent) for (const id of copied.intent.order) this.owners[id] += 1;
   }
 
-  /** One list less holds object `id`; when none does, the object is let go (its stream data, its key, and its chunk with the last of them). */
+  /**
+   * One list less holds object `id`; when none does, the object is let go (its stream data, its key, and its chunk with
+   * the last of them). Between `startDropping` and `dropKeys`, the key is taken out of the index by `dropKeys`.
+   */
   release(id: number): void {
     this.owners[id] -= 1;
     if (this.owners[id] > 0) return;
@@ -218,29 +223,100 @@ class Store implements KeptIndex {
     const k = id - chunk.first;
     chunk.data[k] = undefined;
     const key = chunk.keys[k];
-    if (key !== undefined && this.index.get(key) === id) this.index.delete(key);
+    if (key !== undefined) {
+      if (this.dropping !== undefined) this.dropping.push(key, id);
+      else if (this.index.get(key) === id) this.index.delete(key);
+    }
     chunk.keys[k] = undefined;
     this.alive[c] -= 1;
     if (this.alive[c] === 0) this.chunks[c] = undefined;
+  }
+
+  /** From here on, the keys of the objects let go are kept for `dropKeys`. */
+  startDropping(): void {
+    this.dropping = [];
+  }
+
+  /**
+   * Takes the keys of the objects let go since `startDropping` out of the index, as `release` would one by one: one by
+   * one when they are fewer than the objects the inputs present hold, else by a new index of the keys of those objects.
+   * Either way the work is bounded by the keys taken out (at most two lookups for each), and the index then maps the
+   * same keys to the same ids.
+   */
+  dropKeys(present: readonly Input[]): void {
+    const dropped = this.dropping;
+    if (dropped === undefined) throw internal('dropping');
+    this.dropping = undefined;
+    const keys = dropped.length / 2;
+    let held = 0;
+    for (const input of present) held += input.order.length + (input.intent === undefined ? 0 : input.intent.order.length);
+    if (held >= keys) {
+      for (let i = 0; i < dropped.length; i += 2) {
+        const key = dropped[i] as string;
+        if (this.index.get(key) === dropped[i + 1]) this.index.delete(key);
+      }
+      return;
+    }
+    // (Every object an input present holds is in its lists, and every object the index leads to is held by one.)
+    const index = new Map<string, number>();
+    const keep = (ids: Int32Array): void => {
+      for (let i = 0; i < ids.length; i += 1) {
+        const id = ids[i];
+        const chunk = this.chunks[this.chunkOf[id]];
+        if (chunk === undefined) throw internal('released');
+        const key = chunk.keys[id - chunk.first];
+        if (key !== undefined && this.index.get(key) === id) index.set(key, id);
+      }
+    };
+    for (const input of present) {
+      keep(input.order);
+      if (input.intent !== undefined) keep(input.intent.order);
+    }
+    this.index = index;
   }
 }
 
 const HEADER = '%PDF-1.7\n%\xe2\xe3\xcf\xd3\n';
 
-/** The hex digits of bytes given one character each. */
-const hexOf = (s: string): string => Buffer.from(s, 'latin1').toString('hex').toUpperCase();
-
 /**
- * The catalog: the page tree; when the file claims PDF/A, the XMP packet (`xmp`) and the output intent (`intent`);
- * `/Lang` when given (bytes, one character each).
+ * The catalog before `/Lang`: the page tree; when the file claims PDF/A, the XMP packet (`xmp`) and the output intent
+ * (`intent`). The catalog is this, then `/Lang` when given (in hex, see `putHexSteps`), then `>>`.
  */
-function catalogText(xmp: number | undefined, intent: number | undefined, lang: string | null): string {
+function catalogHead(xmp: number | undefined, intent: number | undefined): string {
   const pdfa = xmp === undefined || intent === undefined ? '' : `/Metadata ${xmp} 0 R/OutputIntents[${intent} 0 R]`;
-  return `<</Type/Catalog/Pages 2 0 R${pdfa}${lang === null ? '' : `/Lang<${hexOf(lang)}>`}>>`;
+  return `<</Type/Catalog/Pages 2 0 R${pdfa}`;
 }
 
+/** The length of the catalog that begins with `head`, with `/Lang<…>` when `lang` (bytes, one character each) is given. */
+const catalogLength = (head: string, lang: string | null): number => head.length + (lang === null ? 0 : '/Lang<'.length + 2 * lang.length + '>'.length) + '>>'.length;
+
 /** The catalog without the PDF/A entries and without `/Lang`: the shortest a merged file has. */
-const BARE_CATALOG = catalogText(undefined, undefined, null);
+const BARE_CATALOG = catalogHead(undefined, undefined);
+
+/** Bytes of the catalog's `/Lang` written between two steps. */
+const LANG_STEP = 64 * 1024;
+
+/** The hex digits, in upper case, as bytes. */
+const HEX_DIGITS = new TextEncoder().encode('0123456789ABCDEF');
+
+/**
+ * Writes the hex digits (upper case) of `s`, bytes given one character each, at `at`, in parts of LANG_STEP bytes,
+ * each followed by a checkpoint and a step; returns the offset after them.
+ */
+function* putHexSteps(out: Uint8Array, at: number, s: string, work: Work): Generator<void, number, void> {
+  let o = at;
+  for (let i = 0; i < s.length; ) {
+    const end = Math.min(s.length, i + LANG_STEP / 2);
+    for (; i < end; i += 1) {
+      const b = s.charCodeAt(i) & 0xff;
+      out[o++] = HEX_DIGITS[b >> 4];
+      out[o++] = HEX_DIGITS[b & 15];
+    }
+    work.checkpoint();
+    yield;
+  }
+  return o;
+}
 
 /** The XMP packet's object, between `n 0 obj` and `endobj`. */
 const XMP_LENGTH = XMP_DICT.length + 8 + XMP_PACKET.length + 10;
@@ -314,7 +390,9 @@ interface Measured extends Extents {
 
 /** What the merged file writes after the pages' objects, as it stands: its catalog, and the PDF/A objects. */
 interface Tail {
+  /** The catalog before `/Lang` (`catalogHead`), and the `/Lang` it carries. */
   catalog: string;
+  lang: string | null;
   /** The output intent's objects no page reaches, by id, with their numbers, in order. */
   intent: Map<number, number>;
   /** The XMP packet's number, when the file claims PDF/A. */
@@ -430,7 +508,7 @@ export class Merger {
    */
   private *tail(state: PdfaState, intent: Input['intent'], paged: (id: number) => boolean, pageNumber: (id: number) => number, next: number, pending?: Chunk): Generator<void, Tail, void> {
     const lang = state.lang;
-    if (!carriesIntent(state, intent)) return { catalog: catalogText(undefined, undefined, lang), intent: new Map(), xmp: undefined, count: 0, body: 0 };
+    if (!carriesIntent(state, intent)) return { catalog: catalogHead(undefined, undefined), lang, intent: new Map(), xmp: undefined, count: 0, body: 0 };
     const extra = new Map<number, number>();
     let n = next;
     let steps = 0;
@@ -451,7 +529,7 @@ export class Merger {
     }
     const xmp = n++;
     body += digits(xmp) + 7 + XMP_LENGTH + 8;
-    return { catalog: catalogText(xmp, numberOf(intent.root), lang), intent: extra, xmp, count: n - next, body };
+    return { catalog: catalogHead(xmp, numberOf(intent.root)), lang, intent: extra, xmp, count: n - next, body };
   }
 
   /** The extents of the merged file as it is, at once (`lengthSteps`). */
@@ -534,17 +612,17 @@ export class Merger {
     const pagesBody = KIDS_OPEN.length + 4 * pages + Math.max(0, pages - 1) + KIDS_CLOSE.length + digits(pages) + '>>'.length;
     // The pages' objects, numbered 3 to lastPage.
     const body = this.fixed + (change?.fixed ?? 0) + digitsUpTo(lastPage) - digitsUpTo(2) + refDigits;
-    /** The length of a file with this catalog, `bytes` of objects after the page tree, and `objects` objects. */
-    const lengthWith = (catalog: string, bytes: number, objects: number): number => {
-      const xrefAt = HEADER.length + (digits(1) + 7 + catalog.length + 8) + (digits(2) + 7 + pagesBody + 8) + bytes;
+    /** The length of a file with a catalog of `catalog` bytes, `bytes` of objects after the page tree, and `objects` objects. */
+    const lengthWith = (catalog: number, bytes: number, objects: number): number => {
+      const xrefAt = HEADER.length + (digits(1) + 7 + catalog + 8) + (digits(2) + 7 + pagesBody + 8) + bytes;
       const entries = objects + 1;
       return xrefAt + `xref\n0 ${entries}\n`.length + 20 * entries + trailerText(entries, '0'.repeat(32), xrefAt).length;
     };
     const objects = lastPage + tail.count;
     return {
       objects,
-      length: lengthWith(tail.catalog, body + tail.body, objects),
-      kept: { objects: lastPage, length: lengthWith(BARE_CATALOG, body, lastPage) },
+      length: lengthWith(catalogLength(tail.catalog, tail.lang), body + tail.body, objects),
+      kept: { objects: lastPage, length: lengthWith(catalogLength(BARE_CATALOG, null), body, lastPage) },
     };
   }
 
@@ -582,7 +660,7 @@ export class Merger {
     const { reader, catalog } = reading;
     if (reader === undefined || catalog === undefined) throw internal('reading');
     const leaves: PageNode[] = [];
-    const { regular } = yield* readPages(reader, catalog, 0, leaves);
+    const { regular } = yield* readPages(reader, catalog, 0, leaves, true);
     const { findings, inherited } = yield* checkDocument(reader, analysis, catalog, leaves, regular, work);
     const { maxMergedPages, maxMergedObjects, maxMergedBytes } = this.mergeLimits;
     const padded = this.padToEven && leaves.length % 2 === 1;
@@ -734,11 +812,14 @@ export class Merger {
     this.inputs.splice(this.inputs.indexOf(input), 1);
     this.pageCount -= input.pages.length;
     this.written -= input.count;
-    for (const t of input.order) store.pageOwners[t] -= 1;
-    // What leaves the pages' objects, and what another input now numbers.
+    // What leaves the pages' objects, and what another input now numbers. (The order lists each object once, so each
+    // is looked at once its count is down.)
     const leaving: number[] = [];
     const moving: number[] = [];
-    for (const t of input.order) {
+    const { order } = input;
+    for (let i = 0; i < order.length; i += 1) {
+      const t = order[i];
+      store.pageOwners[t] -= 1;
       if (store.pageOwners[t] === 0) {
         leaving.push(t);
       } else if (store.home[t] === input.id) {
@@ -751,22 +832,22 @@ export class Merger {
         else if (list.ids.length - list.head > 2 * store.pageOwners[t] + 8) store.reachers.set(t, { ids: list.ids.slice(list.head).filter((i) => this.byId.has(i)), head: 0 });
       }
     }
-    // An object that leaves takes its references with it.
-    for (const t of leaving) {
+    // An object that leaves takes its references with it. (Those to objects that leave too are not counted down: their
+    // counts are set to 0.)
+    for (let i = 0; i < leaving.length; i += 1) {
+      const t = leaving[i];
       const chunk = store.chunk(t);
       const k = t - chunk.first;
       this.fixed -= fixedLength(chunk, k);
       for (let s = chunk.slotAt[k]; s < chunk.slotAt[k + 1]; s += 2) {
         const u = chunk.slots[s + 1];
-        if (u === ROOT) continue;
+        if (u === ROOT || store.pageOwners[u] === 0) continue;
         store.refs[u] -= 1;
-        if (store.pageOwners[u] === 0 || store.home[u] === input.id) continue;
+        if (store.home[u] === input.id) continue;
         const home = this.byId.get(store.home[u]);
         if (home === undefined) throw internal('home');
         home.refs -= 1;
       }
-    }
-    for (const t of leaving) {
       store.refs[t] = 0;
       store.home[t] = -1;
       store.reachers.delete(t);
@@ -784,9 +865,11 @@ export class Merger {
       this.written += 1;
       if (store.pageOwners[t] === 1) store.reachers.delete(t);
     }
-    // Objects no list holds any more are let go.
+    // Objects no list holds any more are let go, and their keys taken out of the index.
+    store.startDropping();
     for (const t of input.order) store.release(t);
     if (input.intent) for (const t of input.intent.order) store.release(t);
+    store.dropKeys(this.inputs);
     // The decision and the length, from the inputs that remain.
     let pdfa = startPdfa(this.pdfaOption);
     for (const remaining of this.inputs) pdfa = foldPdfa(pdfa, remaining.facts, remaining.lang);
@@ -830,8 +913,8 @@ export class Merger {
   }
 
   /**
-   * The merged file, in steps: per 4,096 objects numbered, per object measured, per object written, per 4,096 table
-   * entries and per 64 KB hashed, each with a checkpoint of `work`.
+   * The merged file, in steps: per 4,096 objects numbered, per object measured, per 64 KB of the catalog's `/Lang`
+   * written, per object written, per 4,096 table entries and per 64 KB hashed, each with a checkpoint of `work`.
    */
   private *write(work: Work): Generator<void, Uint8Array, void> {
     const { store } = this;
@@ -885,16 +968,22 @@ export class Merger {
       yield;
     }
     const pagesBody = KIDS_OPEN.length + kids + Math.max(0, pageCount - 1) + KIDS_CLOSE.length + digits(pageCount) + '>>'.length;
-    const xrefAt = HEADER.length + (digits(1) + 7 + tail.catalog.length + 8) + (digits(2) + 7 + pagesBody + 8) + body;
+    const xrefAt = HEADER.length + (digits(1) + 7 + catalogLength(tail.catalog, tail.lang) + 8) + (digits(2) + 7 + pagesBody + 8) + body;
     const entries = last + 1;
     const length = xrefAt + `xref\n0 ${entries}\n`.length + 20 * entries + trailerText(entries, '0'.repeat(32), xrefAt).length;
     const out = new Uint8Array(length);
     const offsets = new Float64Array(entries);
 
-    // 3. The objects.
+    // 3. The objects. The catalog's `/Lang` is written in steps, from its bytes.
     let at = putText(out, 0, HEADER);
     offsets[1] = at;
-    at = putText(out, at, `1 0 obj\n${tail.catalog}\nendobj\n`);
+    at = putText(out, at, `1 0 obj\n${tail.catalog}`);
+    if (tail.lang !== null) {
+      at = putText(out, at, '/Lang<');
+      at = yield* putHexSteps(out, at, tail.lang, work);
+      at = putText(out, at, '>');
+    }
+    at = putText(out, at, '>>\nendobj\n');
     offsets[2] = at;
     at = putText(out, at, `2 0 obj\n${KIDS_OPEN}`);
     let first = true;
