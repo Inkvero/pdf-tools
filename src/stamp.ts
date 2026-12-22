@@ -13,7 +13,8 @@ import { colourFor, layoutStamp, type PageGeometry } from './stamp-layout.ts';
 import { closeStream, collectPages, DEFAULT_MEDIA_BOX, fontNameOf, geometryOf, hasContents, nodeVersion, openStream, pageVersion, walkContents, type StampPage } from './stamp-page.ts';
 import type { ActiveKind, StampResult } from './types.ts';
 import { planUpdate, writeUpdate, type NewObject } from './update.ts';
-import { PdfDict, PdfRef } from './values.ts';
+import type { Reader } from './reader.ts';
+import { isName, PdfDict, PdfRef } from './values.ts';
 import type { Work } from './work.ts';
 
 /** Bytes the stamp may add per page, beyond `maxAddedBytes`. */
@@ -57,7 +58,7 @@ export function* stampSteps(snapshot: StampSnapshot, work: Work): Generator<void
 
   const font = bundledFont();
   const shaped = shapeText(snapshot.text, font, snapshot.missingGlyph);
-  const colour = colourFor(snapshot.color, undefined);
+  const colour = colourFor(snapshot.color, intentSpace(reader, catalog));
   const pages = yield* collectPages(reader, catalog, work);
 
   // First pass: what each page needs, with equal streams shared.
@@ -145,4 +146,25 @@ export function* stampSteps(snapshot: StampSnapshot, work: Work): Generator<void
       pdfaClaim: inspection.pdfa !== null,
     },
   };
+}
+
+/** Output intents looked at: more than any file has. */
+const MAX_INTENTS = 64;
+
+/**
+ * The colour space of the file's PDF/A output intent (`/S /GTS_PDFA1` in the catalog's `/OutputIntents`), from its
+ * profile's `/N`: 1 gray, 3 RGB, 4 CMYK. Undefined when there is none or it says something else: the stamp is then
+ * drawn in DeviceRGB.
+ */
+export function intentSpace(reader: Reader, catalog: PdfDict): 'gray' | 'rgb' | 'cmyk' | undefined {
+  const list = reader.resolve(catalog.get('OutputIntents'));
+  if (!Array.isArray(list)) return undefined;
+  for (const item of list.slice(0, MAX_INTENTS)) {
+    const intent = reader.resolve(item);
+    if (!(intent instanceof PdfDict) || !isName(reader.resolve(intent.get('S')), 'GTS_PDFA1')) continue;
+    const profile = reader.resolve(intent.get('DestOutputProfile'));
+    const n = profile instanceof PdfDict ? reader.resolve(profile.get('N')) : undefined;
+    return n === 1 ? 'gray' : n === 3 ? 'rgb' : n === 4 ? 'cmyk' : undefined;
+  }
+  return undefined;
 }
