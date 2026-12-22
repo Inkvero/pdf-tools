@@ -6,20 +6,24 @@
 // of a page whose resources refer to large arrays gives the bytes and the report it gave before the checks were made in
 // steps. The checks of the whole input give steps too, counted by the entries they look at: the name trees of the
 // catalog, each looked into once however many entries of /Names lead to it; the search for signatures; the inherited
-// attributes of large nodes of the page tree. The definitions of an object stream are looked through once, however
-// many of its objects the pages reach. The inputs are made in code.
+// attributes of large nodes of the page tree; the filters of a PDF/A output intent's profile, read in steps as they are
+// read at once. The definitions of an object stream are looked through once, however many of its objects the pages
+// reach. The inputs are made in code.
 
 import { createHash } from 'node:crypto';
 import { copyInput } from '../src/copy.ts';
 import { analyse, readPages, type Analysis, type PageNode, type Reading } from '../src/document.ts';
 import { createMerger, defaultLimits, merge, PdfToolsError, type MergeDrop, type MergeResult } from '../src/index.ts';
+import { filtersOf, filtersOfSteps } from '../src/filters.ts';
+import { readPdfaFacts, type PdfaFacts } from '../src/merge-pdfa.ts';
 import { checkDocument, Findings, inheritance, InputRules, PAGE_DROPS, type Inheritance } from '../src/mergeable.ts';
 import { readArguments } from '../src/options.ts';
 import type { Definition, Reader } from '../src/reader.ts';
 import type { Limits } from '../src/types.ts';
-import { PdfDict, PdfRef, type PdfValue } from '../src/values.ts';
+import { PdfDict, PdfName, PdfRef, type PdfValue } from '../src/values.ts';
 import { drive, Work } from '../src/work.ts';
-import { buildPdf, type PdfObject } from './support/build.ts';
+import { buildPdf, flate, type PdfObject } from './support/build.ts';
+import { pdfaInvoice, rgbProfile } from './support/pdfa.ts';
 import { expectCode } from './support/tools.ts';
 import { LETTER, shop } from './support/shop.ts';
 
@@ -294,6 +298,25 @@ function chainedForm(depth: number, extra: number): Uint8Array {
   return buildPdf({ objects });
 }
 
+/**
+ * A made-up shop's invoice that claims PDF/A-2b, whose output intent's ICC profile has the entries `filters` (/Filter
+ * and /DecodeParms): object 60 is the name /FlateDecode and object 61 null, for them to refer to.
+ */
+const profiledInvoice = (filters: string): Uint8Array =>
+  pdfaInvoice({
+    profileObject: { dict: `/N 3 ${filters}`, stream: flate(rgbProfile()) },
+    objects: [
+      { num: 60, body: '/FlateDecode' },
+      { num: 61, body: 'null' },
+    ],
+  });
+
+/** What 0.4.0 gave for merges of the invoices above: the first with 20,000 filters, then 20,000 decode parameters; and the second then a plain one. */
+const PROFILED = {
+  merged: '89e16457d69fae53d9c07d4185a4b29bfb449e61d97b58f6dcd2fd03d93229d1',
+  kept: 'a561a168f72f34f4e956b0d7f33641842bb2a7b59c0efecb4ee2a10a71261d1a',
+};
+
 /** The definitions the copy of `bytes`'s pages looks through, in all: the lengths of the lists `definitionsOf` gives it. */
 async function definitionsLooked(bytes: Uint8Array): Promise<{ looked: number; definitions: number }> {
   const o = await opened(bytes);
@@ -413,6 +436,79 @@ describe('the checks of the whole input, in steps', () => {
     expect(most).toBe(1);
     // Each node is looked into by both.
     expect(looked).toBeGreaterThanOrEqual(2 * 19);
+  });
+
+  it('read the filters of the profile of a PDF/A output intent in steps', async () => {
+    const facts = async (bytes: Uint8Array): Promise<{ value: PdfaFacts; steps: number }> => {
+      const o = await opened(bytes);
+      return run(readPdfaFacts(o.reader, o.analysis, o.catalog, o.work));
+    };
+    // 20,000 references to /FlateDecode in /Filter: too many filters, found once they are all resolved.
+    const filters = await facts(profiledInvoice(`/Filter [${'60 0 R '.repeat(20_000)}]`));
+    expect(filters.value.breaks).toBe('no-profile');
+    expect(filters.steps).toBeGreaterThanOrEqual(4);
+    // 20,000 references to null in /DecodeParms, with one Flate filter: the profile as it is without them.
+    const plain = await facts(profiledInvoice('/Filter /FlateDecode'));
+    const parms = await facts(profiledInvoice(`/Filter /FlateDecode /DecodeParms [${'61 0 R '.repeat(20_000)}]`));
+    expect(plain.value.breaks).toBeUndefined();
+    expect(plain.value.profile).toBe(sha256(rgbProfile()));
+    expect(parms.value).toEqual(plain.value);
+    expect(parms.steps).toBeGreaterThanOrEqual(plain.steps + 4);
+    // The merged files 0.4.0 gave.
+    const merged = await merge([profiledInvoice(`/Filter [${'60 0 R '.repeat(20_000)}]`), profiledInvoice(`/Filter /FlateDecode /DecodeParms [${'61 0 R '.repeat(20_000)}]`)]);
+    expect(sha256(merged.bytes)).toBe(PROFILED.merged);
+    expect([merged.report.pdfaReason, merged.report.pdfaInput]).toEqual(['no-profile', 0]);
+    const kept = await merge([profiledInvoice(`/Filter /FlateDecode /DecodeParms [${'61 0 R '.repeat(20_000)}]`), profiledInvoice('/Filter /FlateDecode')]);
+    expect(sha256(kept.bytes)).toBe(PROFILED.kept);
+    expect(kept.report.pdfaReason).toBeNull();
+  });
+
+  it('read filters in steps as they are read at once: the same values resolved in the same order, the same result or fault', () => {
+    const name = (n: string): PdfName => new PdfName(n);
+    const targets = new Map<number, PdfValue>([
+      [1, name('FlateDecode')],
+      [2, new PdfDict([['Predictor', 12]])],
+      [3, [name('ASCIIHexDecode'), new PdfRef(1, 0)]],
+      [4, null],
+      [5, 7],
+    ]);
+    const ref = (n: number): PdfRef => new PdfRef(n, 0);
+    const many = (n: number, v: PdfValue): PdfValue[] => Array.from({ length: n }, () => v);
+    const cases: [string, PdfValue][][] = [
+      [],
+      [['Filter', name('FlateDecode')]],
+      [['Filter', ref(1)], ['DecodeParms', ref(2)]],
+      [['Filter', ref(3)], ['DP', [ref(2), null]]],
+      [['Filter', [ref(1), name('ASCII85Decode')]], ['DecodeParms', [ref(4), ref(2), ref(2)]]],
+      [['Filter', null], ['DecodeParms', ref(2)]],
+      [['Filter', ref(4)], ['DecodeParms', null], ['DP', ref(2)]],
+      [['Filter', many(9, ref(1))], ['DecodeParms', many(9, ref(2))]],
+      [['Filter', many(9_000, ref(1))]],
+      [['Filter', [ref(1), ref(5), name('LZWDecode')]], ['DecodeParms', [ref(2)]]],
+      [['Filter', ref(5)]],
+      [['Filter', many(8, ref(1))], ['DecodeParms', many(9_000, ref(2))]],
+      [['Filter', name('FlateDecode')], ['DecodeParms', many(9_000, ref(4))]],
+    ];
+    const work = new Work(readArguments(LETTER, {}).limits, undefined);
+    for (const entries of cases) {
+      const dict = new PdfDict(entries);
+      const outcome = (read: (resolve: (v: PdfValue | undefined) => PdfValue) => { names: string[]; parms: (PdfDict | undefined)[] }): { looked: (PdfValue | undefined)[]; result: unknown } => {
+        const looked: (PdfValue | undefined)[] = [];
+        const resolve = (v: PdfValue | undefined): PdfValue => {
+          looked.push(v);
+          return v instanceof PdfRef ? (targets.get(v.num) ?? null) : (v ?? null);
+        };
+        try {
+          return { looked, result: read(resolve) };
+        } catch (error) {
+          return { looked, result: { code: (error as PdfToolsError).code, message: (error as PdfToolsError).message } };
+        }
+      };
+      const atOnce = outcome((resolve) => filtersOf(dict, resolve));
+      const inSteps = outcome((resolve) => run(filtersOfSteps(dict, resolve, work)).value);
+      expect(inSteps.result).toEqual(atOnce.result);
+      expect(inSteps.looked).toEqual(atOnce.looked);
+    }
   });
 
   it('end a merge whose /Names is one dictionary of 99,990 entries that each lead back to it within the default time limit', async () => {

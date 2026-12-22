@@ -478,6 +478,58 @@ export function filtersOf(dict: PdfDict, resolve: (v: PdfValue | undefined) => P
   return { names, parms };
 }
 
+/** Elements of `/Filter` and `/DecodeParms` that `filtersOfSteps` resolves between two steps. */
+const FILTERS_STEP = 4096;
+
+/**
+ * `filtersOf` in steps: the same values resolved in the same order, and the same faults found at the same points,
+ * with a checkpoint and a step after every FILTERS_STEP elements of `/Filter` and `/DecodeParms` resolved (either
+ * array can hold as many references as one object has values, each of them the start of a chain).
+ */
+export function* filtersOfSteps(
+  dict: PdfDict,
+  resolve: (v: PdfValue | undefined) => PdfValue,
+  work: Work,
+): Generator<void, { names: string[]; parms: (PdfDict | undefined)[] }, void> {
+  const f = resolve(dict.get('Filter'));
+  const p = resolve(dict.get('DecodeParms') ?? dict.get('DP'));
+  let resolved = 0;
+  const list: PdfValue[] = [];
+  if (Array.isArray(f)) {
+    for (let i = 0; i < f.length; i += 1) {
+      list.push(resolve(f[i]));
+      if (++resolved % FILTERS_STEP === 0) {
+        work.checkpoint();
+        yield;
+      }
+    }
+  } else if (f !== null && f !== undefined) {
+    list.push(f);
+  }
+  if (list.length > MAX_FILTERS) throw damaged('too many filters');
+  const names = list.map((x) => {
+    if (!(x instanceof PdfName)) throw damaged('filter');
+    return x.name;
+  });
+  const plist: PdfValue[] = [];
+  if (Array.isArray(p)) {
+    for (let i = 0; i < p.length; i += 1) {
+      plist.push(resolve(p[i]));
+      if (++resolved % FILTERS_STEP === 0) {
+        work.checkpoint();
+        yield;
+      }
+    }
+  } else {
+    plist.push(p);
+  }
+  const parms = names.map((_, i) => {
+    const v = plist[i];
+    return v instanceof PdfDict ? v : undefined;
+  });
+  return { names, parms };
+}
+
 /**
  * Decodes `data` through `names` (in order), within the budget. A step of the reading: it checks the time limit
  * and the abort and gives a turn every few tens of thousands of bytes of each decoder (but Flate's own inflation).
