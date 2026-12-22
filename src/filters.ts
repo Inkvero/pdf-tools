@@ -532,7 +532,8 @@ export function* filtersOfSteps(
 
 /**
  * Decodes `data` through `names` (in order), within the budget. A step of the reading: it checks the time limit
- * and the abort and gives a turn every few tens of thousands of bytes of each decoder (but Flate's own inflation).
+ * and the abort and gives a turn every few tens of thousands of bytes of each decoder (but Flate's own inflation), and
+ * after each inflation that another filter follows.
  */
 export function* decode(data: Uint8Array, names: string[], parms: (PdfDict | undefined)[], work: Work): Generator<void, Uint8Array, void> {
   let out = data;
@@ -543,6 +544,8 @@ export function* decode(data: Uint8Array, names: string[], parms: (PdfDict | und
       case 'FlateDecode':
       case 'Fl':
         out = yield* predict(inflate(out, work), parm, work);
+        // A step after each inflation that another filter follows (inflate has checked the budget).
+        if (i + 1 < names.length) yield;
         break;
       case 'LZWDecode':
       case 'LZW':
