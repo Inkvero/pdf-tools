@@ -6,7 +6,7 @@
 
 import { objectCrypt } from './crypt.ts';
 import { analyse, findCatalogRef, type Reading } from './document.ts';
-import { limitError } from './errors.ts';
+import { damaged, limitError } from './errors.ts';
 import { bundledFont, shapeText } from './font/font.ts';
 import { fontObjects } from './font/subset.ts';
 import type { StampSnapshot } from './options.ts';
@@ -61,6 +61,8 @@ export function* stampSteps(snapshot: StampSnapshot, work: Work): Generator<void
   const shaped = shapeText(snapshot.text, font, snapshot.missingGlyph);
   const colour = colourFor(snapshot.color, intent);
   const pages = yield* collectPages(reader, catalog, work);
+  // A page tree without pages: nothing to stamp, and a file with only the stamp's font added would say otherwise.
+  if (pages.length === 0) throw damaged('a page tree without pages');
 
   // First pass: what each page needs, with equal streams shared.
   const opens = new Shared();

@@ -214,3 +214,16 @@ test('every stamp case still gives the same answer with a signal that never fire
   const input = stampCase('xref-table');
   expect(Buffer.compare((await stamp(input, { text: 'x', signal: c.signal })).bytes, (await stamp(input, { text: 'x' })).bytes)).toBe(0);
 });
+
+test('a file without pages is DAMAGED: a page tree with none, and a catalog without a page tree', async () => {
+  const empty = buildPdf({
+    objects: [
+      { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+      { num: 2, body: '<< /Type /Pages /Kids [] /Count 0 >>' },
+    ],
+  });
+  const e = await expectCode(stamp(empty, { text: 'x' }), 'DAMAGED');
+  expect(e.details).toEqual({ reason: 'a page tree without pages' });
+  const noTree = buildPdf({ objects: [{ num: 1, body: '<< /Type /Catalog >>' }] });
+  expect((await expectCode(stamp(noTree, { text: 'x' }), 'DAMAGED')).details).toEqual({ reason: 'the page tree is missing' });
+});

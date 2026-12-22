@@ -674,6 +674,8 @@ Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIM
 - `MISSING_GLYPH` with `details.codePoint`, for a character without a glyph when `missingGlyph` is `'refuse'`;
 - `DAMAGED` with `details.reason` `'page contents that cannot be ended'` or `'page contents that leave more graphics
   states unbalanced than can be wrapped'`, for a page the wrapping cannot hold;
+- `DAMAGED` with `details.reason` `'a page tree without pages'` for a file whose page tree holds no page (and
+  `'the page tree is missing'`, as for `open`, for one without a page tree): there is nothing to stamp;
 - `LIMIT_EXCEEDED` with `details.limit` `'maxAddedBytes'`;
 - `LIMIT_EXCEEDED` with `details.limit` `'maxObjectValues'` for a page whose merged resources would pass
   `maxObjectValues`: the new version of a page holds its resources and `/Font` copied into one object, so resources
