@@ -7,8 +7,9 @@
 // steps. The checks of the whole input give steps too, counted by the entries they look at: the name trees of the
 // catalog, each looked into once however many entries of /Names lead to it; the search for signatures; the inherited
 // attributes of large nodes of the page tree; the filters of a PDF/A output intent's profile, read in steps as they are
-// read at once. The definitions of an object stream are looked through once, however many of its objects the pages
-// reach, and the merged file's catalog is written in steps however long its /Lang. The inputs are made in code.
+// read at once; the merge's own walk of the page tree, by kids. The definitions of an object stream are looked through
+// once, however many of its objects the pages reach, and the merged file's catalog is written in steps however long its
+// /Lang. The inputs are made in code.
 
 import { createHash } from 'node:crypto';
 import { copyInput } from '../src/copy.ts';
@@ -18,8 +19,8 @@ import { filtersOf, filtersOfSteps } from '../src/filters.ts';
 import { readPdfaFacts, type PdfaFacts } from '../src/merge-pdfa.ts';
 import { checkDocument, Findings, inheritance, InputRules, PAGE_DROPS, type Inheritance } from '../src/mergeable.ts';
 import { Merger } from '../src/merger.ts';
-import { readArguments } from '../src/options.ts';
-import type { Definition, Reader } from '../src/reader.ts';
+import { readArguments, type OptionsSnapshot } from '../src/options.ts';
+import { Reader, type Definition } from '../src/reader.ts';
 import type { Limits } from '../src/types.ts';
 import { PdfDict, PdfName, PdfRef, type PdfValue } from '../src/values.ts';
 import { drive, Work } from '../src/work.ts';
@@ -318,6 +319,18 @@ const PROFILED = {
   kept: 'a561a168f72f34f4e956b0d7f33641842bb2a7b59c0efecb4ee2a10a71261d1a',
 };
 
+/** A one-page ticket whose page tree's /Kids holds the page, then `kids` references to a chain of `hops` references that ends in null. */
+const kidsTicket = (kids: number, hops: number): Uint8Array =>
+  buildPdf({
+    objects: [
+      { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+      { num: 2, body: `<< /Type /Pages /Kids [3 0 R ${'10 0 R '.repeat(kids)}] /Count 1 >>` },
+      { num: 3, body: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R >>' },
+      { num: 4, dict: '', stream: 'BT /F1 12 Tf 72 760 Td (Ticket 7) Tj ET\n' },
+      ...Array.from({ length: hops }, (_, i) => ({ num: 10 + i, body: i + 1 < hops ? `${11 + i} 0 R` : 'null' })),
+    ],
+  });
+
 /** The definitions the copy of `bytes`'s pages looks through, in all: the lengths of the lists `definitionsOf` gives it. */
 async function definitionsLooked(bytes: Uint8Array): Promise<{ looked: number; definitions: number }> {
   const o = await opened(bytes);
@@ -532,6 +545,46 @@ describe('the checks of the whole input, in steps', () => {
     // A /Lang of every byte value, past the end of one part.
     const every = shop({ catalog: `/Lang <${Buffer.from(Array.from({ length: 300 * 256 }, (_, i) => i % 256)).toString('hex')}>` });
     expect(sha256((await merge([every, every])).bytes)).toBe('125e8621f163e8f970d45f81e125700412e60201c1712977921d022221c979a0');
+  });
+
+  it("give a step after every 4,096 kids in the merge's own walk of the page tree, and keep the reading's walk as it was", async () => {
+    // One page, then 99,990 kids that each lead through a chain of 63 references to nothing.
+    const o = await opened(kidsTicket(99_990, 63));
+    const merges = run(readPages(o.reader, o.catalog, 0, [], true));
+    const atOnce = run(readPages(o.reader, o.catalog, 0, []));
+    expect(merges.value).toEqual(atOnce.value);
+    expect(merges.steps).toBeGreaterThanOrEqual(atOnce.steps + Math.floor(99_990 / 4096));
+    // The reading's walk: a step per node, the root and the page.
+    const reads = run(readPages(o.reader, o.catalog));
+    expect(reads.steps).toBe(2);
+    expect(reads.value.sizes).toEqual(atOnce.value.sizes);
+    // A merger's add: only the reading's walk resolves the 99,990 kids in one step.
+    const resolve = Reader.prototype.resolve;
+    let resolved = 0;
+    Reader.prototype.resolve = function (this: Reader, v: PdfValue | undefined): PdfValue {
+      resolved += 1;
+      return resolve.call(this, v);
+    };
+    const large: number[] = [];
+    try {
+      const snapshot = readArguments(kidsTicket(99_990, 63), {});
+      const read = (new Merger() as unknown as { read(s: OptionsSnapshot, w: Work): Generator<void, unknown, void> }).read(snapshot, new Work(snapshot.limits, undefined));
+      // (It ends with DAMAGED, below.)
+      expect(() => {
+        for (;;) {
+          resolved = 0;
+          const step = read.next();
+          if (resolved > 10_000) large.push(resolved);
+          if (step.done) break;
+        }
+      }).toThrow(PdfToolsError);
+    } finally {
+      Reader.prototype.resolve = resolve;
+    }
+    expect(large).toHaveLength(1);
+    // Refused as 0.4.0 refused it: the reading found the kids that lead to nothing.
+    const error = await expectCode(merge([LETTER, kidsTicket(99_990, 63), LETTER]), 'DAMAGED');
+    expect(error.details).toEqual({ reason: 'repaired file', input: 1 });
   });
 
   it('end a merge whose /Names is one dictionary of 99,990 entries that each lead back to it within the default time limit', async () => {

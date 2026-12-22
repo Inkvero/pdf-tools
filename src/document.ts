@@ -65,9 +65,16 @@ export interface PageNode {
  * twice. So in a regular tree every node with kids is typed /Pages, has its /Kids as an array of references and a
  * /Count written in it that is the number of pages below it; every page is typed /Page and has no /Kids; and no
  * node is reached twice. (Without `pick` nothing of this is looked at.) With `leaves`, every page as the walk reached
- * it is added to it, in order.
+ * it is added to it, in order. A step per node; with `kidSteps`, also a checkpoint and a step after every 4,096 kids
+ * looked at (a node's /Kids can hold as many references as one object has values, each the start of a chain).
  */
-export function* readPages(reader: Reader, catalog: PdfDict, pick?: number, leaves?: PageNode[]): Generator<void, { sizes: PageSize[]; picked: PageNode | undefined; regular: boolean }, void> {
+export function* readPages(
+  reader: Reader,
+  catalog: PdfDict,
+  pick?: number,
+  leaves?: PageNode[],
+  kidSteps = false,
+): Generator<void, { sizes: PageSize[]; picked: PageNode | undefined; regular: boolean }, void> {
   const { work } = reader;
   const pages = catalog.get('Pages');
   const root = reader.resolve(pages);
@@ -81,6 +88,7 @@ export function* readPages(reader: Reader, catalog: PdfDict, pick?: number, leav
   let regular = true;
   const met = strict ? new Set<PdfDict>() : undefined;
   let nodes = 0;
+  let kidsLooked = 0;
   const boxOf = (v: PdfValue | undefined): number[] | undefined => {
     const a = reader.resolve(v);
     if (!Array.isArray(a) || a.length < 4) return undefined;
@@ -118,6 +126,10 @@ export function* readPages(reader: Reader, catalog: PdfDict, pick?: number, leav
       open.add(node);
       stack.push({ exit: frame });
       for (let i = kids.length - 1; i >= 0; i -= 1) {
+        if (kidSteps && (++kidsLooked & 4095) === 0) {
+          work.checkpoint();
+          yield;
+        }
         const kid = reader.resolve(kids[i]);
         if (strict && !(kids[i] instanceof PdfRef)) regular = false;
         if (kid instanceof PdfDict) stack.push({ node: kid, via: kids[i], up: frame, box, rotate, leaves: 0 });

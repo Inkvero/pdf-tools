@@ -660,7 +660,7 @@ export class Merger {
     const { reader, catalog } = reading;
     if (reader === undefined || catalog === undefined) throw internal('reading');
     const leaves: PageNode[] = [];
-    const { regular } = yield* readPages(reader, catalog, 0, leaves);
+    const { regular } = yield* readPages(reader, catalog, 0, leaves, true);
     const { findings, inherited } = yield* checkDocument(reader, analysis, catalog, leaves, regular, work);
     const { maxMergedPages, maxMergedObjects, maxMergedBytes } = this.mergeLimits;
     const padded = this.padToEven && leaves.length % 2 === 1;
