@@ -114,11 +114,19 @@ interface Input {
   /** What it brings to the PDF/A decision (without the intent's value, which is the input's). */
   facts: PdfaFacts;
   lang: string | null;
+  /** Its `/Lang` and its output condition as the merger shares them (see `Merger.texts`): each with its key. */
+  texts: Shared[];
   /** The objects numbered where its walk reaches them (no input before it reaches them), and the references to them. */
   count: number;
   refs: number;
   /** The number of the first of them, as the length was last worked out. */
   base: number;
+}
+
+/** A text an input holds, as the merger shares it: the string, and its SHA-256. */
+interface Shared {
+  key: string;
+  value: string;
 }
 
 const grow = (a: Int32Array<ArrayBuffer>, n: number): Int32Array<ArrayBuffer> => {
@@ -129,6 +137,22 @@ const grow = (a: Int32Array<ArrayBuffer>, n: number): Int32Array<ArrayBuffer> =>
 };
 
 const internal = (reason: string): PdfToolsError => new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason });
+
+/** Characters of a text hashed between two steps. */
+const TEXT_STEP = 1 << 20;
+
+/** The SHA-256 (hex) of text `s`, one byte per character, in steps of TEXT_STEP characters with a checkpoint between two. */
+export function* textDigest(s: string, work: Work): Generator<void, string, void> {
+  const hash = createHash('sha256');
+  for (let at = 0; at < s.length; at += TEXT_STEP) {
+    if (at > 0) {
+      work.checkpoint();
+      yield;
+    }
+    hash.update(s.slice(at, at + TEXT_STEP), 'latin1');
+  }
+  return hash.digest('hex');
+}
 
 /** Whether the merged file, as `state` decides, claims PDF/A-2b and so carries the first input's output intent `intent`. */
 const carriesIntent = (state: PdfaState, intent: Input['intent']): intent is NonNullable<Input['intent']> => state.broken === undefined && state.count > 0 && intent !== undefined;
@@ -443,6 +467,12 @@ export class Merger {
   private store = new Store();
   private readonly inputs: Input[] = [];
   private readonly byId = new Map<number, Input>();
+  /**
+   * The `/Lang` values and output conditions the inputs present hold, by their SHA-256: one string for each value, and
+   * how many times inputs hold it. Equal values are then the same string, so the fold over the inputs that `remove`
+   * makes compares them at once, however long they are.
+   */
+  private readonly texts = new Map<string, { value: string; held: number }>();
   private nextId = 0;
   private busy = false;
   private finished = false;
@@ -667,11 +697,13 @@ export class Merger {
     if (this.pageCount + leaves.length + (padded ? 1 : 0) > maxMergedPages) throw limitError('maxMergedPages', maxMergedPages, 'the merged file would have too many pages');
     // What the input brings to the PDF/A decision, and the claims besides PDF/A it makes.
     findings.claims = yield* readClaims(analysis, work);
-    const lang = readLang(reader, catalog);
+    const texts: Shared[] = [];
+    const lang = yield* this.shared(readLang(reader, catalog), texts, work);
     // (The /Lang is decoded at once: a step of its own, apart from the profile's decoding.)
     work.checkpoint();
     yield;
     let facts = this.pdfaOption === 'keep' ? yield* readPdfaFacts(reader, analysis, catalog, work) : NO_FACTS;
+    if (facts.condition !== null) facts = { ...facts, condition: yield* this.shared(facts.condition, texts, work) };
     // What the copy of the output intent finds is noted apart, and kept only when the intent is.
     const intentFindings = new Findings();
     const copied = yield* copyInput(reader, work, catalog, leaves, this.store, {
@@ -692,7 +724,7 @@ export class Merger {
     facts = { ...facts, intent: undefined, breaks };
     // A lookup on the way that found an object only by repairing the file.
     if (reader.repaired) throw damaged('repaired file');
-    const measured = yield* this.measure(copied, facts, lang, work);
+    const measured = yield* this.measure(copied, facts, lang, texts, work);
     checkExtent(this.mergedLimits === 'finished' ? measured.kept : measured, this.mergeLimits);
     // A time limit that passed during the last step, or an abort, ends the add here, when the work ends.
     work.checkpoint();
@@ -704,7 +736,7 @@ export class Merger {
    * before for an output intent only), the references they add, and with them the PDF/A decision and the merged
    * file's objects and length. One step per 4,096 objects and references, and as `lengthSteps` says.
    */
-  private *measure(copied: CopiedInput, facts: PdfaFacts, lang: string | null, work: Work): Generator<void, Measured, void> {
+  private *measure(copied: CopiedInput, facts: PdfaFacts, lang: string | null, texts: Shared[], work: Work): Generator<void, Measured, void> {
     const { store } = this;
     const { chunk, order, pages } = copied;
     const { first } = chunk;
@@ -758,7 +790,7 @@ export class Merger {
     }
     work.checkpoint();
     yield;
-    const input: Input = { id: this.nextId, order, pages, padded: copied.padded, intent: copied.intent, facts, lang, count, refs, base: 0 };
+    const input: Input = { id: this.nextId, order, pages, padded: copied.padded, intent: copied.intent, facts, lang, texts, count, refs, base: 0 };
     const change: Change = { input, chunk, paged, freshRefs, joining, refDelta, inputDelta, fixed };
     const pdfa = foldPdfa(this.pdfa, facts, lang);
     return { change, pdfa, ...(yield* this.lengthSteps(change, pdfa)) };
@@ -785,11 +817,31 @@ export class Merger {
     this.pageCount += input.pages.length;
     this.inputs.push(input);
     this.byId.set(input.id, input);
+    for (const t of input.texts) {
+      const held = this.texts.get(t.key);
+      if (held === undefined) this.texts.set(t.key, { value: t.value, held: 1 });
+      else held.held += 1;
+    }
     this.nextId += 1;
     this.pdfa = measured.pdfa;
     this.length = measured.length;
     this.objects = measured.objects;
     this.keptLength = measured.kept.length;
+  }
+
+  /**
+   * `s`, or the string the inputs present hold already for the same value (found by its SHA-256, worked out in steps,
+   * and then compared), so that equal values are one string; added to `texts` with its key. Null stays null.
+   */
+  private *shared(s: string | null, texts: Shared[], work: Work): Generator<void, string | null, void> {
+    if (s === null) return null;
+    const key = yield* textDigest(s, work);
+    const held = this.texts.get(key);
+    // (Another value with the same digest would be held apart: not shared, and not counted.)
+    if (held !== undefined && held.value !== s) return s;
+    const value = held?.value ?? s;
+    texts.push({ key, value });
+    return value;
   }
 
   /**
@@ -813,6 +865,12 @@ export class Merger {
     const { store } = this;
     this.byId.delete(input.id);
     this.inputs.splice(this.inputs.indexOf(input), 1);
+    for (const t of input.texts) {
+      const held = this.texts.get(t.key);
+      if (held === undefined) throw internal('texts');
+      held.held -= 1;
+      if (held.held === 0) this.texts.delete(t.key);
+    }
     this.pageCount -= input.pages.length;
     this.written -= input.count;
     // What leaves the pages' objects, and what another input now numbers. (The order lists each object once, so each
