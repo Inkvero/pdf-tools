@@ -1,7 +1,7 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { defaultImageLimits, defaultLimits, defaultStampLimits, imageToPdf, stamp, type ImageToPdfOptions, type StampOptions } from '../src/index.ts';
+import { defaultImageLimits, defaultLimits, defaultStampLimits, imageToPdf, open, stamp, type ImageToPdfOptions, type StampOptions } from '../src/index.ts';
 import { buildPdf, type PdfObject } from './support/build.ts';
 import { jpegSkeleton, png } from './support/images.ts';
 import { stampCase } from './support/stamp-cases.ts';
@@ -135,6 +135,31 @@ test('the output cap: input + 1,024 bytes a page + maxAddedBytes, checked while 
   expect(e.details).toEqual({ limit: 'maxAddedBytes', value: 0 });
   // The same file within the default cap.
   expect((await stamp(pagesWithHugeDirectResources(3), { text: 'x' })).report.pages).toBe(3);
+});
+
+/** One page whose /Font (an object of `fonts` entries) and /XObject (`xobjects` entries, written in the resources object) are each within maxObjectValues. */
+function pageWithSplitResources(fonts: number, xobjects: number): Uint8Array {
+  return buildPdf({
+    objects: [
+      { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+      { num: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
+      { num: 3, body: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources 4 0 R /Contents 7 0 R >>' },
+      { num: 4, body: `<< /Font 5 0 R /XObject << ${Array.from({ length: xobjects }, (_, i) => `/X${i} 6 0 R`).join(' ')} >> >>` },
+      { num: 5, body: `<< ${Array.from({ length: fonts }, (_, i) => `/F${i} 8 0 R`).join(' ')} >>` },
+      { num: 6, dict: '/Type /XObject /Subtype /Form /BBox [0 0 1 1]', stream: '\n' },
+      { num: 7, dict: '', stream: '0 g 10 10 50 50 re f\n' },
+      { num: 8, body: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>' },
+    ],
+  });
+}
+
+test('a page whose merged resources would pass maxObjectValues is LIMIT_EXCEEDED; within it, the output opens', async () => {
+  // /Font 60,000 and /XObject 50,000: each object is within 100,000 values, the page's new /Resources would not be.
+  const e = await expectCode(stamp(pageWithSplitResources(60_000, 50_000), { text: 'x' }), 'LIMIT_EXCEEDED');
+  expect(e.details).toEqual({ limit: 'maxObjectValues', value: 100_000 });
+  // Together within the limit: stamped, and the output opens under the default limits.
+  const { bytes } = await stamp(pageWithSplitResources(50_000, 40_000), { text: 'x' });
+  expect((await open(bytes)).pageCount).toBe(1);
 });
 
 describe('abort and time limit', () => {

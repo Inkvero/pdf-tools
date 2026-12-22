@@ -12,7 +12,7 @@ import { fontObjects } from './font/subset.ts';
 import type { StampSnapshot } from './options.ts';
 import { colourFor, layoutStamp, type PageGeometry } from './stamp-layout.ts';
 import { stampFacts } from './stamp-report.ts';
-import { closeStream, collectPages, DEFAULT_MEDIA_BOX, fontNameOf, geometryOf, hasContents, nodeVersion, openStream, pageVersion, walkContents, type StampPage } from './stamp-page.ts';
+import { checkObjectValues, closeStream, collectPages, DEFAULT_MEDIA_BOX, fontNameOf, geometryOf, hasContents, nodeVersion, openStream, pageVersion, walkContents, type StampPage } from './stamp-page.ts';
 import type { StampResult } from './types.ts';
 import { planUpdate, writeUpdate, type NewObject } from './update.ts';
 import { PdfDict, PdfRef } from './values.ts';
@@ -118,13 +118,18 @@ export function* stampSteps(snapshot: StampSnapshot, work: Work): Generator<void
     work.checkpoint();
     yield;
     const { dict } = yield* pageVersion(reader, p.page, { open: openRefs[p.open] ?? stampRefs[p.stamp], close: closeRefs[p.close] ?? stampRefs[p.stamp], stamp: stampRefs[p.stamp], font: type0 }, p.geometry);
+    yield* checkObjectValues(dict, work);
     if (p.page.direct) {
       let entry = nodes.get(p.page.direct.parent);
       if (!entry) nodes.set(p.page.direct.parent, (entry = { parent: p.page, kids: new Map() }));
       entry.kids.set(p.page.direct.index, dict);
     } else objects.push({ num: p.page.num, gen: p.page.gen, value: dict });
   }
-  for (const [num, { parent, kids }] of nodes) objects.push({ num, gen: parent.gen, value: yield* nodeVersion(reader, parent.node.up!, kids) });
+  for (const [num, { parent, kids }] of nodes) {
+    const value = yield* nodeVersion(reader, parent.node.up!, kids);
+    yield* checkObjectValues(value, work);
+    objects.push({ num, gen: parent.gen, value });
+  }
 
   // The output may be the input plus 1,024 bytes a page plus maxAddedBytes; a file written again whole (one the
   // reading repaired) may be twice the input plus the same. The writing stops as soon as it would add more.

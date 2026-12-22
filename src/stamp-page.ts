@@ -13,7 +13,7 @@
 
 import { readPages, type PageNode } from './document.ts';
 import type { PageGeometry } from './stamp-layout.ts';
-import { damaged } from './errors.ts';
+import { damaged, limitError } from './errors.ts';
 import type { Definition, Reader } from './reader.ts';
 import { stringBytes } from './text.ts';
 import { PdfDict, PdfRef, PdfString, type PdfValue } from './values.ts';
@@ -377,4 +377,26 @@ export function* nodeVersion(reader: Reader, parent: PageNode, versions: Readonl
   const entries: [string, PdfValue][] = [];
   for (const [k, v] of parent.node.entries) entries.push([k, k === 'Kids' ? list : yield* plain(reader, v, holder, due)]);
   return new PdfDict(entries);
+}
+
+/**
+ * Refuses a new page or node version that the reading would refuse: one with more values than `maxObjectValues`,
+ * counted as the reading counts them (every value, arrays and dictionaries included, keys not). Merged resources of
+ * several objects can pass the limit together though each was within it. Stops counting at the limit.
+ */
+export function* checkObjectValues(value: PdfValue, work: Work): Generator<void, void, void> {
+  const limit = work.limits.maxObjectValues;
+  let count = 0;
+  const stack: PdfValue[] = [value];
+  while (stack.length > 0) {
+    const v = stack.pop()!;
+    count += 1;
+    if (count > limit) throw limitError('maxObjectValues', limit, 'a stamped page would have more values than one object may have');
+    if ((count & 1023) === 0) {
+      work.checkpoint();
+      yield;
+    }
+    if (Array.isArray(v)) for (const x of v) stack.push(x);
+    else if (v instanceof PdfDict && !v.stream) for (const [, x] of v.entries) stack.push(x);
+  }
 }
