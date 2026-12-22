@@ -3,7 +3,7 @@
 
 // Text strings of the file (metadata, file names): decrypted with the object that holds them, then decoded.
 
-import { decryptString } from './crypt.ts';
+import { decryptString, decryptStringSteps } from './crypt.ts';
 import type { Definition, Reader } from './reader.ts';
 import type { PdfString } from './values.ts';
 
@@ -52,6 +52,12 @@ const PDFDOC_UNITS = Uint16Array.from({ length: 256 }, (_, c) => (PDFDOC[c] ?? S
 export function stringBytes(reader: Reader, s: PdfString, holder: Definition | undefined): Uint8Array {
   const bytes = s.bytes();
   return holder && reader.security && reader.encrypted(holder) ? decryptString(reader.security, holder.num, holder.gen, bytes) : bytes;
+}
+
+/** As `stringBytes`, in steps: the string decoded as `bytesSteps` decodes it, then decrypted in steps. */
+export function* stringBytesSteps(reader: Reader, s: PdfString, holder: Definition | undefined): Generator<void, Uint8Array, void> {
+  const bytes = yield* s.bytesSteps();
+  return holder && reader.security && reader.encrypted(holder) ? yield* decryptStringSteps(reader.security, holder.num, holder.gen, bytes, () => reader.work.checkpoint()) : bytes;
 }
 
 /**

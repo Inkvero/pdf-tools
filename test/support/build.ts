@@ -8,7 +8,7 @@
 // string `(text)` in a plain file, and encrypted (as a hex string) in an encrypted one.
 
 import { deflateSync } from 'node:zlib';
-import { encryptionFor, type Encryption } from './encrypt.ts';
+import { encryptionFor, rc4EncryptionFor, type Encryption } from './encrypt.ts';
 
 export interface PdfObject {
   num: number;
@@ -61,8 +61,8 @@ export interface BuildOptions extends Section {
   version?: string;
   /** Bytes written before `%PDF-`. */
   prefix?: string;
-  /** Standard security handler, revision 6 (AES-256). */
-  encrypt?: { user: string; owner: string };
+  /** Standard security handler, revision 6 (AES-256), or with `method` `'rc4-128'` revision 3 (RC4 128-bit). */
+  encrypt?: { user: string; owner: string; method?: 'rc4-128' };
 }
 
 export const latin1 = (text: string): Uint8Array => new Uint8Array(Buffer.from(text, 'latin1'));
@@ -228,7 +228,8 @@ export function buildPdf(options: BuildOptions): Uint8Array {
   let objects = options.objects ?? [];
   if (options.encrypt) {
     const maxNum = maxOf([...objects.map((o) => o.num), ...(options.objectStreams ?? []).map((s) => s.num), ...(options.objectStreams ?? []).flatMap((s) => s.members.map((m) => m.num))]);
-    crypt = encryptionFor(options.encrypt.user, options.encrypt.owner, maxNum + 1);
+    const { user, owner, method } = options.encrypt;
+    crypt = method === 'rc4-128' ? rc4EncryptionFor(user, owner, maxNum + 1) : encryptionFor(user, owner, maxNum + 1);
     objects = [...objects, { num: maxNum + 1, body: crypt.dictionary }];
   }
   writeSection(w, { ...options, objects }, crypt, undefined);

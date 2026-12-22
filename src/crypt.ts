@@ -31,8 +31,15 @@ const sha = (alg: 'sha256' | 'sha384' | 'sha512', ...parts: Uint8Array[]): Uint8
   return new Uint8Array(h.digest());
 };
 
-/** RC4 (encryption and decryption are the same). OpenSSL 3 no longer offers it by default. */
-function rc4(key: Uint8Array, data: Uint8Array): Uint8Array {
+/** The state of an RC4 cipher: its permutation and its two indices. */
+interface Rc4 {
+  s: Uint8Array;
+  i: number;
+  j: number;
+}
+
+/** The RC4 state after the key schedule of `key`. */
+function rc4Start(key: Uint8Array): Rc4 {
   const s = new Uint8Array(256);
   for (let i = 0; i < 256; i += 1) s[i] = i;
   for (let i = 0, j = 0; i < 256; i += 1) {
@@ -41,14 +48,51 @@ function rc4(key: Uint8Array, data: Uint8Array): Uint8Array {
     s[i] = s[j];
     s[j] = t;
   }
-  const out = new Uint8Array(data.length);
-  for (let k = 0, i = 0, j = 0; k < data.length; k += 1) {
+  return { s, i: 0, j: 0 };
+}
+
+/**
+ * RC4 of `data` from `from` to `to`, written to `out` at the same places, from the state `st`, which it leaves as the
+ * next byte needs it. (A plain function, so that its loop runs as fast as in one call over all the data.)
+ */
+function rc4Part(st: Rc4, data: Uint8Array, out: Uint8Array, from: number, to: number): void {
+  const { s } = st;
+  let { i, j } = st;
+  for (let k = from; k < to; k += 1) {
     i = (i + 1) & 255;
     j = (j + s[i]) & 255;
     const t = s[i];
     s[i] = s[j];
     s[j] = t;
     out[k] = data[k] ^ s[(s[i] + s[j]) & 255];
+  }
+  st.i = i;
+  st.j = j;
+}
+
+/** RC4 (encryption and decryption are the same). OpenSSL 3 no longer offers it by default. */
+function rc4(key: Uint8Array, data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(data.length);
+  rc4Part(rc4Start(key), data, out, 0, data.length);
+  return out;
+}
+
+/** Bytes RC4 decrypts between two steps. */
+const RC4_STEP = 1 << 20;
+
+/**
+ * `rc4(key, data)` in steps: RC4_STEP bytes at a time, the cipher's state carried from one to the next, with a
+ * checkpoint and a step between two.
+ */
+function* rc4Steps(key: Uint8Array, data: Uint8Array, checkpoint: () => void): Generator<void, Uint8Array, void> {
+  const st = rc4Start(key);
+  const out = new Uint8Array(data.length);
+  for (let at = 0; at < data.length; at += RC4_STEP) {
+    if (at > 0) {
+      checkpoint();
+      yield;
+    }
+    rc4Part(st, data, out, at, Math.min(data.length, at + RC4_STEP));
   }
   return out;
 }
@@ -253,11 +297,17 @@ function crypt(h: SecurityHandler, method: Method, num: number, gen: number, dat
 /** A string of object `num gen`, decrypted. */
 export const decryptString = (h: SecurityHandler, num: number, gen: number, data: Uint8Array): Uint8Array => crypt(h, h.strings, num, gen, data);
 
+/** As `decryptString`, in steps: RC4 decrypts as `rc4Steps` does, with `checkpoint` called between two steps. */
+export function* decryptStringSteps(h: SecurityHandler, num: number, gen: number, data: Uint8Array, checkpoint: () => void): Generator<void, Uint8Array, void> {
+  return h.strings === 'rc4' ? yield* rc4Steps(objectKey(h.key, num, gen, false), data, checkpoint) : crypt(h, h.strings, num, gen, data);
+}
+
 /**
  * The data of stream object `num gen`, decrypted, and the filters still to apply: a leading /Crypt filter
- * chooses the crypt filter and is removed.
+ * chooses the crypt filter and is removed. A step of the reading: RC4 decrypts in steps (see `rc4Steps`), with
+ * `checkpoint` called between two.
  */
-export function decryptStream(
+export function* decryptStream(
   h: SecurityHandler,
   num: number,
   gen: number,
@@ -266,7 +316,8 @@ export function decryptStream(
   names: string[],
   parms: (PdfDict | undefined)[],
   resolve: (v: PdfValue | undefined) => PdfValue,
-): { data: Uint8Array; names: string[]; parms: (PdfDict | undefined)[] } {
+  checkpoint: () => void,
+): Generator<void, { data: Uint8Array; names: string[]; parms: (PdfDict | undefined)[] }, void> {
   const type = nameOf(resolve(dict.get('Type')));
   let method = type === 'EmbeddedFile' ? h.embeddedFiles : h.streams;
   if (type === 'Metadata' && !h.encryptMetadata) method = 'none';
@@ -276,5 +327,6 @@ export function decryptStream(
     names = names.slice(1);
     parms = parms.slice(1);
   }
-  return { data: crypt(h, method, num, gen, data), names, parms };
+  const out = method === 'rc4' ? yield* rc4Steps(objectKey(h.key, num, gen, false), data, checkpoint) : crypt(h, method, num, gen, data);
+  return { data: out, names, parms };
 }

@@ -1731,7 +1731,7 @@ export class Reader {
     let { names, parms } = filtersOf(dict, resolve);
     let data = raw ?? dict.stream!.data;
     if (d && this.security && this.encrypted(d)) {
-      ({ data, names, parms } = decryptStream(this.security, d.num, d.gen, dict, data, names, parms, resolve));
+      ({ data, names, parms } = yield* decryptStream(this.security, d.num, d.gen, dict, data, names, parms, resolve, () => this.work.checkpoint()));
     }
     return yield* decode(data, names, parms, this.work);
   }

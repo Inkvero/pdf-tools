@@ -3,7 +3,8 @@
 
 // The standard security handler, revision 6 (AES-256), for encrypting test files: ISO 32000-2, 7.6.4.3.3
 // (Algorithm 2.B), 7.6.4.4.7 to 7.6.4.4.9 (Algorithms 8 to 10). Written from the standard for the tests,
-// independently of the library's reader; a test checks it against qpdf where qpdf is installed.
+// independently of the library's reader; a test checks it against qpdf where qpdf is installed. Also revision 3
+// (RC4 128-bit, Algorithms 1 to 3 and 5), for the tests of RC4 decryption.
 
 import { createCipheriv, createHash, randomBytes } from 'node:crypto';
 
@@ -88,5 +89,66 @@ export function encryptionFor(user: string, owner: string, objectNumber: number)
     idHex: hex(id),
     strings: (_num, _gen, body) => body.replace(/\{\{([\s\S]*?)\}\}/g, (_, s: string) => `<${hex(encrypt(Buffer.from(s, 'latin1')))}>`),
     stream: (_num, _gen, data) => encrypt(data),
+  };
+}
+
+// ---- revision 3: RC4 128-bit ----
+
+/** The padding string of Algorithm 2. */
+const PAD = Buffer.from('28bf4e5e4e758a4164004e56fffa01082e2e00b6d0683e802f0ca9fe6453697a', 'hex');
+
+const md5 = (...parts: Uint8Array[]): Buffer => createHash('md5').update(Buffer.concat(parts)).digest();
+
+/** A password padded or cut to 32 bytes (Algorithm 2, step a). */
+const padded = (password: string): Buffer => Buffer.concat([Buffer.from(password, 'latin1'), PAD]).subarray(0, 32);
+
+/** RC4 of `data` with `key`, in one pass. */
+export function rc4(key: Uint8Array, data: Uint8Array): Uint8Array {
+  const s = Array.from({ length: 256 }, (_, i) => i);
+  for (let i = 0, j = 0; i < 256; i += 1) {
+    j = (j + s[i] + key[i % key.length]) & 255;
+    [s[i], s[j]] = [s[j], s[i]];
+  }
+  const out = new Uint8Array(data.length);
+  for (let k = 0, i = 0, j = 0; k < data.length; k += 1) {
+    i = (i + 1) & 255;
+    j = (j + s[i]) & 255;
+    [s[i], s[j]] = [s[j], s[i]];
+    out[k] = data[k] ^ s[(s[i] + s[j]) & 255];
+  }
+  return out;
+}
+
+/** The key of object `num gen` under the 16-byte file key `key` (Algorithm 1, RC4). */
+export const rc4ObjectKey = (key: Uint8Array, num: number, gen: number): Uint8Array =>
+  md5(key, new Uint8Array([num & 255, (num >> 8) & 255, (num >> 16) & 255, gen & 255, (gen >> 8) & 255])).subarray(0, 16);
+
+/** Revision 3 (RC4 128-bit) with a user and an owner password: the file key is given back with the encryption. */
+export function rc4EncryptionFor(user: string, owner: string, objectNumber: number): Encryption & { key: Uint8Array } {
+  const id = new Uint8Array(randomBytes(16));
+  // Algorithm 3: /O, the user password encrypted with a key made from the owner password.
+  let h = md5(padded(owner));
+  for (let i = 0; i < 50; i += 1) h = md5(h);
+  const ownerKey = h.subarray(0, 16);
+  let o: Uint8Array = rc4(ownerKey, padded(user));
+  for (let i = 1; i <= 19; i += 1) o = rc4(ownerKey.map((b) => b ^ i), o);
+  // Algorithm 2: the file key.
+  const p = -4;
+  const pb = Buffer.alloc(4);
+  pb.writeInt32LE(p, 0);
+  let k = md5(padded(user), o, pb, id);
+  for (let i = 0; i < 50; i += 1) k = md5(k.subarray(0, 16));
+  const key = new Uint8Array(k.subarray(0, 16));
+  // Algorithm 5: /U.
+  let u = rc4(key, md5(PAD, id));
+  for (let i = 1; i <= 19; i += 1) u = rc4(key.map((b) => b ^ i), u);
+  const uFull = Buffer.concat([u, Buffer.alloc(16)]);
+  return {
+    dictionary: `<< /Filter /Standard /V 2 /R 3 /Length 128 /O <${hex(o)}> /U <${hex(uFull)}> /P ${p} >>`,
+    ref: `${objectNumber} 0 R`,
+    idHex: hex(id),
+    strings: (num, gen, body) => body.replace(/\{\{([\s\S]*?)\}\}/g, (_, s: string) => `<${hex(rc4(rc4ObjectKey(key, num, gen), Buffer.from(s, 'latin1')))}>`),
+    stream: (num, gen, data) => rc4(rc4ObjectKey(key, num, gen), data),
+    key,
   };
 }

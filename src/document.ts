@@ -13,7 +13,7 @@ import { pdfaClaim } from './pdfa.ts';
 import { Reader, type Definition } from './reader.ts';
 import type { EmbeddedFiles, InfoField, Inspection, Metadata, PageSize } from './types.ts';
 import { isName, PdfDict, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
-import { stringBytes, textOf } from './text.ts';
+import { stringBytesSteps, textOf } from './text.ts';
 import type { Work } from './work.ts';
 import { eInvoiceClaim } from './xmp.ts';
 
@@ -151,7 +151,8 @@ export function* readPages(
 
 // ---- metadata ----
 
-function readInfo(reader: Reader): { fields: InfoField[]; custom: number; values: Metadata['info'] } {
+/** The document information dictionary's fields; each string's bytes are decoded and decrypted in steps. */
+function* readInfo(reader: Reader): Generator<void, { fields: InfoField[]; custom: number; values: Metadata['info'] }, void> {
   const { value: info, definition } = reader.resolveWithDefinition(reader.trailer.Info);
   const out: { fields: InfoField[]; custom: number; values: Metadata['info'] } = { fields: [], custom: 0, values: {} };
   if (!(info instanceof PdfDict)) return out;
@@ -163,7 +164,7 @@ function readInfo(reader: Reader): { fields: InfoField[]; custom: number; values
     out.fields.push(field);
     if (value instanceof PdfName) out.values[field] = value.name;
     else if (value instanceof PdfString) {
-      out.values[field] = textOf(stringBytes(reader, value, own ?? definition));
+      out.values[field] = textOf(yield* stringBytesSteps(reader, value, own ?? definition));
     }
   }
   for (const k of keys) if (!(INFO_FIELDS as string[]).includes(k)) out.custom += 1;
@@ -281,7 +282,7 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work, reading?: Partia
 
   const catalog = findCatalog(reader);
   const { sizes: pageSizes } = yield* readPages(reader, catalog);
-  const info = readInfo(reader);
+  const info = yield* readInfo(reader);
   const packet = yield* readXmp(reader, catalog);
   const xmp = packet?.text ?? null;
   const counted = new Set<string>();
