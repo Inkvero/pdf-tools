@@ -733,20 +733,45 @@ export class InputRules {
 
   /** The checks of a dictionary's own entries, before the values in it are checked: gives the entries to leave out. */
   private ownEntries(d: PdfDict, skip: ReadonlySet<string> | undefined): Set<string> {
-    const { reader } = this;
     if (repeatedKey(d)) throw damaged('more than one reading');
-    const type = reader.resolve(d.get('Type'));
-    if (d.has('OC') || isName(type, 'OCG') || isName(type, 'OCMD')) throw notMergeable('optional-content');
-    if (d.has('ByteRange') || isName(type, 'Sig') || isName(type, 'DocTimeStamp')) throw notMergeable('signature');
-    if (d.has('FT')) throw notMergeable('form');
-    if (d.has('EF') || isName(type, 'EmbeddedFile')) throw notMergeable('attachment');
-    if (d.has('AA')) throw notMergeable('action');
+    return this.ownKeys(d, skip, d);
+  }
+
+  /**
+   * As `ownEntries`, in steps, for a large dictionary: its entries are gone through once, with a checkpoint and a step
+   * after every WALK_STEP, a key written twice found as `repeatedKey` finds it and each key's value noted; the keys are
+   * then looked up among those (with no key written twice, a key's one value is what `get` gives).
+   */
+  private *ownEntriesSteps(d: PdfDict, skip: ReadonlySet<string> | undefined): Generator<void, Set<string>, void> {
+    const values = new Map<string, PdfValue>();
+    const { entries } = d;
+    for (let i = 0; i < entries.length; i += 1) {
+      if (i > 0 && i % WALK_STEP === 0) {
+        this.reader.work.checkpoint();
+        yield;
+      }
+      const [k, v] = entries[i];
+      if (values.has(k)) throw damaged('more than one reading');
+      values.set(k, v);
+    }
+    return this.ownKeys(d, skip, values);
+  }
+
+  /** The keys of `d` the accepted form refuses, and those to leave out, looked up in `keys` (`d`, or its entries by key). */
+  private ownKeys(d: PdfDict, skip: ReadonlySet<string> | undefined, keys: { has(key: string): boolean; get(key: string): PdfValue | undefined }): Set<string> {
+    const { reader } = this;
+    const type = reader.resolve(keys.get('Type'));
+    if (keys.has('OC') || isName(type, 'OCG') || isName(type, 'OCMD')) throw notMergeable('optional-content');
+    if (keys.has('ByteRange') || isName(type, 'Sig') || isName(type, 'DocTimeStamp')) throw notMergeable('signature');
+    if (keys.has('FT')) throw notMergeable('form');
+    if (keys.has('EF') || isName(type, 'EmbeddedFile')) throw notMergeable('attachment');
+    if (keys.has('AA')) throw notMergeable('action');
     const leave = new Set<string>();
-    if (d.has('AF') && skip === undefined) {
+    if (keys.has('AF') && skip === undefined) {
       leave.add('AF');
       this.findings.add('attachments', 'page-data');
     }
-    if (isName(type, 'Annot') || (d.has('Subtype') && d.has('Rect') && !d.stream)) this.annotation(d, leave);
+    if (isName(type, 'Annot') || (keys.has('Subtype') && keys.has('Rect') && !d.stream)) this.annotation(d, leave);
     return leave;
   }
 
@@ -779,7 +804,8 @@ export class InputRules {
           stack.push({ array: opening, dict: undefined, skip: undefined, leave: undefined, i: 0, out: undefined, entries: undefined });
         } else {
           if (this.due(opening.entries.length)) yield;
-          const leave = this.ownEntries(opening, skipping);
+          // (A large dictionary's own checks in steps of their own.)
+          const leave = opening.entries.length > WALK_STEP ? yield* this.ownEntriesSteps(opening, skipping) : this.ownEntries(opening, skipping);
           stack.push({ array: undefined, dict: opening, skip: skipping, leave, i: 0, out: undefined, entries: undefined });
         }
         opening = undefined;
