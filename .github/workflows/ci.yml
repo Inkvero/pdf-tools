@@ -31,18 +31,20 @@ jobs:
       - name: Install
         run: npm ci
 
-      # qpdf, Poppler and Ghostscript are the readers the differential tests compare
-      # against; qpdf also writes the linearised, object-stream and encrypted test
-      # files. The veraPDF validator checks the PDF/A claim of merged files; its
+      # qpdf, Poppler, Ghostscript and MuPDF are the readers the differential tests
+      # compare against (MuPDF from the runner image's Ubuntu release, its version
+      # printed below); qpdf also writes the linearised, object-stream and encrypted test
+      # files. The veraPDF validator checks the PDF/A claim of merged and stamped files; its
       # image is pinned by digest in test/support/verapdf-image.txt. In CI a missing
       # tool fails the tests instead of skipping them.
       - name: Test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qpdf poppler-utils ghostscript
+          sudo apt-get install -y --no-install-recommends qpdf poppler-utils ghostscript mupdf-tools
           qpdf --version
           pdfinfo -v
           gs --version
+          mutool -v
           docker pull "$(cat test/support/verapdf-image.txt)"
 
       - name: Typecheck

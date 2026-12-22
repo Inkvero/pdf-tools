@@ -236,6 +236,52 @@ narrow; everything else is refused. What it reads, what it refuses and what it w
   (nothing checks it at run time; the tests check it with veraPDF on generated inputs only); whether a content stream,
   font or image of an input is itself well formed.
 
+## `stamp`
+
+`stamp()` reads an untrusted file and writes an update to it. What it reads, what it writes and what it leaves to the
+caller:
+
+- **It reads the file as `open` reads it**, under the same `Limits` (with `maxPages` 10 000 by default), and walks
+  each page's content streams token by token, decoded as the reading decodes them and under its limits, only to
+  find where they end and how far their `q` and `Q` are out of balance. Content that cannot be ended cleanly (inside
+  a string, an array, a dictionary or an inline image), or that is out of balance by more than 1,024, is `DAMAGED`:
+  the stamp is never placed where the page's own content could undo or hide its graphics state.
+- **The font is read only from the package.** The text is drawn with a subset of Inter made when the package is
+  built; a font of the file or of the system is never read, so no font parser sees hostile input. The text is the
+  caller's, at most 500 characters, put in NFC; a character outside the font is refused or drawn as `?`.
+- **It writes only new versions of the pages** (and of a page's parent, for a page written directly in `/Kids`), the
+  stamp's streams and its font: every other object, and every byte of the original, stays as it was. The update is
+  bounded before it is written: at most 1,024 bytes a page plus `maxAddedBytes` (default 5 MB), and for a file that
+  had to be repaired, which is written again whole, the input's own length more. The writing stops with
+  `LIMIT_EXCEEDED` as soon as it passes that.
+- **It does not take anything away.** Scripts, forms, links, layers and annotations are kept as they are, and
+  `report.activeContent` names the kinds of active content the file holds. A stamped file is no safer to open than
+  the original: check it with `inspect` as you would the original.
+- **Signatures are kept, not re-made.** The signed revision is not touched, so a signature still verifies for what
+  it covers; readers will say that the document was changed after signing. A certification with "no changes allowed"
+  is reported (`report.certifiedNoChanges`), not enforced: deciding whether to stamp such a file is the caller's.
+- **Encrypted files** that open without a password are stamped with their own key and method; their permissions are
+  kept as the file states them, and are not asked (`report.encrypted`).
+
+## `imageToPdf`
+
+`imageToPdf()` reads an untrusted JPEG or PNG and writes a new one-page file. The accepted form was fixed before any
+code, and everything outside it is `IMAGE_INVALID` with a fixed reason:
+
+- **JPEG** is never decoded. Its markers are walked by their lengths and its coded data scanned to the end of the
+  image; only baseline or progressive Huffman coding, 8 bits, 1, 3 or 4 components and one frame are accepted, and
+  the bytes are stored as they are. The EXIF block is read only for the orientation, from the first image's tags,
+  at most 256 entries; anything unreadable there means "upright".
+- **PNG** is read by PNG's own rules: the chunk order, every checksum, the colour type and bit depth pairs PNG
+  defines, no unknown critical chunk. The size the data decodes to is computed from the header and checked against
+  `maxDecodedBytes` before anything is inflated, and inflating stops as soon as it runs past. Image data passed
+  through is inflated and checked once first, so the file never holds data a PDF reader would decode otherwise than
+  PNG says. Only an interlaced image is held whole while it is decoded; every other path keeps two rows.
+- **Limits** (`ImageLimits`): 50 MB of input, 100 megapixels, 20 000 pixels a side, 400 MB of decoded PNG data and
+  30 s by default, the sizes checked as soon as the image header is read. The work runs in short steps, with the time
+  limit and the abort signal checked in every loop over rows and chunks.
+- **The output** holds the image, the page and nothing else: no metadata, no text from the input.
+
 ## Measured worst cases
 
 The hostile files of `test/support/reproducers.ts`, each inspected under the default limits in a fresh Node 26 process on an Apple-silicon laptop (measured with other work running on the machine; on an idle machine the times are somewhat lower). Node itself starts at 53 MB of resident memory (the largest of 5 fresh processes); "start" is the resident memory after the test file was made in the same process, so the difference to the peak is what the inspection took. "Longest gap" is the longest time the event loop did not run.

@@ -1,13 +1,17 @@
 # API reference
 
 ```ts
-import { open, inspect, readPageImage, merge, createMerger, defaultLimits, defaultMergeLimits, PdfToolsError } from '@inkvero/pdf-tools';
+import {
+  open, inspect, readPageImage, merge, createMerger, stamp, imageToPdf, defaultLimits, defaultMergeLimits, defaultStampLimits,
+  defaultImageLimits, PdfToolsError,
+} from '@inkvero/pdf-tools';
 import type {
   PdfDoc, Inspection, Metadata, EInvoiceClaim, EmbeddedFiles, EmbeddedFile, XmlCheck, OpenOptions, Limits,
   ActiveKind, ActiveCounts, PageSize, InfoField, PdfToolsErrorCode, PdfToolsErrorDetails,
   PageImage, PageImageOptions, PageImageRefusal, PageImageDetail, PageImageMaskFilter,
   MergeOptions, MergeResult, MergeReport, MergeInputReport, MergeDrop, MergeDropKind, MergeDropReason, MergeClaim,
-  MergePdfaReason, MergeLimits, Merger,
+  MergePdfaReason, MergeLimits, Merger, StampOptions, StampResult, StampReport, StampLimits, StampPosition, ImageLimits,
+  ImageToPdfOptions,
 } from '@inkvero/pdf-tools';
 ```
 
@@ -539,15 +543,116 @@ inputs in order and finished.
 
 ## `stamp(bytes, options): Promise<StampResult>`
 
-Draws one line of text on every page and returns the file with an incremental update after its own bytes.
+Draws a short text (one to three lines) on every page and returns the file with an incremental update after its own
+bytes. The original bytes are kept as they are, so an earlier revision, a signed one included, can still be read
+and checked.
 
-The stamp is drawn after the page's own content. A reader that stops reading a page at an error in that content (an
-image it cannot decode, for example) does not reach the stamp on that page, as it does not reach the rest of the
-page's own content.
+```ts
+import { stamp } from '@inkvero/pdf-tools';
 
-A page whose content ends with more `Q` than it has `q` before them is wrapped so that its extra `Q` cannot undo the
-stamp's own state: up to 1,024 such extra `Q` on a page. A page that needs more, and a page whose content ends inside
-a string, an array, a dictionary or an inline image, is `DAMAGED`.
+const { bytes, report } = await stamp(pdf, { text: 'Received 2026-12-22 · No. 4711', position: 'bottom-right' });
+if (report.signed) console.warn('the file was signed: readers will say it was changed after signing');
+```
+
+- `bytes`: as for `open`. It is copied first.
+- `options` (`StampOptions`, a plain object; an unknown key is `INVALID_ARGUMENT` with `details.path` naming it):
+  - `text: string`: 1 to 500 characters after it is put in NFC and soft hyphens (U+00AD) are removed, and not only
+    white space. Otherwise `INVALID_ARGUMENT` with `details.path` `'options.text'`.
+  - `position?: StampPosition`: `'bottom-left'` (the default), `'bottom-center'`, `'bottom-right'`, `'top-left'`,
+    `'top-center'` or `'top-right'`, on the page as a viewer shows it.
+  - `size?: number`: the font size in points, 4 to 24; default 7.
+  - `color?: [number, number, number]`: RGB, each 0 to 1; default `[0.35, 0.35, 0.35]`.
+  - `margin?: number`: points from the edges of the visible page, 0 to 144. Without it the stamp keeps 12 points
+    from the top or bottom edge and 24 from the sides; with it, the given margin at every edge.
+  - `missingGlyph?: 'refuse' | 'replace'`: what happens to a character the stamp's font has no glyph for.
+    `'refuse'` (the default) rejects with `MISSING_GLYPH` and `details.codePoint`; `'replace'` draws `?` in its place
+    and lists the character in `report.replaced`.
+  - `limits?: Partial<Limits & StampLimits>`, `signal?: AbortSignal`, `timeoutMs?: number`: as for `open`, with the
+    defaults of [`defaultStampLimits`](#stamplimits-and-defaultstamplimits).
+
+A value out of range or of the wrong type is `INVALID_ARGUMENT` with `details.path` naming the option, for example
+`'options.size'` or `'options.color'`.
+
+**Which files.** The file is read as `open` reads it, under the stamp's limits: repaired files included, and
+encrypted files that open without a password (an owner password only). An encrypted file that needs a password is
+`ENCRYPTED`; there is no password option. Every page the page tree holds is stamped, also a page written directly in
+its parent's `/Kids` (it is stamped through a new version of that parent) and a page without a usable media box (it
+is given the 612 by 792 point box readers use for it).
+
+**What is written.** For each page, a new version of the page object, with every key it has or inherits kept, except:
+
+- `/Contents` becomes the page's own contents, wrapped in `q` and `Q`, followed by the stamp. A page without
+  contents gets the stamp alone. The wrapping keeps the stamp independent of the state the page's own content
+  leaves behind: a page whose content ends with more `Q` than it has `q` before them gets that many more `q` before
+  it, up to 1,024. A page that needs more, and a page whose content ends inside a string, an array, a dictionary or
+  an inline image, is `DAMAGED`.
+- `/Resources` becomes a new dictionary: the resources in force, copied, with the stamp's font added to `/Font` under
+  a name the page does not use.
+- An inherited `/MediaBox`, `/CropBox` or `/Rotate` is written on the page itself.
+
+Nothing else in the file is changed. The update's cross-reference section is of the kind of the file's last one
+(table or stream). A file the reading had to repair is written again whole, after its own bytes: every object in
+force, the new versions in place of the old, with no link to the earlier sections. In an encrypted file the new
+strings and streams are encrypted with the file's own key and method, and the permissions stay as the file states
+them. The same input and options give the same bytes: no date, producer or random identifier is written.
+
+**The font.** The text is drawn with a subset of Inter Regular (SIL Open Font License 1.1, see `NOTICE`) that ships
+with the package and covers Latin script: Basic Latin, Latin-1, Latin Extended-A, the letters of Latin Extended-B and
+Latin Extended Additional used in German, English, Turkish and Bosnian, and common punctuation (`· – — ‘ ’ ‚ “ ” „ …
+€`). Each file gets a subset with the glyphs it uses, embedded with a `ToUnicode` map, so the stamp's text can be
+selected, searched and extracted. The text is put in NFC first; DŽ (U+01C4) is drawn as D and Ž. No font is ever read
+from the file or from the system.
+
+**Placing the text.** The stamp is placed in the visible area of the page (the crop box, clipped to the media box)
+and turned so that it reads upright for every `/Rotate`. Sizes and margins are points as the page is shown, also on
+a page with a `/UserUnit`.
+
+- **Lines.** The text is broken at spaces into at most 3 lines, each no wider than the page between the side
+  margins. The baselines of two lines are exactly 1.2 × the font size apart. Lines grow away from the edge: at the
+  bottom the last line's baseline sits on the margin and further lines go up the page; at the top the first line's
+  ascent touches the margin and further lines go down. So a stamp of `n` lines at size `s` takes
+  `s × (A + D) + 1.2 × s × (n − 1)` points, where `A` and `D` are the font's ascent and descent per point of size
+  (A = {{INTER_ASCENT}}, D = {{INTER_DESCENT}}): a two-line stamp at the default 7 points takes {{TWO_LINE_HEIGHT}}
+  points. At the bottom the last line's descent may reach below the margin, but never below the page.
+- **Shrinking.** When the text does not fit in 3 lines at `size`, the size is lowered in steps of 0.25 point down to
+  4 points, to the largest size at which the whole text fits. When it does not fit even at 4 points, words are broken
+  too and the last line that fits ends with `…`: `report.truncated` is then `true`.
+- **Small pages.** A page narrower than its two side margins is used to its full width; a page too short for one
+  line at 4 points between its top and bottom margins is used to its full height.
+- **Colour.** The colour is given as RGB. When the file claims PDF/A and its output intent is grey or CMYK, the
+  stamp is drawn in that space instead, so that the claim stays true: grey as `0.299 R + 0.587 G + 0.114 B`, CMYK
+  with `K = 1 − max(R, G, B)`. The default grey is then `0.35` grey or `0 0 0 0.65` CMYK.
+
+**What is not blocked, and is reported or documented instead:**
+
+- **Signed files.** The signed revision is not touched, so its signature still covers what it covered. Readers will
+  say that the document was changed after signing. `report.signed` says that the file had a signature.
+- **Certified files.** A file certified with "no changes allowed" (`/DocMDP` with `/P 1`) is stamped too;
+  `report.certifiedNoChanges` says so. Readers may then say that the certification no longer holds.
+- **Active content.** Scripts, forms, links and layers are kept as they are. `report.activeContent` lists the kinds
+  found, as `inspect` counts them.
+- **No background.** The stamp is drawn without a box behind it, over whatever is at that place on the page, and an
+  annotation drawn over that place (a form field, for example) can cover it.
+- **Readers that stop early.** The stamp is drawn after the page's own content. A reader that stops reading a page
+  at an error in that content (an image it cannot decode, for example) does not reach the stamp on that page, as it
+  does not reach the rest of the page's own content.
+
+### The result
+
+`StampResult` is `{ bytes, report }`. `report` (`StampReport`):
+
+| Field | |
+| --- | --- |
+| `pages` | the pages stamped |
+| `lines` | the lines of the stamp, 1 to 3 (the most on any page, when pages of different sizes needed different breaks) |
+| `truncated` | whether the text was cut with `…` on some page |
+| `replaced` | the characters drawn as `?` (with `missingGlyph: 'replace'`), each once, in the order they first appear |
+| `repaired` | whether the file needed repair to be read; it was then written again whole after its own bytes |
+| `encrypted` | whether the file is encrypted (it opened without a password) |
+| `signed` | whether the file has a signature: `/Perms`, or a signature field with a value |
+| `certifiedNoChanges` | whether the file is certified with no changes allowed (`/DocMDP`, `/P 1`) |
+| `activeContent` | the kinds of [`ActiveKind`](#inspection) the file holds, in the order of that type |
+| `pdfaClaim` | whether the file claims PDF/A; the stamp keeps a valid file valid (embedded font, no transparency, colour in the output intent's space) |
 
 ### `StampLimits` and `defaultStampLimits`
 
@@ -556,7 +661,89 @@ instead of 2 000) and `maxAddedBytes`:
 
 | Limit | Default | What it bounds |
 | --- | --- | --- |
-| `maxAddedBytes` | 5 000 000 | The output is at most the input's length plus 1,024 bytes per page plus `maxAddedBytes`. A file that had to be repaired to be read is written again whole after its own bytes: for it the output is at most twice the input's length plus 1,024 bytes per page plus `maxAddedBytes`. Beyond that: `LIMIT_EXCEEDED` with `limit: 'maxAddedBytes'`. |
+| `maxAddedBytes` | 5 000 000 | The output is at most the input's length plus 1,024 bytes per page plus `maxAddedBytes`. A file that had to be repaired to be read is written again whole after its own bytes: for it the output is at most twice the input's length plus 1,024 bytes per page plus `maxAddedBytes`. Beyond that: `LIMIT_EXCEEDED` with `limit: 'maxAddedBytes'`, as soon as the writing passes it. |
+
+`defaultStampLimits` is a frozen object with the defaults of both. The work runs in short steps, as for the other
+calls, and `timeoutMs` and `signal` bound the whole call.
+
+### Errors of `stamp`
+
+Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED`,
+`INVALID_ARGUMENT`), and:
+
+- `MISSING_GLYPH` with `details.codePoint`, for a character without a glyph when `missingGlyph` is `'refuse'`;
+- `DAMAGED` with `details.reason` `'page contents that cannot be ended'` or `'page contents that leave more graphics
+  states unbalanced than can be wrapped'`, for a page the wrapping cannot hold;
+- `LIMIT_EXCEEDED` with `details.limit` `'maxAddedBytes'`.
+
+## `imageToPdf(bytes, options?): Promise<Uint8Array>`
+
+Lays a JPEG or PNG image on one page and returns the PDF file.
+
+```ts
+import { imageToPdf, stamp } from '@inkvero/pdf-tools';
+
+const pdf = await imageToPdf(photo); // A4 portrait, 36-point margins
+const { bytes } = await stamp(pdf, { text: 'Received 2026-12-22', missingGlyph: 'replace' });
+```
+
+- `bytes`: a `Uint8Array` (a `Buffer` is one) holding the image. It is copied first.
+- `options` (`ImageToPdfOptions`, optional, a plain object; an unknown key is `INVALID_ARGUMENT`):
+  - `page?: 'A4' | [number, number]`: `'A4'` (595.28 by 841.89 points, portrait; the default), or width and height
+    in points, each 72 to 14 400.
+  - `margin?: number`: points left free at each edge of the page, 0 to 144; default 36.
+  - `limits?: Partial<ImageLimits>`, `signal?: AbortSignal`, `timeoutMs?: number`: see
+    [`ImageLimits`](#imagelimits-and-defaultimagelimits).
+
+**Layout.** The image is shown upright, as its EXIF orientation (1 to 8) says, at one point per pixel. When it is
+larger than the room inside the margins it is scaled down to fit, keeping its proportions; it is never scaled up. It
+is centred across the page, and its top edge is `margin` points below the top of the page.
+
+**The file.** `%PDF-1.7`, one page, the image as an XObject, a classic cross-reference table, no metadata, no date and
+no identifier: the same input and options give the same bytes.
+
+**Accepted images.** The form is fixed; everything else is `IMAGE_INVALID`:
+
+- **JPEG**: baseline or progressive Huffman coding, 8 bits, 1, 3 or 4 components, one frame. Its markers are
+  checked and its coded data scanned to the end, then it is stored as it is (`/DCTDecode`), without being decoded.
+  An Adobe marker's colour transform and the inverted CMYK of Adobe files are honoured. The EXIF orientation is
+  read from the first image's tags only; a missing or unreadable EXIF block means orientation 1.
+- **PNG**: every colour type and bit depth PNG defines, interlaced or not, with a palette, a colour key (`tRNS`) or an
+  alpha channel. Every chunk's checksum is checked, an unknown critical chunk is refused, other ancillary chunks are
+  skipped, and anything after `IEND` is ignored. A grey, RGB or palette image without transparency and not
+  interlaced is stored with its data as it is (Flate with the PNG predictors), after the data was inflated once and
+  checked; a colour key becomes a `/Mask`. An image with alpha, a palette with `tRNS`, or an interlaced image is
+  decoded and written again with Flate, the alpha as a soft mask. The orientation is read from an `eXIf` chunk.
+
+### `ImageLimits` and `defaultImageLimits`
+
+| Limit | Default | What it bounds |
+| --- | --- | --- |
+| `maxBytes` | 50 000 000 | the input's length, checked before anything is read |
+| `maxPixels` | 100 000 000 | width × height |
+| `maxWidth` | 20 000 | width in pixels |
+| `maxHeight` | 20 000 | height in pixels |
+| `maxDecodedBytes` | 400 000 000 | the bytes a PNG's data decodes to (its filtered rows, all passes of an interlaced image), checked before any of it is decoded; inflating stops as soon as it runs past |
+| `timeoutMs` | 30 000 | time for the whole call, in milliseconds |
+
+The sizes are checked as soon as the image's header is read. Past a limit: `LIMIT_EXCEEDED` with `details.limit`
+naming it. `defaultImageLimits` is a frozen object with these values.
+
+### Errors of `imageToPdf`
+
+`IMAGE_INVALID` with `details.reason`:
+
+| `reason` | |
+| --- | --- |
+| `format` | neither a JPEG nor a PNG |
+| `jpeg-markers` | the JPEG's structure is broken |
+| `jpeg-kind` | a JPEG outside the accepted kinds (arithmetic coding, 12 bits, lossless, hierarchical, 2 components) |
+| `png-chunks` | the PNG's chunks are broken or out of order, or one is unknown and critical |
+| `png-crc` | a chunk's checksum is wrong |
+| `png-kind` | a colour type and bit depth PNG does not define, or an unknown method |
+| `png-data` | the image data does not decode to the rows the header announces |
+
+and `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED` and `INVALID_ARGUMENT` as for the other calls.
 
 ## `PdfDoc`
 
@@ -1140,6 +1327,7 @@ class PdfToolsError extends Error {
 | `INVALID_ARGUMENT` | `path`, for example `'options.limits.maxPages'` |
 | `NOT_MERGEABLE` | `reason` (fixed words, see [`merge`](#errors-of-merge)), `input`, sometimes `key` |
 | `MISSING_GLYPH` | `codePoint`: the first character of the stamp text that the stamp's font has no glyph for. The text is first put in NFC, soft hyphens (U+00AD) are removed, and DŽ (U+01C4) is drawn as D and Ž, so text extracted from the stamp gives those two letters. |
+| `IMAGE_INVALID` | `reason`: `'format'`, `'jpeg-markers'`, `'jpeg-kind'`, `'png-chunks'`, `'png-crc'`, `'png-kind'` or `'png-data'` (see [`imageToPdf`](#errors-of-imagetopdf)) |
 | `INTERNAL` | `reason`: the class name of the error that was caught |
 
 Errors of `merge` about one input also have `input`, the input counted from 0.
