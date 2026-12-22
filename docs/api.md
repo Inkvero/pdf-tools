@@ -537,6 +537,14 @@ interface Merger {
 `merge(inputs, options)` with two inputs or more gives the bytes, the claim and the report of a merger given the same
 inputs in order and finished.
 
+## `stamp(bytes, options): Promise<StampResult>`
+
+Draws one line of text on every page and returns the file with an incremental update after its own bytes.
+
+The stamp is drawn after the page's own content. A reader that stops reading a page at an error in that content (an
+image it cannot decode, for example) does not reach the stamp on that page, as it does not reach the rest of the
+page's own content.
+
 ## `PdfDoc`
 
 | Member | |
