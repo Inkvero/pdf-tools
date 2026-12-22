@@ -251,16 +251,37 @@ export const closeStream = (wrap: ContentsWrap): string =>
 
 // ---- the new version of a page ----------------------------------------------------------------------------------
 
-/** `v` with every direct string made plain (decrypted with `holder`'s key in an encrypted file). */
-function plain(reader: Reader, v: PdfValue, holder: Definition | undefined): PdfValue {
+/** Says, once every 1,024 calls, that a step is due: copies of a page's dictionaries give one that often. */
+const stepEvery = (): (() => boolean) => {
+  let n = 0;
+  return () => (++n & 1023) === 0;
+};
+
+/** `v` with every direct string made plain (decrypted with `holder`'s key in an encrypted file), with a step when `due`. */
+function* plain(reader: Reader, v: PdfValue, holder: Definition | undefined, due: () => boolean): Generator<void, PdfValue, void> {
   if (!reader.security) return v;
+  if (due()) yield;
   if (v instanceof PdfString) {
     const bytes = stringBytes(reader, v, holder);
     return new PdfString(() => bytes, undefined, bytes.length);
   }
-  if (Array.isArray(v)) return v.map((x) => plain(reader, x, holder));
-  if (v instanceof PdfDict && !v.stream) return new PdfDict(v.entries.map(([k, x]) => [k, plain(reader, x, holder)] as [string, PdfValue]));
+  if (Array.isArray(v)) {
+    const out: PdfValue[] = [];
+    for (const x of v) out.push(yield* plain(reader, x, holder, due));
+    return out;
+  }
+  if (v instanceof PdfDict && !v.stream) return new PdfDict(yield* plainEntries(reader, v.entries, holder, due));
   return v;
+}
+
+/** Entries with their values made plain, with a step when `due` (also for a file that is not encrypted). */
+function* plainEntries(reader: Reader, entries: readonly [string, PdfValue][], holder: Definition | undefined, due: () => boolean): Generator<void, [string, PdfValue][], void> {
+  const out: [string, PdfValue][] = [];
+  for (const [k, x] of entries) {
+    if (due()) yield;
+    out.push([k, yield* plain(reader, x, holder, due)]);
+  }
+  return out;
 }
 
 /** The definition that holds a node's direct values: the node's own object, or that of the nearest object above. */
@@ -270,10 +291,19 @@ function holderOf(reader: Reader, node: PageNode | undefined): Definition | unde
 }
 
 /** The name of the stamp's font in /Font: /IvStamp, or /IvStamp1, /IvStamp2... when that is taken. */
-export function fontNameFor(fonts: PdfDict | undefined): string {
-  const taken = new Set((fonts?.entries ?? []).map(([k]) => k));
+export function* fontNameFor(fonts: PdfDict | undefined): Generator<void, string, void> {
+  const due = stepEvery();
+  const taken = new Set<string>();
+  for (const [k] of fonts?.entries ?? []) {
+    if (due()) yield;
+    taken.add(k);
+  }
   if (!taken.has('IvStamp')) return 'IvStamp';
-  for (let i = 1; ; i += 1) if (!taken.has(`IvStamp${i}`)) return `IvStamp${i}`;
+  // At most one more name to try than /Font has entries.
+  for (let i = 1; ; i += 1) {
+    if (due()) yield;
+    if (!taken.has(`IvStamp${i}`)) return `IvStamp${i}`;
+  }
 }
 
 /** Whether the page has /Contents (an empty array counts: it is kept, wrapped). */
@@ -294,48 +324,57 @@ function resourcesOf(reader: Reader, page: StampPage): { resDict: PdfDict | unde
 }
 
 /** The name the stamp's font takes in the page's new /Font. */
-export const fontNameOf = (reader: Reader, page: StampPage): string => fontNameFor(resourcesOf(reader, page).fonts);
+export function* fontNameOf(reader: Reader, page: StampPage): Generator<void, string, void> {
+  return yield* fontNameFor(resourcesOf(reader, page).fonts);
+}
 
 /**
  * The new version of a page: every key of the page in force kept, except /Contents (wrapped, the stamp after) and
  * /Resources (a new direct dictionary with the stamp's font); inherited boxes and rotation written on it, and the
- * media box readers default to when it has none. Strings are held plain.
+ * media box readers default to when it has none. Strings are held plain. A step every 1,024 entries or values copied.
  */
-export function pageVersion(reader: Reader, page: StampPage, parts: { open: PdfRef; close: PdfRef; stamp: PdfRef; font: PdfRef }, geometry: PageGeometry | undefined): { dict: PdfDict; fontName: string } {
+export function* pageVersion(reader: Reader, page: StampPage, parts: { open: PdfRef; close: PdfRef; stamp: PdfRef; font: PdfRef }, geometry: PageGeometry | undefined): Generator<void, { dict: PdfDict; fontName: string }, void> {
+  const due = stepEvery();
   const node = page.node;
   const own = node.node;
   const ownHolder = holderOf(reader, node);
-  const entries: [string, PdfValue][] = [];
-  for (const [k, v] of own.entries) {
-    if (k === 'Contents' || k === 'Resources') continue;
-    if (k === 'MediaBox' && !geometry) continue; // an unusable box is replaced below
-    entries.push([k, plain(reader, v, ownHolder)]);
-  }
+  const kept = own.entries.filter(([k]) => k !== 'Contents' && k !== 'Resources' && !(k === 'MediaBox' && !geometry)); // an unusable box is replaced below
+  const entries = yield* plainEntries(reader, kept, ownHolder, due);
   for (const key of ['MediaBox', 'CropBox', 'Rotate'] as const) {
     if (own.has(key) || (key === 'MediaBox' && !geometry)) continue;
     const found = inherited(node, key);
-    if (found) entries.push([key, plain(reader, found.value, holderOf(reader, found.on))]);
+    if (found) entries.push([key, yield* plain(reader, found.value, holderOf(reader, found.on), due)]);
   }
   if (!geometry) entries.push(['MediaBox', [...DEFAULT_MEDIA_BOX]]);
 
   // Resources: those in force, copied shallowly, /Font copied shallowly with the stamp's font.
   const { resDict, resHolder, fonts, fontHolder } = resourcesOf(reader, page);
-  const fontName = fontNameFor(fonts);
-  const fontEntries: [string, PdfValue][] = (fonts?.entries ?? []).map(([k, v]) => [k, plain(reader, v, fontHolder)]);
+  const fontName = yield* fontNameFor(fonts);
+  const fontEntries = yield* plainEntries(reader, fonts?.entries ?? [], fontHolder, due);
   fontEntries.push([fontName, parts.font]);
-  const resEntries: [string, PdfValue][] = (resDict?.entries ?? []).filter(([k]) => k !== 'Font').map(([k, v]) => [k, plain(reader, v, resHolder)]);
+  const resEntries = yield* plainEntries(reader, (resDict?.entries ?? []).filter(([k]) => k !== 'Font'), resHolder, due);
   resEntries.push(['Font', new PdfDict(fontEntries)]);
   entries.push(['Resources', new PdfDict(resEntries)]);
 
-  const originals = contentsOf(reader, own.get('Contents')).map((v) => plain(reader, v, ownHolder));
+  const originals: PdfValue[] = [];
+  for (const v of contentsOf(reader, own.get('Contents'))) originals.push(yield* plain(reader, v, ownHolder, due));
   entries.push(['Contents', hasContents(page) ? [parts.open, ...originals, parts.close, parts.stamp] : [parts.stamp]]);
   return { dict: new PdfDict(entries), fontName };
 }
 
 /** The new version of the node holding direct pages: its /Kids with each direct page replaced by its version. */
-export function nodeVersion(reader: Reader, parent: PageNode, versions: ReadonlyMap<number, PdfDict>): PdfDict {
+export function* nodeVersion(reader: Reader, parent: PageNode, versions: ReadonlyMap<number, PdfDict>): Generator<void, PdfDict, void> {
+  const due = stepEvery();
   const holder = holderOf(reader, parent);
   const kids = reader.resolve(parent.node.get('Kids'));
-  const list = Array.isArray(kids) ? kids.map((k, i) => versions.get(i) ?? plain(reader, k, holder)) : [];
-  return new PdfDict(parent.node.entries.map(([k, v]) => [k, k === 'Kids' ? list : plain(reader, v, holder)] as [string, PdfValue]));
+  const list: PdfValue[] = [];
+  if (Array.isArray(kids)) {
+    for (let i = 0; i < kids.length; i += 1) {
+      if (due()) yield;
+      list.push(versions.get(i) ?? (yield* plain(reader, kids[i], holder, due)));
+    }
+  }
+  const entries: [string, PdfValue][] = [];
+  for (const [k, v] of parent.node.entries) entries.push([k, k === 'Kids' ? list : yield* plain(reader, v, holder, due)]);
+  return new PdfDict(entries);
 }

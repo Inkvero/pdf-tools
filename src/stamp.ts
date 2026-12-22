@@ -76,7 +76,7 @@ export function* stampSteps(snapshot: StampSnapshot, work: Work): Generator<void
     const found = geometryOf(reader, page);
     const geometry = found ?? { media: [...DEFAULT_MEDIA_BOX] as [number, number, number, number], crop: undefined, rotate: 0, userUnit: 1 };
     const wrap = yield* walkContents(reader, page, work);
-    const fontName = fontNameOf(reader, page);
+    const fontName = yield* fontNameOf(reader, page);
     const layout = layoutStamp(geometry, shaped, font, { position: snapshot.position, size: snapshot.size, margin: snapshot.margin, colour }, fontName);
     for (const g of layout.gids) gids.add(g);
     lines = Math.max(lines, layout.lines);
@@ -117,14 +117,14 @@ export function* stampSteps(snapshot: StampSnapshot, work: Work): Generator<void
   for (const p of planned) {
     work.checkpoint();
     yield;
-    const { dict } = pageVersion(reader, p.page, { open: openRefs[p.open] ?? stampRefs[p.stamp], close: closeRefs[p.close] ?? stampRefs[p.stamp], stamp: stampRefs[p.stamp], font: type0 }, p.geometry);
+    const { dict } = yield* pageVersion(reader, p.page, { open: openRefs[p.open] ?? stampRefs[p.stamp], close: closeRefs[p.close] ?? stampRefs[p.stamp], stamp: stampRefs[p.stamp], font: type0 }, p.geometry);
     if (p.page.direct) {
       let entry = nodes.get(p.page.direct.parent);
       if (!entry) nodes.set(p.page.direct.parent, (entry = { parent: p.page, kids: new Map() }));
       entry.kids.set(p.page.direct.index, dict);
     } else objects.push({ num: p.page.num, gen: p.page.gen, value: dict });
   }
-  for (const [num, { parent, kids }] of nodes) objects.push({ num, gen: parent.gen, value: nodeVersion(reader, parent.node.up!, kids) });
+  for (const [num, { parent, kids }] of nodes) objects.push({ num, gen: parent.gen, value: yield* nodeVersion(reader, parent.node.up!, kids) });
 
   // The output may be the input plus 1,024 bytes a page plus maxAddedBytes; a file written again whole (one the
   // reading repaired) may be twice the input plus the same. The writing stops as soon as it would add more.
