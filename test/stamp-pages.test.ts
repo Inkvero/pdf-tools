@@ -271,6 +271,22 @@ test('unbalanced q/Q and an open text object: the stamp is drawn where it belong
   }
 });
 
+test('the output cap: input + 1,024 bytes a page + maxAddedBytes, twice the input for a file the reading repaired', async () => {
+  // Many distinct letters, so that the font alone takes more than the allowance per page.
+  const text = 'The quick brown fox jumps over the lazy dog · ÄÖÜ äöü ß · Ayşe Yılmaz · Đorđe Čolić · 0123456789';
+  for (const [name, repaired] of [['xref-table', false], ['stream-length', true]] as const) {
+    const input = stampCase(name);
+    const { bytes, report } = await stamp(input, { text });
+    expect(report.repaired, name).toBe(repaired);
+    // The smallest maxAddedBytes that lets this output through.
+    const least = bytes.length - (repaired ? 2 : 1) * input.length - 1024 * report.pages;
+    expect(least, name).toBeGreaterThan(0);
+    expect(Buffer.compare((await stamp(input, { text, limits: { maxAddedBytes: least } })).bytes, bytes), name).toBe(0);
+    const e = await expectCode(stamp(input, { text, limits: { maxAddedBytes: least - 1 } }), 'LIMIT_EXCEEDED');
+    expect(e.details.limit, name).toBe('maxAddedBytes');
+  }
+});
+
 test('the report says what was done and what the file holds', async () => {
   const { report } = await stamp(stampCase('xref-table'), { text: 'x' });
   expect(report).toEqual({
