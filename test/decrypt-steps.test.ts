@@ -131,11 +131,20 @@ describe('RC4 decryption of a stream, in steps', () => {
     const title = letters(4 * MiB);
     const make = (info: boolean): Uint8Array =>
       doc({ objects: [{ num: 5, body: `<< /Title {{${title}}} >>` }], trailer: info ? '/Info 5 0 R' : '', encrypt: { user: '', owner: 'owner', method: 'rc4-128' } });
+    // (With the clock held still, so that the rest of the reading gives the same steps for both.)
     const steps = (bytes: Uint8Array): number => {
-      const snapshot = readArguments(bytes, {});
-      return run(analyse(snapshot, new Work(snapshot.limits, undefined))).steps;
+      const spy = vi.spyOn(performance, 'now').mockImplementation(() => 1_000);
+      try {
+        const snapshot = readArguments(bytes, {});
+        return run(analyse(snapshot, new Work(snapshot.limits, undefined))).steps;
+      } finally {
+        spy.mockRestore();
+      }
     };
-    expect(steps(make(true))).toBeGreaterThanOrEqual(steps(make(false)) + 64 + 3);
+    // The encrypted title is written as a hex string of 8 MiB: decoded 64 KB at a time, 127 steps; then decrypted,
+    // 3 steps.
+    const decoded = (2 * title.length) / (64 * 1024) - 1;
+    expect(steps(make(true))).toBeGreaterThanOrEqual(steps(make(false)) + decoded + 3);
     expect((await open(make(true))).readMetadata().info.Title).toBe(title);
   });
 
