@@ -875,8 +875,14 @@ export class Lexer {
       this.pos = i + 1;
       return { k: CMD, v: String.fromCharCode(ch), start, end: i + 1 };
     }
+    // Its extent, with the time limit checked every SCAN_CHECK bytes, as for a long name or number.
     let j = i + 1;
-    while (j < b.length && CLASS[b[j]] === 0) j += 1;
+    for (;;) {
+      const stop = Math.min(b.length, j + SCAN_CHECK);
+      while (j < stop && CLASS[b[j]] === 0) j += 1;
+      if (j < stop || j >= b.length) break;
+      this.work.checkpoint();
+    }
     if (!this.qpdf && b.subarray(i, j).includes(0x0b)) this.ambiguous = true;
     if (j - i > MAX_KEYWORD) odd.flag = true;
     this.pos = j;
