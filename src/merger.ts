@@ -668,6 +668,9 @@ export class Merger {
     // What the input brings to the PDF/A decision, and the claims besides PDF/A it makes.
     findings.claims = yield* readClaims(analysis, work);
     const lang = readLang(reader, catalog);
+    // (The /Lang is decoded at once: a step of its own, apart from the profile's decoding.)
+    work.checkpoint();
+    yield;
     let facts = this.pdfaOption === 'keep' ? yield* readPdfaFacts(reader, analysis, catalog, work) : NO_FACTS;
     // What the copy of the output intent finds is noted apart, and kept only when the intent is.
     const intentFindings = new Findings();
