@@ -4,19 +4,20 @@
 // The checks a merge makes of what a page reaches, made in steps: the same value and the same findings as the checks
 // made at once, with a step after every 4,096 values looked at; the same first fault in a file with two; and the merge
 // of a page whose resources refer to large arrays gives the bytes and the report it gave before the checks were made in
-// steps. The inputs are made in code.
+// steps. The checks of the whole input give steps too, counted by the entries they look at: the name trees of the
+// catalog, each looked into once however many entries of /Names lead to it. The inputs are made in code.
 
 import { createHash } from 'node:crypto';
-import { analyse, readPages, type PageNode, type Reading } from '../src/document.ts';
-import { createMerger, merge } from '../src/index.ts';
-import { checkDocument, Findings, InputRules } from '../src/mergeable.ts';
+import { analyse, readPages, type Analysis, type PageNode, type Reading } from '../src/document.ts';
+import { createMerger, defaultLimits, merge, PdfToolsError, type MergeDrop, type MergeResult } from '../src/index.ts';
+import { checkDocument, Findings, InputRules, type Inheritance } from '../src/mergeable.ts';
 import { readArguments } from '../src/options.ts';
 import type { Reader } from '../src/reader.ts';
 import { PdfDict, PdfRef, type PdfValue } from '../src/values.ts';
 import { drive, Work } from '../src/work.ts';
 import { buildPdf, type PdfObject } from './support/build.ts';
 import { expectCode } from './support/tools.ts';
-import { LETTER } from './support/shop.ts';
+import { LETTER, shop } from './support/shop.ts';
 
 /** `bytes` read as a merge reads an input: the reader and the pages. */
 async function read(bytes: Uint8Array): Promise<{ reader: Reader; leaves: PageNode[] }> {
@@ -199,3 +200,92 @@ const PINNED = {
   },
   merger: 'ebd268b62b7266e0e22d9329dabcaec3123b3d80f4a5cb1e0eb5803b462a5c43',
 };
+
+/** `bytes` read as a merge reads an input, up to its checks of the whole input: what `checkDocument` takes. */
+async function opened(bytes: Uint8Array): Promise<{ reader: Reader; analysis: Analysis; catalog: PdfDict; leaves: PageNode[]; regular: boolean; work: Work }> {
+  const snapshot = readArguments(bytes, {});
+  const work = new Work(snapshot.limits, undefined);
+  const reading: Partial<Reading> = {};
+  const analysis = await drive(analyse(snapshot, work, reading), work);
+  const { reader, catalog } = reading as Reading;
+  const leaves: PageNode[] = [];
+  const { regular } = await drive(readPages(reader, catalog, 0, leaves), work);
+  return { reader, analysis, catalog, leaves, regular, work };
+}
+
+/** The checks of the whole input that a merge makes of `o`, run to the end: their value and how many steps they gave. */
+const checked = (o: Awaited<ReturnType<typeof opened>>): { value: { findings: Findings; inherited: Inheritance }; steps: number } =>
+  run(checkDocument(o.reader, o.analysis, o.catalog, o.leaves, o.regular, o.work));
+
+/** `n` entries `/<prefix><i> <value>`. */
+const entries = (n: number, prefix: string, value: string): string => Array.from({ length: n }, (_, i) => `/${prefix}${i} ${value}`).join(' ');
+
+const sha256 = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex');
+
+/**
+ * A made-up shop's invoice whose catalog's /Names is object `names`: object 5 holds 20,000 entries that all lead to
+ * the tree of object 6 (20,000 entries more, then /Names with one entry), object 7 one entry that leads there.
+ */
+const namedInvoice = (names: 5 | 7): Uint8Array =>
+  shop({
+    catalog: `/Names ${names} 0 R`,
+    objects: [
+      { num: 5, body: `<< ${entries(20_000, 'Tree', '6 0 R')} >>` },
+      { num: 6, body: `<< ${entries(20_000, 'K', '0')} /Names [(terms) 8 0 R] >>` },
+      { num: 7, body: '<< /Tree0 6 0 R >>' },
+      { num: 8, body: '<< /Item 1 >>' },
+    ],
+  });
+
+/** A registration form whose catalog's /Names is one dictionary of 99,990 entries, each a reference to that dictionary itself (1.4 MB). */
+const selfNamedForm = (): Uint8Array =>
+  shop({
+    catalog: '/Names 5 0 R',
+    content: 'BT /F1 12 Tf 72 760 Td (Registration form) Tj ET\n',
+    objects: [{ num: 5, body: `<< ${entries(99_990, 'T', '5 0 R')} >>` }],
+  });
+
+describe('the checks of the whole input, in steps', () => {
+  it('look into a name tree once however many entries of /Names lead to it, with a step after every 4,096 entries', async () => {
+    const check = async (names: 5 | 7): Promise<{ dropped: MergeDrop[]; steps: number; looks: number }> => {
+      const o = await opened(namedInvoice(names));
+      // The looks into the tree's /Kids and /Names.
+      const tree = o.reader.resolve(new PdfRef(6, 0)) as PdfDict;
+      const get = tree.get.bind(tree);
+      let looks = 0;
+      tree.get = (key: string): PdfValue | undefined => {
+        if (key === 'Kids' || key === 'Names') looks += 1;
+        return get(key);
+      };
+      const { value, steps } = checked(o);
+      return { dropped: value.findings.dropped(), steps, looks };
+    };
+    const many = await check(5);
+    const one = await check(7);
+    expect(many.dropped).toEqual([{ kind: 'name-trees', reason: 'document-level', count: 1 }]);
+    expect(one.dropped).toEqual(many.dropped);
+    expect(many.looks).toBe(2);
+    expect(one.looks).toBe(2);
+    // The two files hold the same objects: only the 20,000 entries of /Names make the steps.
+    expect(many.steps).toBeGreaterThanOrEqual(one.steps + 4);
+  });
+
+  it('end a merge whose /Names is one dictionary of 99,990 entries that each lead back to it within the default time limit', async () => {
+    // Each entry used to look through the whole dictionary twice in one step: about 30 s before the time limit was seen.
+    const started = performance.now();
+    let merged: MergeResult | undefined;
+    try {
+      merged = await merge([LETTER, selfNamedForm(), LETTER]);
+    } catch (error) {
+      expect(error).toBeInstanceOf(PdfToolsError);
+      expect((error as PdfToolsError).code).toBe('TIMEOUT');
+    }
+    // Within the time limit and one step (with room for a loaded machine).
+    expect(performance.now() - started).toBeLessThan(defaultLimits.timeoutMs + 1_000);
+    if (merged !== undefined) {
+      // As 0.4.0 merged it without a time limit.
+      expect(sha256(merged.bytes)).toBe('a8912287013b5e2b467184c1ff5f30c9224867358e66aea82ce0c83b566471b3');
+      expect(merged.report.inputs.map((i) => i.dropped)).toEqual([[], [], []]);
+    }
+  }, 20_000);
+});

@@ -262,10 +262,8 @@ export function streamData(reader: Reader, dict: PdfDict): Uint8Array {
   return rest === 0 ? data : data.subarray(0, value);
 }
 
-/** Whether a name tree (a node of `/Names`) lists nothing: no `/Kids`, and `/Names` absent or empty. */
-function emptyTree(reader: Reader, v: PdfValue): boolean {
-  const t = reader.resolve(v);
-  if (!(t instanceof PdfDict)) return t === null;
+/** Whether the root of a name tree (an entry of `/Names`, resolved) lists nothing: no `/Kids`, and `/Names` absent or empty. */
+function emptyTree(reader: Reader, t: PdfDict): boolean {
   const kids = reader.resolve(t.get('Kids'));
   const names = reader.resolve(t.get('Names'));
   return (kids === null || (Array.isArray(kids) && kids.length === 0)) && (names === null || (Array.isArray(names) && names.length === 0));
@@ -367,6 +365,27 @@ function quarterTurns(reader: Reader, given: Given): boolean {
   return typeof value === 'number' && Number.isSafeInteger(value) && value % 90 === 0;
 }
 
+/** Entries the checks of the whole input look at between two steps (a dictionary looked into counts as all of its entries). */
+const LOOK_STEP = 4096;
+
+/**
+ * Counts the entries a check of the whole input looks at, for its steps: `due(n)`, called before `n` more are looked
+ * at, is true (after a checkpoint) when they would take the count since the last step past LOOK_STEP, and the step then
+ * comes before them. So a step looks at LOOK_STEP entries at most, or at one larger dictionary alone.
+ */
+function looks(work: Work): (n: number) => boolean {
+  let looked = 0;
+  return (n: number): boolean => {
+    const due = looked > 0 && looked + n > LOOK_STEP;
+    if (due) {
+      work.checkpoint();
+      looked = 0;
+    }
+    looked += n;
+    return due;
+  };
+}
+
 /**
  * Checks the document as a whole, before its pages are copied, and finds what is left out of it: encryption,
  * damage, signatures, active content, the catalog's entries, the Info dictionary, that there are pages, and each
@@ -438,9 +457,26 @@ export function* checkDocument(
     if (key === 'Names') {
       if (!(v instanceof PdfDict)) continue;
       const kinds = new Set<MergeDropKind>();
+      // Each tree's root is looked into once, however many entries lead to it; a step after every LOOK_STEP entries.
+      const empty = new Map<PdfDict, boolean>();
+      const due = looks(work);
       for (const [tree, t] of v.entries) {
-        if (tree === 'Type' || emptyTree(reader, t)) continue;
-        kinds.add(NAME_TREES.get(tree) ?? 'name-trees');
+        if (due(1)) yield;
+        if (tree === 'Type') continue;
+        const root = reader.resolve(t);
+        let none: boolean;
+        if (root instanceof PdfDict) {
+          let known = empty.get(root);
+          if (known === undefined) {
+            if (due(root.entries.length)) yield;
+            known = emptyTree(reader, root);
+            empty.set(root, known);
+          }
+          none = known;
+        } else {
+          none = root === null;
+        }
+        if (!none) kinds.add(NAME_TREES.get(tree) ?? 'name-trees');
       }
       for (const kind of kinds) findings.add(kind, 'document-level');
     } else if (key === 'OpenAction') {
