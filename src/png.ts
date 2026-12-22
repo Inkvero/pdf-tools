@@ -50,9 +50,14 @@ const CRC_TABLE = (() => {
   return t;
 })();
 
-function crc32(b: Uint8Array, from: number, to: number): number {
+/** The CRC-32 of `b` from `from` to `to`, in pieces of `PIECE` bytes with a turn of the event loop between them. */
+async function crc32(b: Uint8Array, from: number, to: number, pace: Pace): Promise<number> {
   let c = 0xffffffff;
-  for (let i = from; i < to; i += 1) c = CRC_TABLE[(c ^ b[i]) & 255] ^ (c >>> 8);
+  for (let start = from; start < to; start += PIECE) {
+    const end = Math.min(to, start + PIECE);
+    for (let i = start; i < end; i += 1) c = CRC_TABLE[(c ^ b[i]) & 255] ^ (c >>> 8);
+    await pace.tick();
+  }
   return (c ^ 0xffffffff) >>> 0;
 }
 
@@ -132,7 +137,7 @@ async function readChunks(bytes: Uint8Array, limits: ImageLimits, pace: Pace): P
     for (let i = 4; i < 8; i += 1) if (!isLetter(bytes[at + i])) throw imageInvalid('png-chunks');
     const type = typeOf(bytes, at + 4);
     const data = bytes.subarray(at + 8, at + 8 + length);
-    if (crc32(bytes, at + 4, at + 8 + length) !== u32(bytes, at + 8 + length)) throw imageInvalid('png-crc');
+    if ((await crc32(bytes, at + 4, at + 8 + length, pace)) !== u32(bytes, at + 8 + length)) throw imageInvalid('png-crc');
     at += 12 + length;
     if (!header) {
       if (type !== 'IHDR' || length !== 13) throw imageInvalid('png-chunks');

@@ -109,9 +109,10 @@ const widthOf = (n: number): number => {
  * The file with the update after it: the input's bytes as they are, an end of line if they do not end in one, the
  * objects (for the `full` form every object in force first), the cross-reference section and the trailer. `crypt`
  * encrypts the strings and streams of the new objects (and of objects taken out of object streams) for an encrypted
- * file. A step after every object and every 1,024 entries; a value that cannot be written is `DAMAGED`.
+ * file. A step after every object and every 1,024 entries; a value that cannot be written is `DAMAGED`. `cap`: the most
+ * bytes the update may add after the input; `cap.error` is thrown as soon as more are written, before any further object.
  */
-export function* writeUpdate(reader: Reader, plan: UpdatePlan, objects: readonly NewObject[], crypt: ObjectCrypt | undefined, work: Work): Generator<void, Uint8Array, void> {
+export function* writeUpdate(reader: Reader, plan: UpdatePlan, objects: readonly NewObject[], crypt: ObjectCrypt | undefined, work: Work, cap?: { bytes: number; error: () => PdfToolsError }): Generator<void, Uint8Array, void> {
   // New objects of an encrypted file, and objects taken out of its object streams, must be encrypted.
   if (reader.security && !crypt) throw new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason: 'crypt' });
   const input = reader.bytes;
@@ -139,6 +140,7 @@ export function* writeUpdate(reader: Reader, plan: UpdatePlan, objects: readonly
       yield* writeValueSteps(w, value, refText, due);
       w.text('\nendobj\n');
     }
+    if (cap && w.length > cap.bytes) throw cap.error();
     yield* step();
   }
 
@@ -244,6 +246,7 @@ export function* writeUpdate(reader: Reader, plan: UpdatePlan, objects: readonly
     w.raw(data);
     w.text(`\nendstream\nendobj\nstartxref\n${at}\n%%EOF\n`);
   }
+  if (cap && w.length > cap.bytes) throw cap.error();
   yield* step();
   const out = new Uint8Array(base + w.length);
   out.set(input, 0);

@@ -363,3 +363,53 @@ export function untilIend(file: Uint8Array): Uint8Array {
   const i = Buffer.from(file).lastIndexOf(Buffer.from('IEND'));
   return file.subarray(0, i + 8);
 }
+
+/** A PNG chunk built from typed arrays, for large data. */
+function chunkBytes(type: string, data: Uint8Array): Uint8Array {
+  const head = new Uint8Array([...u32be(data.length), ...bytesOf(type)]);
+  let c = 0xffffffff;
+  for (let i = 4; i < 8; i += 1) c = CRC_TABLE[(c ^ head[i]) & 255] ^ (c >>> 8);
+  for (let i = 0; i < data.length; i += 1) c = CRC_TABLE[(c ^ data[i]) & 255] ^ (c >>> 8);
+  return new Uint8Array(Buffer.concat([head, data, new Uint8Array(u32be((c ^ 0xffffffff) >>> 0))]));
+}
+
+/**
+ * A large 8-bit RGBA PNG (`w` by `h`, interlaced or not) of smooth ramps with some noise, its rows filtered with Sub,
+ * built with typed arrays (for the timing tests).
+ */
+export function bigRgbaPng(w: number, h: number, interlace = false): Uint8Array {
+  const passes = interlace ? ADAM7 : ([[0, 0, 1, 1]] as const);
+  let size = 0;
+  for (const [x0, y0, dx, dy] of passes) {
+    const pw = Math.ceil((w - x0) / dx);
+    const ph = Math.ceil((h - y0) / dy);
+    if (pw > 0 && ph > 0) size += ph * (1 + 4 * pw);
+  }
+  const raw = new Uint8Array(size);
+  let at = 0;
+  let noise = 12345;
+  for (const [x0, y0, dx, dy] of passes) {
+    const pw = Math.ceil((w - x0) / dx);
+    const ph = Math.ceil((h - y0) / dy);
+    if (pw <= 0 || ph <= 0) continue;
+    for (let py = 0; py < ph; py += 1) {
+      const y = y0 + py * dy;
+      raw[at++] = 1; // Sub
+      let last = [0, 0, 0, 0];
+      for (let px = 0; px < pw; px += 1) {
+        const x = x0 + px * dx;
+        noise = (noise * 1103515245 + 12345) & 0x7fffffff;
+        const px4 = [(x * 255) / w + (noise & 7), (y * 255) / h, 128 + (noise & 15), 255 - (y * 128) / h].map((v) => Math.round(v) & 255);
+        for (let c = 0; c < 4; c += 1) raw[at++] = (px4[c] - last[c]) & 255;
+        last = px4;
+      }
+    }
+  }
+  const ihdr = new Uint8Array([...u32be(w), ...u32be(h), 8, 6, 0, 0, interlace ? 1 : 0]);
+  return new Uint8Array(Buffer.concat([new Uint8Array(PNG_SIGNATURE), chunkBytes('IHDR', ihdr), chunkBytes('IDAT', new Uint8Array(deflateSync(raw, { level: 1 }))), chunkBytes('IEND', new Uint8Array(0))]));
+}
+
+/** A large baseline JPEG (`w` by `h`) of the gradient, for the timing tests. */
+export async function bigJpeg(w: number, h: number): Promise<Uint8Array> {
+  return new Uint8Array(await sharp(gradient(w, h), { raw: { width: w, height: h, channels: 3 } }).jpeg({ quality: 90 }).toBuffer());
+}

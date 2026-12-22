@@ -346,11 +346,14 @@ export function readStampArguments(bytes: unknown, options: unknown): StampSnaps
   if (!POSITIONS.includes(position as StampPosition)) throw invalid('options.position', `must be one of ${POSITIONS.join(', ')}`);
   const sizeIn = read('options.size', () => o.size);
   const size = sizeIn === undefined ? 7 : numberIn('options.size', sizeIn, 4, 24);
-  const colorIn = read('options.color', () => (Array.isArray(o.color) ? Array.from(o.color as unknown[]) : o.color));
+  const colorIn = read('options.color', () => {
+    const v = o.color;
+    return Array.isArray(v) ? Array.from(v as unknown[]) : v;
+  });
   let color: readonly [number, number, number] = [0.35, 0.35, 0.35];
   if (colorIn !== undefined) {
     if (!Array.isArray(colorIn) || colorIn.length !== 3) throw invalid('options.color', 'must be an array of three numbers from 0 to 1');
-    color = Object.freeze(colorIn.map((c, i) => numberIn(`options.color[${i}]`, c, 0, 1))) as unknown as readonly [number, number, number];
+    color = Object.freeze(colorIn.map((c) => numberIn('options.color', c, 0, 1))) as unknown as readonly [number, number, number];
   }
   const marginIn = read('options.margin', () => o.margin);
   const margin = marginIn === undefined ? undefined : numberIn('options.margin', marginIn, 0, 144);
@@ -396,7 +399,10 @@ export interface ImageSnapshot {
 /** Reads and checks the arguments of `imageToPdf`: the options first, then the input (copied). */
 export function readImageArguments(bytes: unknown, options: unknown): ImageSnapshot {
   const o = readOptions(options, IMAGE_KEYS) ?? {};
-  const pageIn = read('options.page', () => (Array.isArray(o.page) ? Array.from(o.page as unknown[]) : o.page));
+  const pageIn = read('options.page', () => {
+    const v = o.page;
+    return Array.isArray(v) ? Array.from(v as unknown[]) : v;
+  });
   let page: readonly [number, number] = A4;
   if (pageIn !== undefined && pageIn !== 'A4') {
     if (!Array.isArray(pageIn) || pageIn.length !== 2) throw invalid('options.page', "must be 'A4' or [width, height] in points");
