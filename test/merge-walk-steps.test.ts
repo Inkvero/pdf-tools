@@ -5,14 +5,16 @@
 // made at once, with a step after every 4,096 values looked at; the same first fault in a file with two; and the merge
 // of a page whose resources refer to large arrays gives the bytes and the report it gave before the checks were made in
 // steps. The checks of the whole input give steps too, counted by the entries they look at: the name trees of the
-// catalog, each looked into once however many entries of /Names lead to it. The inputs are made in code.
+// catalog, each looked into once however many entries of /Names lead to it. The definitions of an object stream are
+// looked through once, however many of its objects the pages reach. The inputs are made in code.
 
 import { createHash } from 'node:crypto';
+import { copyInput } from '../src/copy.ts';
 import { analyse, readPages, type Analysis, type PageNode, type Reading } from '../src/document.ts';
 import { createMerger, defaultLimits, merge, PdfToolsError, type MergeDrop, type MergeResult } from '../src/index.ts';
-import { checkDocument, Findings, InputRules, type Inheritance } from '../src/mergeable.ts';
+import { checkDocument, Findings, InputRules, PAGE_DROPS, type Inheritance } from '../src/mergeable.ts';
 import { readArguments } from '../src/options.ts';
-import type { Reader } from '../src/reader.ts';
+import type { Definition, Reader } from '../src/reader.ts';
 import { PdfDict, PdfRef, type PdfValue } from '../src/values.ts';
 import { drive, Work } from '../src/work.ts';
 import { buildPdf, type PdfObject } from './support/build.ts';
@@ -245,7 +247,84 @@ const selfNamedForm = (): Uint8Array =>
     objects: [{ num: 5, body: `<< ${entries(99_990, 'T', '5 0 R')} >>` }],
   });
 
+/**
+ * A made-up shop's invoice whose page reaches objects of one object stream, number 6: `annots` annotations through
+ * its /Annots, `rows` dictionaries through its resources, and the `/Length` of each of `lengths` streams its resources
+ * refer to. `before` definitions of number 6 come first in the file, replaced by the object stream.
+ */
+function streamedInvoice(before: number, o: { annots?: number; rows?: number; lengths?: number }): Uint8Array {
+  const { annots = 0, rows = 0, lengths = 0 } = o;
+  const annotNums = Array.from({ length: annots }, (_, i) => 200 + i);
+  const rowNums = Array.from({ length: rows }, (_, i) => 200 + annots + i);
+  const lengthNums = Array.from({ length: lengths }, (_, i) => 200 + annots + rows + i);
+  const refs = (nums: number[]): string => nums.map((n) => `${n} 0 R`).join(' ');
+  const data = (i: number): string => `Row ${i} of the price list\n`;
+  return shop({
+    page: annots > 0 ? `/Annots [${refs(annotNums)}]` : '',
+    resources: `/Properties << /Rows [${refs(rowNums)}] /Data [${refs(lengthNums.map((_, i) => 1000 + i))}] >>`,
+    objects: [
+      ...Array.from({ length: before }, () => ({ num: 6, body: '0' })),
+      ...lengthNums.map((n, i) => ({ num: 1000 + i, dict: '', stream: data(i), length: `${n} 0 R` })),
+    ],
+    objectStreams: [
+      {
+        num: 6,
+        members: [
+          ...annotNums.map((num) => ({ num, body: '<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] >>' })),
+          ...rowNums.map((num, i) => ({ num, body: `<< /Item ${i} >>` })),
+          ...lengthNums.map((num, i) => ({ num, body: `${data(i).length}` })),
+        ],
+      },
+    ],
+  });
+}
+
+/** The definitions the copy of `bytes`'s pages looks through, in all: the lengths of the lists `definitionsOf` gives it. */
+async function definitionsLooked(bytes: Uint8Array): Promise<{ looked: number; definitions: number }> {
+  const o = await opened(bytes);
+  const { findings, inherited } = checked(o).value;
+  const { reader } = o;
+  const definitionsOf = reader.definitionsOf.bind(reader);
+  let looked = 0;
+  reader.definitionsOf = (num: number): Definition[] => {
+    const list = definitionsOf(num);
+    looked += list.length;
+    return list;
+  };
+  const copied = run(
+    copyInput(reader, o.work, o.catalog, o.leaves, { count: 0, find: () => undefined }, {
+      padToEven: false,
+      pageDrops: PAGE_DROPS,
+      rules: new InputRules(reader, o.leaves, findings),
+      objects: { room: 2_000_000, limit: 2_000_000 },
+      bytes: { room: 500_000_000, limit: 500_000_000 },
+      inherited,
+    }),
+  );
+  expect(copied.value.pages.length).toBe(1);
+  return { looked, definitions: reader.defs.length };
+}
+
 describe('the checks of the whole input, in steps', () => {
+  it('look through the definitions of an object stream once, however many of its objects the pages reach', async () => {
+    // 2,000 definitions of number 6, then the object stream 6, whose 600 objects the page reaches: 250 annotations,
+    // 250 dictionaries its resources refer to, and the lengths of 100 streams they refer to. Each object's check, and
+    // each stream's length, used to look through all 2,001 again.
+    const bytes = streamedInvoice(2_000, { annots: 250, rows: 250, lengths: 100 });
+    const { looked, definitions } = await definitionsLooked(bytes);
+    expect(looked).toBeLessThanOrEqual(2 * definitions);
+    // The bytes and the report 0.4.0 gave.
+    const merged = await merge([LETTER, bytes, LETTER]);
+    expect(sha256(merged.bytes)).toBe('dee7da45b76592a9885e176661ed7235c1ccfea5f31a5e39c99da3228bdf28e9');
+    expect(merged.report.inputs[1]).toEqual({ pages: 1, padded: false, unchanged: false, dropped: [], attachments: [], replacedDefinitions: 2_000, claims: [] });
+  });
+
+  it('look through the definitions of an object stream once for 4,096 annotations in it after 100,000 definitions of its number', async () => {
+    // One step of the copy used to look through 100,001 definitions for each of the 4,096 annotations it met.
+    const { looked, definitions } = await definitionsLooked(streamedInvoice(100_000, { annots: 4_096 }));
+    expect(looked).toBeLessThanOrEqual(2 * definitions);
+  });
+
   it('look into a name tree once however many entries of /Names lead to it, with a step after every 4,096 entries', async () => {
     const check = async (names: 5 | 7): Promise<{ dropped: MergeDrop[]; steps: number; looks: number }> => {
       const o = await opened(namedInvoice(names));

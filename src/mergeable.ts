@@ -205,14 +205,20 @@ function repeatedKey(d: PdfDict): boolean {
  * Whether a definition has one reading only: it can be decoded, its syntax is read alike by every reader, no
  * reader reads its syntax otherwise, and (for an object in an object stream) the same holds for that stream.
  * Further readings with another stream length are left to `streamData`, which takes the length in force.
+ *
+ * With `passed`, the look through the definitions of a number, which depends on the number alone, is made once for
+ * each number: `passed` holds the numbers whose definitions were looked through and found to have one reading, and
+ * those passed here are added. (Many objects of one object stream share its number.)
  */
-export function checkDefinition(reader: Reader, d: Definition): void {
+export function checkDefinition(reader: Reader, d: Definition, passed?: Set<number>): void {
   for (let def: Definition | undefined = d; def; def = def.container) {
     if (def.undecodable) throw damaged('undecodable object');
     if (def.irregular) throw damaged('irregular syntax');
+    if (passed?.has(def.num)) continue;
     for (const other of reader.definitionsOf(def.num)) {
       if (other.alternateOf !== undefined && (other.syntax || other.irregular)) throw damaged('more than one reading');
     }
+    passed?.add(def.num);
   }
 }
 
@@ -243,9 +249,9 @@ export function resolveChecked(reader: Reader, v: PdfValue | undefined): { value
 /**
  * The data a stream's `/Length` gives: a whole number written in the dictionary, which must be the data's length,
  * or a reference to a whole number, after which the data may hold one end of line before `endstream` (left out
- * here). Any other `/Length` gives data whose extent readers find differently.
+ * here). Any other `/Length` gives data whose extent readers find differently. `passed` as `checkDefinition` takes it.
  */
-export function streamData(reader: Reader, dict: PdfDict): Uint8Array {
+export function streamData(reader: Reader, dict: PdfDict, passed?: Set<number>): Uint8Array {
   const { data } = dict.stream!;
   const declared = dict.get('Length');
   if (typeof declared === 'number') {
@@ -254,7 +260,7 @@ export function streamData(reader: Reader, dict: PdfDict): Uint8Array {
   }
   if (!(declared instanceof PdfRef)) throw damaged('stream length');
   const { value, definition } = resolveChecked(reader, declared);
-  if (definition !== undefined) checkDefinition(reader, definition);
+  if (definition !== undefined) checkDefinition(reader, definition, passed);
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > data.length) throw damaged('stream length');
   const rest = data.length - value;
   const endOfLine = (rest === 1 && (data[value] === 0x0a || data[value] === 0x0d)) || (rest === 2 && data[value] === 0x0d && data[value + 1] === 0x0a);
@@ -637,6 +643,8 @@ export class InputRules {
   private readonly findings: Findings;
   /** Values the checks in steps have looked at since their last step. */
   private looked = 0;
+  /** The numbers whose definitions were looked through (see `checkDefinition`): each once, for objects and stream lengths alike. */
+  private readonly passed = new Set<number>();
 
   constructor(reader: Reader, leaves: readonly PageNode[], findings: Findings) {
     this.reader = reader;
@@ -651,7 +659,7 @@ export class InputRules {
 
   /** Each definition the copy reaches, before its value is used. */
   definition(d: Definition): void {
-    checkDefinition(this.reader, d);
+    checkDefinition(this.reader, d, this.passed);
   }
 
   /** A reference to the catalog or to a page tree node above the pages: refused. */
@@ -681,7 +689,7 @@ export class InputRules {
 
   /** A stream's data, as the `/Length` in force gives it. */
   data(dict: PdfDict): Uint8Array {
-    return streamData(this.reader, dict);
+    return streamData(this.reader, dict, this.passed);
   }
 
   private value(v: PdfValue): PdfValue {
