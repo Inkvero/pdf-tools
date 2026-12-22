@@ -1619,7 +1619,8 @@ export class Lexer {
   /**
    * The data of a stream whose dictionary just ended: pdf.js Parser.makeStream. Read in steps, a keyword the read
    * stops in ends before the next part of the stream is read (one in the token after the stream ends where the
-   * reading tests after each value); read at once, no keyword stops.
+   * reading tests after each value), and the search for the ends of stream data gives way (endsSteps); read at once,
+   * no keyword stops.
    */
   private *streamSteps(d: PdfDict): Generator<void, void, void> {
     const b = this.bytes;
@@ -1658,6 +1659,8 @@ export class Lexer {
       }
     }
     if (length < 0) {
+      // (A lexer the reader has given no ends to finds them here, as the one for object stream data does.)
+      if (this.endstreams === undefined) yield* this.endsSteps();
       const at = this.endstreamAt(start);
       if (at === undefined) {
         // pdf.js: "Missing endstream command". Keep the dictionary; the data is unknown.
@@ -1685,17 +1688,25 @@ export class Lexer {
 
   /**
    * The next end of stream data from `from`, as pdf.js finds it (#findStreamLength): `end` followed by
-   * `stream`, or by `steam` or `strea` and then SP, HT, CR or LF.
+   * `stream`, or by `steam` or `strea` and then SP, HT, CR or LF. (The ends are known: see endsSteps.)
    */
   private endstreamAt(from: number): { offset: number } | undefined {
-    if (!this.endstreams) {
-      // (A lexer the reader has given no ends to searches here, as the one for object stream data does.)
-      const ends: number[] = [];
-      for (const steps = streamEnds(this.bytes, ends); !steps.next().done; ) this.work.checkpoint();
-      this.endstreams = ends;
-    }
-    const at = firstAtLeast(this.endstreams, from);
+    const at = firstAtLeast(this.endstreams ?? [], from);
     return at === undefined ? undefined : { offset: at };
+  }
+
+  /**
+   * The ends of stream data in this buffer, when the reader has given none: found by streamEnds, with a checkpoint
+   * and a step after each part of its search (one window of the data, or ENDS_PER_STEP spellings of an end looked
+   * at). Read at once, the steps are run to the end, with the same checkpoints.
+   */
+  private *endsSteps(): Generator<void, void, void> {
+    const ends: number[] = [];
+    for (const steps = streamEnds(this.bytes, ends); !steps.next().done; ) {
+      this.work.checkpoint();
+      yield;
+    }
+    this.endstreams = ends;
   }
 
   /** The ends of stream data in this buffer, found by the caller (the reader finds them while it gives way). */
