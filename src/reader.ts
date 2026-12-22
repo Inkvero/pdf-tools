@@ -1687,9 +1687,9 @@ export class Reader {
 
   /**
    * Opens the security handler of an encrypted file. Without a password only the empty password is tried.
-   * Returns null for a file that is not encrypted.
+   * Returns null for a file that is not encrypted. A step of the reading (see openSecurity).
    */
-  openEncryption(password: string | undefined): { revision: number; userPassword: boolean } | null {
+  *openEncryption(password: string | undefined): Generator<void, { revision: number; userPassword: boolean } | null, void> {
     const encValue = this.trailer.Encrypt;
     if (encValue === undefined || encValue === null) return null;
     let enc: PdfValue | undefined = encValue;
@@ -1703,14 +1703,16 @@ export class Reader {
     if (!(enc instanceof PdfDict)) throw damaged('the encryption dictionary is missing');
     const ids = this.resolve(this.trailer.ID);
     const first = Array.isArray(ids) ? this.resolve(ids[0]) : undefined;
-    const id0 = first instanceof PdfString ? first.bytes() : new Uint8Array(0);
+    // (Decoded in steps, as every hash over it is made: its length is the file's.)
+    const id0 = first instanceof PdfString ? yield* first.bytesSteps() : new Uint8Array(0);
     const resolve = (v: PdfValue | undefined): PdfValue => this.resolve(v);
     const revision = revisionOf(enc, resolve);
-    const empty = openSecurity(enc, id0, '', resolve);
+    const checkpoint = (): void => this.work.checkpoint();
+    const empty = yield* openSecurity(enc, id0, '', resolve, checkpoint);
     let handler = empty;
     if (password !== undefined && password !== '') {
       // A password that does not fit is refused, unless the file opens without one (owner password only).
-      handler = openSecurity(enc, id0, password, resolve) ?? empty;
+      handler = (yield* openSecurity(enc, id0, password, resolve, checkpoint)) ?? empty;
       if (!handler) throw new PdfToolsError('WRONG_PASSWORD', 'the password does not open the file', { revision });
     }
     if (!handler) throw new PdfToolsError('ENCRYPTED', 'the file needs a password', { revision });

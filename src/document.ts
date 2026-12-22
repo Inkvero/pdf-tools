@@ -326,7 +326,7 @@ export interface Reading {
 export function* analyse(snapshot: OptionsSnapshot, work: Work, reading?: Partial<Reading>): Generator<void, Analysis, void> {
   const { reader, version: headerVersion } = yield* readStructure(snapshot.bytes, work);
   // Encryption, before any object stream is read.
-  const encrypted = reader.openEncryption(snapshot.password);
+  const encrypted = yield* reader.openEncryption(snapshot.password);
   // 3. Object streams.
   yield* reader.readObjectStreams();
 

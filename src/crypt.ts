@@ -25,7 +25,34 @@ export interface SecurityHandler {
 const concat = (...parts: Uint8Array[]): Uint8Array => new Uint8Array(Buffer.concat(parts));
 const equal = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
 const md5 = (data: Uint8Array): Uint8Array => new Uint8Array(createHash('md5').update(data).digest());
-const sha = (alg: 'sha256' | 'sha384' | 'sha512', ...parts: Uint8Array[]): Uint8Array => {
+
+/** Bytes hashed between two steps of `md5Steps`. */
+const HASH_STEP = 1 << 20;
+
+/**
+ * The MD5 of `parts` one after another, as `md5` of them joined gives it, in steps: HASH_STEP bytes at a time, with a
+ * checkpoint and a step between two. (For the trailer's /ID, whose length the file decides.)
+ */
+export function* md5Steps(parts: Uint8Array[], checkpoint: () => void): Generator<void, Uint8Array, void> {
+  const h = createHash('md5');
+  let fed = 0;
+  for (const part of parts) {
+    for (let at = 0; at < part.length; ) {
+      if (fed === HASH_STEP) {
+        checkpoint();
+        yield;
+        fed = 0;
+      }
+      const n = Math.min(part.length - at, HASH_STEP - fed);
+      h.update(part.subarray(at, at + n));
+      at += n;
+      fed += n;
+    }
+  }
+  return new Uint8Array(h.digest());
+}
+
+const sha =(alg: 'sha256' | 'sha384' | 'sha512', ...parts: Uint8Array[]): Uint8Array => {
   const h = createHash(alg);
   for (const p of parts) h.update(p);
   return new Uint8Array(h.digest());
@@ -137,19 +164,22 @@ function passwordBytes(pw: string, revision: number): Uint8Array {
   return Uint8Array.from([...pw.slice(0, 64)].slice(0, 32), (c) => PDFDOC[c] ?? (c.charCodeAt(0) < 256 ? c.charCodeAt(0) : 0x3f));
 }
 
-/** Algorithm 2: the file key from a user password (R2 to R4). `n` is the key length in bytes. */
-function legacyFileKey(pw: Uint8Array, o: Uint8Array, p: number, id0: Uint8Array, r: number, n: number, encryptMetadata: boolean): Uint8Array {
+/**
+ * Algorithm 2: the file key from a user password (R2 to R4). `n` is the key length in bytes. A step of the reading:
+ * the hash over the trailer's /ID is made in steps (see `md5Steps`), with `checkpoint` called between two.
+ */
+function* legacyFileKey(pw: Uint8Array, o: Uint8Array, p: number, id0: Uint8Array, r: number, n: number, encryptMetadata: boolean, checkpoint: () => void): Generator<void, Uint8Array, void> {
   const pb = new Uint8Array(4);
   new DataView(pb.buffer).setInt32(0, p, true);
-  let h = md5(concat(padPassword(pw), o.subarray(0, 32), pb, id0, r >= 4 && !encryptMetadata ? new Uint8Array([255, 255, 255, 255]) : new Uint8Array(0)));
+  let h = yield* md5Steps([padPassword(pw), o.subarray(0, 32), pb, id0, r >= 4 && !encryptMetadata ? new Uint8Array([255, 255, 255, 255]) : new Uint8Array(0)], checkpoint);
   if (r >= 3) for (let i = 0; i < 50; i += 1) h = md5(h.subarray(0, n));
   return h.slice(0, r === 2 ? 5 : n);
 }
 
-/** Algorithms 4 and 5: the /U value for a file key (R2: 32 bytes; R3 and later: the 16 bytes compared). */
-function legacyU(key: Uint8Array, r: number, id0: Uint8Array): Uint8Array {
+/** Algorithms 4 and 5: the /U value for a file key (R2: 32 bytes; R3 and later: the 16 bytes compared). In steps, as `legacyFileKey`. */
+function* legacyU(key: Uint8Array, r: number, id0: Uint8Array, checkpoint: () => void): Generator<void, Uint8Array, void> {
   if (r === 2) return rc4(key, PASSWORD_PAD);
-  let x = rc4(key, md5(concat(PASSWORD_PAD, id0)));
+  let x = rc4(key, yield* md5Steps([PASSWORD_PAD, id0], checkpoint));
   for (let i = 1; i <= 19; i += 1) x = rc4(xorKey(key, i), x);
   return x;
 }
@@ -218,9 +248,10 @@ export const revisionOf = (enc: PdfDict, resolve: (v: PdfValue | undefined) => P
 
 /**
  * Opens the standard security handler with `password`; null when the password does not fit. Throws
- * `UNSUPPORTED_SECURITY` for certificate security and for revisions or methods it does not read.
+ * `UNSUPPORTED_SECURITY` for certificate security and for revisions or methods it does not read. A step of the
+ * reading: the hashes over the trailer's /ID (`id0`) are made in steps, with `checkpoint` called between two.
  */
-export function openSecurity(enc: PdfDict, id0: Uint8Array, password: string, resolve: (v: PdfValue | undefined) => PdfValue): SecurityHandler | null {
+export function* openSecurity(enc: PdfDict, id0: Uint8Array, password: string, resolve: (v: PdfValue | undefined) => PdfValue, checkpoint: () => void): Generator<void, SecurityHandler | null, void> {
   const filter = nameOf(resolve(enc.get('Filter')));
   const r = numOf(resolve(enc.get('R'))) ?? 0;
   if (filter !== 'Standard') {
@@ -271,12 +302,12 @@ export function openSecurity(enc: PdfDict, id0: Uint8Array, password: string, re
     }
     if (strings === 'aes128' || streams === 'aes128') bits = 128;
     const n = Math.max(5, Math.min(16, Math.floor(bits / 8)));
-    const tryUser = (upw: Uint8Array): Uint8Array | null => {
-      const k = legacyFileKey(upw, o, p, id0, r, n, encryptMetadata);
-      const check = legacyU(k, r, id0);
+    const tryUser = function* (upw: Uint8Array): Generator<void, Uint8Array | null, void> {
+      const k = yield* legacyFileKey(upw, o, p, id0, r, n, encryptMetadata, checkpoint);
+      const check = yield* legacyU(k, r, id0, checkpoint);
       return equal(check, u.subarray(0, check.length === 32 ? 32 : 16)) ? k : null;
     };
-    key = tryUser(pw) ?? tryUser(userFromOwner(pw, o, r, n));
+    key = (yield* tryUser(pw)) ?? (yield* tryUser(userFromOwner(pw, o, r, n)));
   }
   return key && { revision: r, key, strings, streams, embeddedFiles, filters, encryptMetadata };
 }

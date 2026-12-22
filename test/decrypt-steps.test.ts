@@ -64,7 +64,7 @@ const rc4Xmp = (text: string): Uint8Array =>
 async function opened(bytes: Uint8Array, num: number): Promise<{ reader: Reader; dict: PdfDict; d: NonNullable<ReturnType<Reader['inForce']>> }> {
   const work = new Work(DEFAULT_LIMITS, undefined);
   const { reader } = await drive(readStructure(bytes, work), work);
-  reader.openEncryption(undefined);
+  run(reader.openEncryption(undefined));
   const d = reader.inForce(num);
   if (!d || !(d.value instanceof PdfDict)) throw new Error('no such stream');
   return { reader, dict: d.value, d };

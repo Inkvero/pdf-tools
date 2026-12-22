@@ -123,9 +123,11 @@ export function rc4(key: Uint8Array, data: Uint8Array): Uint8Array {
 export const rc4ObjectKey = (key: Uint8Array, num: number, gen: number): Uint8Array =>
   md5(key, new Uint8Array([num & 255, (num >> 8) & 255, (num >> 16) & 255, gen & 255, (gen >> 8) & 255])).subarray(0, 16);
 
-/** Revision 3 (RC4 128-bit) with a user and an owner password: the file key is given back with the encryption. */
-export function rc4EncryptionFor(user: string, owner: string, objectNumber: number): Encryption & { key: Uint8Array } {
-  const id = new Uint8Array(randomBytes(16));
+/**
+ * Revision 3 (RC4 128-bit) with a user and an owner password: the file key is given back with the encryption. `id`:
+ * the first string of the trailer's /ID (16 random bytes unless given).
+ */
+export function rc4EncryptionFor(user: string, owner: string, objectNumber: number, id: Uint8Array = new Uint8Array(randomBytes(16))): Encryption & { key: Uint8Array } {
   // Algorithm 3: /O, the user password encrypted with a key made from the owner password.
   let h = md5(padded(owner));
   for (let i = 0; i < 50; i += 1) h = md5(h);
