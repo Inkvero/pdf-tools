@@ -96,6 +96,28 @@ describe('the checks of what a page reaches, in steps', () => {
     expect(inSteps.dropped()).toEqual(atOnce.dropped());
   });
 
+  it('give a step for each look into a large action that many link annotations share', async () => {
+    // 2,000 links of a made-up shop's catalogue to its first page, all through one go-to action of 20,000 entries more.
+    const links = 2_000;
+    const extra = Array.from({ length: 20_000 }, (_, i) => `/K${i} 0`).join(' ');
+    const bodies = [
+      `[${Array.from({ length: links }, () => '<</Type /Annot /Subtype /Link /A 11 0 R>>').join(' ')}]`,
+      `<< /S /GoTo /D [3 0 R /Fit] ${extra} >>`,
+    ];
+    const { reader, leaves } = await read(catalogue(bodies));
+    const value = reader.resolve(new PdfRef(10, 0));
+    const atOnce = new Findings();
+    const inSteps = new Findings();
+    const expected = new InputRules(reader, leaves, atOnce).object(value);
+    const stepped = run(new InputRules(reader, leaves, inSteps).objectSteps(value));
+    expect(stepped.value).toEqual(expected);
+    expect(stepped.value).toBe(value);
+    expect(inSteps.dropped()).toEqual(atOnce.dropped());
+    // Each link looks through the action four times: far more than a step's 4,096 values, so a step follows each link.
+    // Counted by the link's own entries alone, the array would give one step.
+    expect(stepped.steps).toBeGreaterThanOrEqual(links - 1);
+  });
+
   it('check a value nested 20,000 deep without running out of stack', async () => {
     const { reader, leaves } = await read(catalogue(['[1 2 3]']));
     // [[[…<< /Item 1 /AF [] >>…]]], built in memory: the checks leave /AF out, so every level is made anew.

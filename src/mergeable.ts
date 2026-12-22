@@ -766,6 +766,16 @@ export class InputRules {
     }
   }
 
+  /**
+   * `d`, a dictionary that a check looks through although the walk does not count it there (an annotation's action,
+   * an object of its own): the look is counted as all of its entries, so that many annotations that share one large
+   * action still give steps.
+   */
+  private scan(d: PdfDict): PdfDict {
+    this.looked += d.entries.length;
+    return d;
+  }
+
   /** An annotation's rules; the entries to leave out are added to `leave`. */
   private annotation(d: PdfDict, leave: Set<string>): void {
     const { reader } = this;
@@ -776,12 +786,12 @@ export class InputRules {
     if (d.has('A')) {
       if (!link) throw notMergeable('action');
       const a = reader.resolve(d.get('A'));
-      if (!(a instanceof PdfDict) || a.has('Next')) throw notMergeable('action');
-      const s = reader.resolve(a.get('S'));
+      if (!(a instanceof PdfDict) || this.scan(a).has('Next')) throw notMergeable('action');
+      const s = reader.resolve(this.scan(a).get('S'));
       if (isName(s, 'GoTo')) {
-        const dest = reader.resolve(a.get('D'));
+        const dest = reader.resolve(this.scan(a).get('D'));
         if (named(dest)) leave.add('A');
-        else if (!toPage(reader, this.pages, dest) || a.has('SD')) throw notMergeable('action');
+        else if (!toPage(reader, this.pages, dest) || this.scan(a).has('SD')) throw notMergeable('action');
       } else if (!isName(s, 'URI')) {
         throw notMergeable('action');
       }
