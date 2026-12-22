@@ -10,7 +10,7 @@
 // Helvetica, and a grey band at the bottom left, where a stamp lands by default.
 
 import { deflateSync } from 'node:zlib';
-import { appendUpdate, buildPdf, lastStartxref, latin1, text, type PdfObject } from './build.ts';
+import { appendUpdate, buildPdf, flate, lastStartxref, latin1, text, type PdfObject } from './build.ts';
 
 const W = 595;
 const H = 842;
@@ -150,6 +150,59 @@ const extraQ = (n: number): string => '\nQ'.repeat(n) + '\n';
 const crop = (rotate: number): Uint8Array =>
   table({ page: `${RES} /CropBox [37.5 20.25 560.75 801.5] /Rotate ${rotate}`, page2: `${RES} /CropBox [-10 -10 300.5 400] /Rotate ${rotate}` });
 
+
+/**
+ * Pages whose one Flate content stream ends with `Q` and no end of line, balanced, with `W n` clips and a
+ * `10 0 0 10 0 0 cm` scale inside q blocks, and a URI link annotation each.
+ */
+function clippedScaledPages(pages = 3): Uint8Array {
+  const objects: PdfObject[] = [{ num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' }, { num: 5, body: FONT }];
+  const kids: string[] = [];
+  for (let p = 0; p < pages; p += 1) {
+    const page = 10 + p * 3;
+    kids.push(`${page} 0 R`);
+    let c = `q 0.85 0.9 1 rg 0 0 ${W} ${H} re f Q\n`;
+    for (let i = 0; i < 11; i += 1) {
+      const y = 60 + i * 60;
+      c += `q 40 ${y} 500 50 re W n q 10 0 0 10 0 0 cm 0.${(i % 9) + 1} 0.4 0.6 rg 4 ${(y / 10).toFixed(1)} ${(30 + i).toFixed(1)} 4 re f Q Q\n`;
+    }
+    c += `q BT /F1 18 Tf 72 780 Td (Clipped and scaled page ${p + 1}) Tj ET Q\nq 0.7 0.7 0.7 rg 0 0 300 40 re f Q\nq 1 0 0 1 0 0 cm Q\nq Q\nq Q`;
+    objects.push(
+      { num: page, body: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] ${RES} /Contents ${page + 1} 0 R /Annots [${page + 2} 0 R] >>` },
+      { num: page + 1, dict: '/Filter /FlateDecode', stream: flate(c) },
+      { num: page + 2, body: '<< /Type /Annot /Subtype /Link /Rect [72 770 400 800] /Border [0 0 0] /A << /S /URI /URI (https://example.com/) >> >>' },
+    );
+  }
+  objects.push({ num: 2, body: `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${pages} >>` });
+  return buildPdf({ objects });
+}
+
+/** One page: /Rotate 90, a media box below the origin, a fractional crop box inside it, an image, 50 link annotations. */
+function rotatedNegativeCrop(): Uint8Array {
+  const media = [0, -3294.72, 2097.6, 0];
+  const box = [832.4405, -2906.9735, 1855.3674, -1697.2345];
+  const annots: string[] = [];
+  const objects: PdfObject[] = [
+    { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+    { num: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
+    { num: 5, body: FONT },
+    { num: 6, dict: '/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8', stream: new Uint8Array([200, 40, 40, 40, 200, 40, 40, 40, 200, 220, 220, 40]) },
+  ];
+  for (let i = 0; i < 50; i += 1) {
+    const x = box[0] + 20 + (i % 10) * 90;
+    const y = box[1] + 40 + Math.floor(i / 10) * 200;
+    annots.push(`${100 + i} 0 R`);
+    objects.push({ num: 100 + i, body: `<< /Type /Annot /Subtype /Link /Rect [${x} ${y} ${x + 60} ${y + 20}] /Border [0 0 0] /A << /S /URI /URI (https://example.com/${i}) >> >>` });
+  }
+  const c = `0.85 0.9 1 rg ${media[0]} ${media[1]} ${media[2]} ${-media[1]} re f\nq 600 400 0 0 ${box[0] + 200} ${box[1] + 300} cm /Im1 Do Q\n` +
+    `BT /F1 40 Tf 0 0 0 rg ${box[0] + 100} ${box[3] - 100} Td (Rotated page, negative origin) Tj ET\n0.7 0.7 0.7 rg ${box[0]} ${box[1]} 300 40 re f\n`;
+  objects.push(
+    { num: 3, body: `<< /Type /Page /Parent 2 0 R /MediaBox [${media.join(' ')}] /CropBox [${box.join(' ')}] /Rotate 90 /Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R >> >> /Contents 4 0 R /Annots [${annots.join(' ')}] >>` },
+    { num: 4, dict: '', stream: c },
+  );
+  return buildPdf({ objects });
+}
+
 const CASES = {
   // Section kinds
   'xref-table': () => table(),
@@ -196,6 +249,8 @@ const CASES = {
   'inherited-resources-and-boxes': () => table({ node: `/MediaBox [0 0 ${W} ${H}] /CropBox [10 10 585 832] /Rotate 90 ${RES}`, page: '' }),
   'shared-resources': () => table({ page: '/Resources 8 0 R', more: [{ num: 8, body: '<< /Font << /F1 5 0 R >> /ProcSet [/PDF /Text] >>' }] }),
   'user-unit': () => table({ page: `${RES} /UserUnit 2` }),
+  'clipped-scaled-no-eol': () => clippedScaledPages(),
+  'rotate-90-negative-crop': () => rotatedNegativeCrop(),
   // Pages not reachable by their own number
   'direct-page-in-kids': () => table({ kids: `[3 0 R << /Type /Page /Parent 2 0 R ${RES} /Contents 7 0 R >>]` }),
   'page-in-two-kids': () =>
