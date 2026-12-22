@@ -3,9 +3,10 @@
 
 import { analyse, endsAsPdf, type Analysis } from './document.ts';
 import { PdfToolsError, reported } from './errors.ts';
-import { DEFAULT_LIMITS, DEFAULT_MERGE_LIMITS, readArguments, readPageImageArguments } from './options.ts';
+import { DEFAULT_LIMITS, DEFAULT_MERGE_LIMITS, DEFAULT_STAMP_LIMITS, readArguments, readPageImageArguments, readStampArguments } from './options.ts';
 import { readImagePage } from './page-image.ts';
-import type { EmbeddedFiles, Inspection, Limits, MergeLimits, Metadata, OpenOptions, PageImage, PageImageOptions, PdfDoc } from './types.ts';
+import { stampSteps } from './stamp.ts';
+import type { EmbeddedFiles, Inspection, Limits, MergeLimits, Metadata, OpenOptions, PageImage, PageImageOptions, PdfDoc, StampLimits, StampOptions, StampResult } from './types.ts';
 import { drive, Work } from './work.ts';
 
 export { PdfToolsError } from './errors.ts';
@@ -40,6 +41,11 @@ export type {
   PageImageRefusal,
   PageSize,
   PdfDoc,
+  StampLimits,
+  StampOptions,
+  StampPosition,
+  StampReport,
+  StampResult,
   XmlCheck,
 } from './types.ts';
 
@@ -48,6 +54,9 @@ export const defaultLimits: Readonly<Limits> = DEFAULT_LIMITS;
 
 /** The default limits of a merged file (`merge`, `createMerger`). A frozen object. */
 export const defaultMergeLimits: Readonly<MergeLimits> = DEFAULT_MERGE_LIMITS;
+
+/** The default limits of `stamp`: those of reading, with `maxPages` 10 000, and `maxAddedBytes`. A frozen object. */
+export const defaultStampLimits: Readonly<Limits & StampLimits> = DEFAULT_STAMP_LIMITS;
 
 class OpenedDoc implements PdfDoc {
   readonly #analysis: Analysis;
@@ -114,6 +123,23 @@ export async function readPageImage(bytes: Uint8Array, options?: PageImageOption
   try {
     work.checkpoint();
     return await drive(readImagePage(snapshot, work), work);
+  } catch (error) {
+    throw reported(error);
+  }
+}
+
+/**
+ * Draws one line of text on every page and returns the file with an incremental update after its own bytes: each page
+ * gets a new version whose contents are the original's, wrapped, followed by the stamp. A file the reading had to
+ * repair is written again whole after its own bytes. Rejects with `PdfToolsError` as `open` does, and with
+ * `MISSING_GLYPH` for a character the bundled font cannot draw (unless `missingGlyph: 'replace'`).
+ */
+export async function stamp(bytes: Uint8Array, options: StampOptions): Promise<StampResult> {
+  const snapshot = readStampArguments(bytes, options);
+  const work = new Work(snapshot.limits, snapshot.signal);
+  try {
+    work.checkpoint();
+    return await drive(stampSteps(snapshot, work), work);
   } catch (error) {
     throw reported(error);
   }

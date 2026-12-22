@@ -1,7 +1,7 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import type { Limits, MergeLimits } from './types.ts';
+import type { Limits, MergeLimits, StampLimits } from './types.ts';
 
 export type PdfToolsErrorCode =
   /** The bytes are not a PDF: no `%PDF-` header in the first 1024 bytes. */
@@ -34,7 +34,7 @@ export type PdfToolsErrorCode =
  */
 export interface PdfToolsErrorDetails {
   /** The limit that was reached (`LIMIT_EXCEEDED`). */
-  limit?: keyof Limits | keyof MergeLimits;
+  limit?: keyof Limits | keyof MergeLimits | keyof StampLimits;
   /** The limit in force (`LIMIT_EXCEEDED`, `TIMEOUT`). */
   value?: number;
   /** A byte offset in the file, where one helps (`DAMAGED`). */
@@ -72,7 +72,7 @@ export class PdfToolsError extends Error {
 }
 
 /** A `LIMIT_EXCEEDED` error for `limit`. */
-export const limitError = (limit: keyof Limits | keyof MergeLimits, value: number, what: string): PdfToolsError =>
+export const limitError = (limit: keyof Limits | keyof MergeLimits | keyof StampLimits, value: number, what: string): PdfToolsError =>
   new PdfToolsError('LIMIT_EXCEEDED', `${what} (limit ${limit} = ${value})`, { limit, value });
 
 /** A `NOT_MERGEABLE` error with a reason from a fixed list, and the key refused when the library names it. */

@@ -11,6 +11,10 @@ import { fontObjects, glyphClosure, subsetFont } from '../src/font/subset.ts';
 import type { StreamBody } from '../src/update.ts';
 import { PdfDict, PdfName, PdfRef, PdfString, type PdfValue } from '../src/values.ts';
 import { WHITELIST } from '../src/font/whitelist.ts';
+import { stamp } from '../src/index.ts';
+import { buildPdf } from './support/build.ts';
+import { availableReaders, extractText } from './support/readers.ts';
+import { runOn } from './support/tools.ts';
 
 // Basic Latin, Latin-1 Supplement and Latin Extended-A without U+00AD and U+0149, the digraphs U+01C5 to U+01CC,
 // capital sharp s, and the punctuation: the code points Inter 4.1 has of the stamp's set.
@@ -186,9 +190,30 @@ test('font objects for the same glyphs are the same bytes', () => {
   expect(a).toEqual(b);
 });
 
-// Once stamp() exists: every whitelisted character drawn on one page of a generated PDF comes back exactly from
-// pdftotext and mutool, and pdffonts shows the font embedded, subset and with a ToUnicode map.
-test.todo('every whitelisted glyph extracts as its code point (poppler and mutool when present)');
+// Every whitelisted character drawn on one wide page comes back from every reader at hand, and pdffonts shows the
+// font embedded, subset and with a ToUnicode map.
+test('every whitelisted glyph extracts as its code point', { timeout: 60_000 }, async () => {
+  let all = '';
+  for (const [a, b] of WHITELIST) for (let c = a; c <= b; c += 1) all += String.fromCodePoint(c);
+  const page = buildPdf({
+    objects: [
+      { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+      { num: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 3000 100] >>' },
+      { num: 3, body: '<< /Type /Page /Parent 2 0 R /Resources << >> >>' },
+    ],
+  });
+  const { bytes } = await stamp(page, { text: all });
+  // White space is left out of the comparison: readers turn U+00A0 into a space and join runs of spaces.
+  const want = [...all].filter((c) => !/\s/u.test(c)).join('');
+  for (const tool of availableReaders()) {
+    const [got] = await extractText(tool, bytes);
+    expect([...got].filter((c) => !/\s/u.test(c)).join(''), tool).toBe(want);
+  }
+  if (availableReaders().includes('poppler')) {
+    const fonts = runOn('pdffonts', (f) => [f], bytes);
+    expect(fonts).toMatch(/Inter-Regular\s+CID TrueType\s+Identity-H\s+yes\s+yes\s+yes/);
+  }
+});
 
 test('a soft hyphen is never drawn and never an error', () => {
   for (const mode of ['refuse', 'replace'] as const) {

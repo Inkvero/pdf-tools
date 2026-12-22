@@ -1,0 +1,267 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+import { analyse, readPages, type PageNode, type Reading } from '../src/document.ts';
+import { open, PdfToolsError, stamp } from '../src/index.ts';
+import { readArguments } from '../src/options.ts';
+import { PdfDict, PdfName, PdfRef, type PdfValue } from '../src/values.ts';
+import { drive, Work } from '../src/work.ts';
+import { buildPdf } from './support/build.ts';
+import { availableReaders, darkPixels, extractText, render } from './support/readers.ts';
+import { STAMP_CASES, stampCase, type StampCaseName } from './support/stamp-cases.ts';
+import { expectCode } from './support/tools.ts';
+
+const T = 'Beleg · Ayşe Yılmaz · durch Đorđe Čolić · 2026-12-22';
+
+/** Cases whose contents cannot be ended cleanly: the stamp refuses them as DAMAGED. */
+const REFUSED: ReadonlySet<StampCaseName> = new Set(['open-inline-image']);
+
+/** `bytes` as the reading sees them: the reader, and each page (the version in force) in page order. */
+async function readBack(bytes: Uint8Array): Promise<{ reading: Reading; pages: PageNode[] }> {
+  const snapshot = readArguments(bytes, undefined);
+  const work = new Work(snapshot.limits, undefined);
+  const reading: Partial<Reading> = {};
+  await drive(analyse(snapshot, work, reading), work);
+  const leaves: PageNode[] = [];
+  await drive(readPages(reading.reader!, reading.catalog!, undefined, leaves), work);
+  return { reading: reading as Reading, pages: leaves };
+}
+
+const keysOf = (d: PdfDict): string[] => [...new Set(d.entries.map(([k]) => k))].sort();
+const refText = (v: PdfValue | undefined): string => (v instanceof PdfRef ? `${v.num} ${v.gen} R` : String(v));
+
+/** The decoded data of a stream given by reference (the stamp's streams are not compressed). */
+function streamText(reading: Reading, v: PdfValue | undefined): string {
+  const d = reading.reader.resolve(v);
+  if (!(d instanceof PdfDict) || !d.stream) throw new Error(`not a stream: ${refText(v)}`);
+  return Buffer.from(d.stream.data).toString('latin1');
+}
+
+/** A page's /Contents as written: reference texts, with the stamp's own streams named by role. */
+function contentsOf(reading: Reading, page: PdfDict, firstNew: number): string[] {
+  const c = reading.reader.resolve(page.get('Contents'));
+  const list = Array.isArray(c) ? c : [page.get('Contents')];
+  return list.map((v) => {
+    if (!(v instanceof PdfRef) || v.num < firstNew) return refText(v);
+    const s = streamText(reading, v);
+    if (/^\n(q ?)+\n$/.test(s)) return 'open';
+    if (/^\n(ET\n)?(Q ?)+\n$/.test(s)) return 'close';
+    return 'stamp';
+  });
+}
+
+/** The first new object number of the stamped file: one past the input's highest. */
+async function firstNewOf(input: Uint8Array): Promise<number> {
+  const { reading } = await readBack(input);
+  return reading.reader.highestObjectNumber() + 1;
+}
+
+test('every page carries the text, in every reader, for every generated case', { timeout: 300_000 }, async () => {
+  for (const name of STAMP_CASES) {
+    const input = stampCase(name);
+    let opened: Awaited<ReturnType<typeof open>> | undefined;
+    let openError: PdfToolsError | undefined;
+    try {
+      opened = await open(input);
+    } catch (error) {
+      openError = error as PdfToolsError;
+    }
+    if (openError) {
+      // A file open() refuses is refused the same way.
+      await expectCode(stamp(input, { text: T }), openError.code);
+      continue;
+    }
+    if (REFUSED.has(name)) {
+      await expectCode(stamp(input, { text: T }), 'DAMAGED');
+      continue;
+    }
+    const { bytes, report } = await stamp(input, { text: T });
+    expect(report.pages, name).toBe(opened!.pageCount);
+    for (const tool of availableReaders()) {
+      const pages = await extractText(tool, bytes);
+      expect(pages.length, `${name} ${tool}`).toBe(report.pages);
+      for (const p of pages) expect(p.replace(/\s+/g, ' '), `${name} ${tool}`).toContain(T);
+    }
+  }
+});
+
+test('the stamp is deterministic', async () => {
+  const input = stampCase('xref-table');
+  const a = await stamp(input, { text: T });
+  const b = await stamp(input, { text: T });
+  expect(Buffer.from(a.bytes).equals(Buffer.from(b.bytes))).toBe(true);
+  // The input's own bytes come first, unchanged.
+  expect(Buffer.from(a.bytes.subarray(0, input.length)).equals(Buffer.from(input))).toBe(true);
+});
+
+test('the page version keeps every other key, writes the inherited boxes and wraps the contents', async () => {
+  const input = stampCase('inherited-resources-and-boxes');
+  const before = await readBack(input);
+  const { bytes } = await stamp(input, { text: 'x' });
+  const after = await readBack(bytes);
+  const firstNew = await firstNewOf(input);
+  const page = after.pages[0].node;
+  expect(keysOf(page)).toEqual(expect.arrayContaining(keysOf(before.pages[0].node)));
+  expect(contentsOf(after.reading, page, firstNew)).toEqual(['open', '4 0 R', 'close', 'stamp']);
+  expect(page.get('MediaBox')).toEqual([0, 0, 595, 842]);
+  expect(page.get('CropBox')).toEqual([10, 10, 585, 832]);
+  expect(page.get('Rotate')).toBe(90);
+  expect(page.get('Resources')).toBeInstanceOf(PdfDict);
+  // The page keeps its number and generation; the node above it has no new version.
+  expect(after.pages[0].via).toEqual(before.pages[0].via);
+  expect(after.reading.reader.definitionsOf(2)).toHaveLength(1);
+});
+
+test('every stream the stamp writes starts and ends with an end of line', async () => {
+  for (const name of ['xref-table', 'extra-Q-2', 'open-BT', 'contents-array', 'no-contents', 'clipped-scaled-no-eol'] as const) {
+    const input = stampCase(name);
+    const firstNew = await firstNewOf(input);
+    const { reading, pages } = await readBack((await stamp(input, { text: T })).bytes);
+    for (const page of pages) {
+      const c = reading.reader.resolve(page.node.get('Contents'));
+      for (const v of Array.isArray(c) ? c : [page.node.get('Contents')]) {
+        if (!(v instanceof PdfRef) || v.num < firstNew) continue;
+        const s = streamText(reading, v);
+        expect(s.startsWith('\n') && s.endsWith('\n'), `${name}: ${JSON.stringify(s.slice(0, 20))}`).toBe(true);
+      }
+    }
+  }
+});
+
+test('missing /Contents gives [stamp]; a reference to an array is inlined; an array is kept', async () => {
+  const cases: [StampCaseName, string[]][] = [
+    ['no-contents', ['stamp']],
+    ['contents-indirect-array', ['open', '4 0 R', '8 0 R', 'close', 'stamp']],
+    ['contents-array', ['open', '4 0 R', '8 0 R', 'close', 'stamp']],
+  ];
+  for (const [name, expected] of cases) {
+    const input = stampCase(name);
+    const firstNew = await firstNewOf(input);
+    const { reading, pages } = await readBack((await stamp(input, { text: 'x' })).bytes);
+    expect(contentsOf(reading, pages[0].node, firstNew), name).toEqual(expected);
+  }
+  // An empty array is kept: the wrap is written around nothing.
+  const empty = buildPdf({
+    objects: [
+      { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+      { num: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>' },
+      { num: 3, body: '<< /Type /Page /Parent 2 0 R /Resources << >> /Contents [] >>' },
+    ],
+  });
+  const { reading, pages } = await readBack((await stamp(empty, { text: 'x' })).bytes);
+  expect(contentsOf(reading, pages[0].node, 4)).toEqual(['open', 'close', 'stamp']);
+});
+
+test('the font name is unused in the copied /Font and the copied /Resources are shallow', async () => {
+  const input = stampCase('font-named-like-ours');
+  const firstNew = await firstNewOf(input);
+  const { reading, pages } = await readBack((await stamp(input, { text: 'x' })).bytes);
+  const res = pages[0].node.get('Resources') as PdfDict;
+  expect(res).toBeInstanceOf(PdfDict);
+  expect(res.get('ProcSet')).toEqual([new PdfName('PDF'), new PdfName('Text')]);
+  const fonts = res.get('Font') as PdfDict;
+  expect(fonts).toBeInstanceOf(PdfDict);
+  // Every original entry is the same value (references stay references); the stamp's font takes the next name.
+  expect(refText(fonts.get('F1'))).toBe('5 0 R');
+  expect(refText(fonts.get('IvStamp'))).toBe('5 0 R');
+  const ours = fonts.get('IvStamp1');
+  expect(ours).toBeInstanceOf(PdfRef);
+  expect((ours as PdfRef).num).toBeGreaterThanOrEqual(firstNew);
+  const type0 = reading.reader.resolve(ours) as PdfDict;
+  expect(type0.get('Subtype')).toEqual(new PdfName('Type0'));
+  // The stamp draws with that name.
+  const stampRef = (reading.reader.resolve(pages[0].node.get('Contents')) as PdfValue[]).at(-1);
+  expect(streamText(reading, stampRef)).toContain('/IvStamp1 ');
+});
+
+test('a shared resource dictionary is not changed for other pages or objects', async () => {
+  const input = stampCase('shared-resources');
+  const { reading, pages } = await readBack((await stamp(input, { text: 'x' })).bytes);
+  // Object 8, the shared resources, has no new version; each page has its own direct copy.
+  expect(reading.reader.definitionsOf(8)).toHaveLength(1);
+  for (const page of pages) {
+    const res = page.node.get('Resources');
+    expect(res).toBeInstanceOf(PdfDict);
+    expect(refText(((res as PdfDict).get('Font') as PdfDict).get('F1'))).toBe('5 0 R');
+  }
+});
+
+test('a direct page in /Kids and one page in two /Kids are each stamped once', async () => {
+  for (const name of ['direct-page-in-kids', 'page-in-two-kids'] as const) {
+    const input = stampCase(name);
+    const { bytes, report } = await stamp(input, { text: 'Once' });
+    for (const tool of availableReaders()) for (const p of await extractText(tool, bytes)) expect(p.match(/Once/g), `${name} ${tool}`).toHaveLength(1);
+    expect(report.pages).toBe((await open(input)).pageCount);
+  }
+  // The direct page is stamped through a new version of the node that holds it.
+  const input = stampCase('direct-page-in-kids');
+  const firstNew = await firstNewOf(input);
+  const { reading, pages } = await readBack((await stamp(input, { text: 'Once' })).bytes);
+  expect(reading.reader.definitionsOf(2)).toHaveLength(2);
+  expect(contentsOf(reading, pages[1].node, firstNew)).toEqual(['open', '7 0 R', 'close', 'stamp']);
+  // The page held by reference is stamped by its own number.
+  expect(reading.reader.definitionsOf(3)).toHaveLength(2);
+});
+
+test('a page without a usable media box gets the box every reader uses, and the stamp', async () => {
+  // pdf.js, Poppler and MuPDF all draw such a page at 612 by 792.
+  const input = stampCase('no-mediabox');
+  const { bytes } = await stamp(input, { text: 'Letter' });
+  const { pages } = await readBack(bytes);
+  for (const page of pages) expect(page.node.get('MediaBox')).toEqual([0, 0, 612, 792]);
+  for (const tool of availableReaders()) for (const p of await extractText(tool, bytes)) expect(p).toContain('Letter');
+});
+
+test('the contents walk: the q opened before, what closes after', async () => {
+  const cases: [StampCaseName, string, string][] = [
+    ['xref-table', '\nq\n', '\nQ\n'],
+    ['extra-Q-2', '\nq q q\n', '\nQ\n'],
+    ['extra-Q-then-state', '\nq q q\n', '\nQ\n'],
+    ['open-BT', '\nq\n', '\nET\nQ\n'],
+    ['non-nested-q-Q', '\nq q q\n', '\nQ Q Q\n'],
+    ['q-and-Q-in-strings', '\nq\n', '\nQ\n'],
+    ['closed-inline-image', '\nq\n', '\nQ\n'],
+  ];
+  for (const [name, openText, closeText] of cases) {
+    const { reading, pages } = await readBack((await stamp(stampCase(name), { text: 'x' })).bytes);
+    const list = reading.reader.resolve(pages[0].node.get('Contents')) as PdfValue[];
+    expect(streamText(reading, list[0]), name).toBe(openText);
+    expect(streamText(reading, list.at(-2)), name).toBe(closeText);
+  }
+  // Contents that end inside an inline image cannot be closed by what follows them.
+  const e = await expectCode(stamp(stampCase('open-inline-image'), { text: 'x' }), 'DAMAGED');
+  expect(e.message).toMatch(/cannot be ended/);
+});
+
+test('unbalanced q/Q and an open text object: the stamp is drawn where it belongs', async () => {
+  const tools = availableReaders().filter((t) => t !== 'pdfjs');
+  for (const name of ['extra-Q-then-state', 'extra-Q-5', 'open-BT', 'non-nested-q-Q'] as const) {
+    const input = stampCase(name);
+    const { bytes } = await stamp(input, { text: 'MMMMMMMMMM', size: 12 });
+    for (const tool of tools) {
+      const before = await render(tool, input, 0);
+      const after = await render(tool, bytes, 0);
+      // The stamp's line: 24 points from the left, its baseline 12 points above the bottom of the 842-point page.
+      const region = [24, 842 - 12 - 10, 24 + 90, 842 - 12] as const;
+      expect(darkPixels(before, ...region), `${name} ${tool} before`).toBe(0);
+      expect(darkPixels(after, ...region), `${name} ${tool} after`).toBeGreaterThan(50);
+    }
+  }
+});
+
+test('the report says what was done and what the file holds', async () => {
+  const { report } = await stamp(stampCase('xref-table'), { text: 'x' });
+  expect(report).toEqual({
+    pages: 2,
+    lines: 1,
+    truncated: false,
+    replaced: [],
+    repaired: false,
+    encrypted: false,
+    signed: false,
+    certifiedNoChanges: false,
+    activeContent: [],
+    pdfaClaim: false,
+  });
+  expect((await stamp(stampCase('stream-length'), { text: 'x' })).report.repaired).toBe(true);
+});

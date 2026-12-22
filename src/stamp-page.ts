@@ -1,0 +1,341 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The pages of a file as stamp() changes them: which page objects there are, the geometry each is drawn in, a walk
+// over each page's contents that says how to wrap them, and the new version of each page.
+//
+// A page gets one new version (same object number, the generation in force) that keeps every key of the page in force
+// except /Contents and /Resources. /Contents becomes [open, the original contents..., close, stamp]: `open` opens as
+// many `q` as the original's `Q` run below its `q`, plus one, so that nothing the original does can pop it; `close`
+// ends an open text object and closes every `q` still open, so the stamp is drawn in the page's initial graphics state.
+// /Resources becomes a new direct dictionary: the resources in force copied shallowly, with /Font copied shallowly
+// plus the stamp's font. Inherited /MediaBox, /CropBox and /Rotate are written on the version.
+
+import { readPages, type PageNode } from './document.ts';
+import type { PageGeometry } from './stamp-layout.ts';
+import { damaged } from './errors.ts';
+import type { Definition, Reader } from './reader.ts';
+import { stringBytes } from './text.ts';
+import { PdfDict, PdfRef, PdfString, type PdfValue } from './values.ts';
+import type { Work } from './work.ts';
+
+export interface StampPage {
+  /** The page object's number and generation; for a page written directly in /Kids, those of the node holding it. */
+  num: number;
+  gen: number;
+  node: PageNode;
+  /** The definition whose strings the page's direct values belong to (for a direct page, its node's). */
+  holder: Definition | undefined;
+  /** For a page written directly in /Kids: the node's object number and the page's index in its /Kids. */
+  direct: { parent: number; index: number } | undefined;
+}
+
+/** The box readers use for a page without a usable media box (US Letter; pdf.js, poppler and MuPDF agree). */
+export const DEFAULT_MEDIA_BOX: [number, number, number, number] = [0, 0, 612, 792];
+
+/**
+ * Every page of the page tree, in its order, each object once: a page listed in two /Kids gets one version. A page
+ * written directly in /Kids is reached through the node whose /Kids holds it, which must itself be an object.
+ */
+export function* collectPages(reader: Reader, catalog: PdfDict, work: Work): Generator<void, StampPage[], void> {
+  const leaves: PageNode[] = [];
+  yield* readPages(reader, catalog, undefined, leaves);
+  const pages: StampPage[] = [];
+  const seen = new Set<number>();
+  const directSeen = new Set<PdfDict>();
+  for (const leaf of leaves) {
+    if ((pages.length & 1023) === 0) {
+      work.checkpoint();
+      yield;
+    }
+    if (leaf.via instanceof PdfRef) {
+      if (seen.has(leaf.via.num)) continue;
+      seen.add(leaf.via.num);
+      const holder = reader.inForce(leaf.via.num);
+      pages.push({ num: leaf.via.num, gen: holder?.gen ?? leaf.via.gen, node: leaf, holder, direct: undefined });
+      continue;
+    }
+    // A page written in its parent's /Kids: stamped through a new version of the parent.
+    const parent = leaf.up;
+    if (!parent || !(parent.via instanceof PdfRef)) throw damaged('a page that is neither an object nor in the /Kids of one');
+    if (directSeen.has(leaf.node)) continue;
+    directSeen.add(leaf.node);
+    const kids = reader.resolve(parent.node.get('Kids'));
+    const index = Array.isArray(kids) ? kids.findIndex((k) => k === leaf.node) : -1;
+    if (index < 0) throw damaged('a page that is neither an object nor in the /Kids of one');
+    const holder = reader.inForce(parent.via.num);
+    pages.push({ num: parent.via.num, gen: holder?.gen ?? parent.via.gen, node: leaf, holder, direct: { parent: parent.via.num, index } });
+  }
+  return pages;
+}
+
+/** The value of `key` on the page or the nearest node above it that has it, with the node it was found on. */
+function inherited(page: PageNode, key: string): { value: PdfValue; on: PageNode } | undefined {
+  for (let n: PageNode | undefined = page; n; n = n.up) if (n.node.has(key)) return { value: n.node.get(key)!, on: n };
+  return undefined;
+}
+
+function boxOf(reader: Reader, v: PdfValue | undefined): [number, number, number, number] | undefined {
+  const a = reader.resolve(v);
+  if (!Array.isArray(a) || a.length !== 4) return undefined;
+  const n = a.map((x) => reader.resolve(x));
+  if (!n.every((x): x is number => typeof x === 'number' && Number.isFinite(x))) return undefined;
+  const box: [number, number, number, number] = [Math.min(n[0], n[2]), Math.min(n[1], n[3]), Math.max(n[0], n[2]), Math.max(n[1], n[3])];
+  return box[2] > box[0] && box[3] > box[1] ? box : undefined;
+}
+
+/** The page's boxes, rotation and user unit as in force; undefined when it has no usable media box. */
+export function geometryOf(reader: Reader, page: StampPage): PageGeometry | undefined {
+  const media = boxOf(reader, inherited(page.node, 'MediaBox')?.value);
+  if (!media) return undefined;
+  const crop = boxOf(reader, inherited(page.node, 'CropBox')?.value);
+  const r = reader.resolve(inherited(page.node, 'Rotate')?.value);
+  const rotate = typeof r === 'number' && Number.isInteger(r) && r % 90 === 0 ? ((r % 360) + 360) % 360 : 0;
+  const u = reader.resolve(page.node.node.get('UserUnit'));
+  const userUnit = typeof u === 'number' && Number.isFinite(u) && u > 0 ? u : 1;
+  return { media, crop, rotate, userUnit };
+}
+
+// ---- the walk over a page's contents ---------------------------------------------------------------------------
+
+/** How a page's contents are wrapped: the `q` to open before them, and what closes them. */
+export interface ContentsWrap {
+  /** How far the contents' `Q` run below their `q` (0 or more): so many more `q` are opened before ours. */
+  extra: number;
+  /** The `q` still open at the end (from the start of the contents; at least -extra). */
+  open: number;
+  /** Whether the contents end inside a text object (BT without ET). */
+  inText: boolean;
+}
+
+/** The most `q` opened before a page's contents, and the most left open after them; contents that need more are `DAMAGED`. */
+export const MAX_WRAP = 1024;
+/** Content bytes walked between two checks of the time limit and the abort, each followed by a step. */
+const WALK_STEP = 64 * 1024;
+
+const isSpace = (c: number): boolean => c === 0x00 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d || c === 0x20;
+const isDelimiter = (c: number): boolean => c === 0x28 || c === 0x29 || c === 0x3c || c === 0x3e || c === 0x5b || c === 0x5d || c === 0x7b || c === 0x7d || c === 0x2f || c === 0x25;
+
+/**
+ * Walks the page's content streams in order, as one sequence (a token, string or inline image may run on from one
+ * stream into the next, as readers read them), and counts `q` and `Q` outside strings, arrays, dictionaries and
+ * inline images. Contents that end inside a string, an array, a dictionary or an inline image cannot be closed by what
+ * follows them: `DAMAGED`. Each stream is decoded as the reading decodes it, under its limits.
+ */
+export function* walkContents(reader: Reader, page: StampPage, work: Work): Generator<void, ContentsWrap, void> {
+  const streams = contentsOf(reader, page.node.node.get('Contents'));
+  let depth = 0;
+  let lowest = 0;
+  let inText = false;
+  // Lexical state carried from one stream to the next.
+  let mode: 'normal' | 'comment' | 'string' | 'hex' | 'image' = 'normal';
+  let parens = 0;
+  let escape = false;
+  let nesting = 0; // arrays and dictionaries
+  let token = '';
+  let imageDict = false; // between BI and ID
+  let eiState = 0; // inline image data: 0 data, 1 after white space, 2 after "E", 3 after "EI"
+  const operator = (word: string): void => {
+    if (nesting > 0) return;
+    if (imageDict) {
+      if (word === 'ID') {
+        imageDict = false;
+        mode = 'image';
+        eiState = -1; // the one white space byte after ID
+      }
+      return;
+    }
+    if (word === 'q') depth += 1;
+    else if (word === 'Q') {
+      depth -= 1;
+      if (depth < lowest) lowest = depth;
+    } else if (word === 'BT') inText = true;
+    else if (word === 'ET') inText = false;
+    else if (word === 'BI') imageDict = true;
+  };
+  const endToken = (): void => {
+    if (token === '') return;
+    if (!/^[+\-.\d]/.test(token)) operator(token);
+    token = '';
+  };
+  let walked = 0;
+  for (const ref of streams) {
+    const { value, definition } = reader.resolveWithDefinition(ref);
+    if (!(value instanceof PdfDict) || !value.stream) continue;
+    const data = yield* reader.streamData(definition, value);
+    for (let i = 0; i < data.length; i += 1) {
+      if ((++walked & (WALK_STEP - 1)) === 0) {
+        work.checkpoint();
+        yield;
+      }
+      const c = data[i];
+      switch (mode) {
+        case 'comment':
+          if (c === 0x0a || c === 0x0d) mode = 'normal';
+          continue;
+        case 'string':
+          if (escape) escape = false;
+          else if (c === 0x5c) escape = true;
+          else if (c === 0x28) parens += 1;
+          else if (c === 0x29 && --parens === 0) mode = 'normal';
+          continue;
+        case 'hex':
+          if (c === 0x3e) mode = 'normal';
+          continue;
+        case 'image':
+          // The data ends at "EI" with white space before it and white space (or the end of the contents) after it.
+          if (eiState === -1) eiState = 0; // the white space byte after ID
+          else if (eiState === 3 && isSpace(c)) {
+            mode = 'normal';
+            eiState = 0;
+          } else if (isSpace(c)) eiState = 1;
+          else if (eiState === 1 && c === 0x45) eiState = 2;
+          else if (eiState === 2 && c === 0x49) eiState = 3;
+          else eiState = 0;
+          continue;
+        default:
+          break;
+      }
+      if (isSpace(c)) {
+        endToken();
+        continue;
+      }
+      if (isDelimiter(c)) {
+        endToken();
+        if (c === 0x25) mode = 'comment';
+        else if (c === 0x28) {
+          mode = 'string';
+          parens = 1;
+        } else if (c === 0x3c) {
+          if (data[i + 1] === 0x3c) {
+            nesting += 1;
+            i += 1;
+          } else mode = 'hex';
+        } else if (c === 0x3e) {
+          if (data[i + 1] === 0x3e) i += 1;
+          if (nesting > 0) nesting -= 1;
+        } else if (c === 0x5b) nesting += 1;
+        else if (c === 0x5d && nesting > 0) nesting -= 1;
+        else if (c === 0x2f) token = '/'; // a name: never an operator
+        continue;
+      }
+      if (token.length < 16) token += String.fromCharCode(c);
+      else if (!token.startsWith('/')) token = '/'; // a long word: not an operator we count
+    }
+    // A stream boundary ends a token for the readers that join streams with white space, and the next stream we write
+    // starts with an end of line in any case.
+    endToken();
+  }
+  if (mode === 'image' && eiState === 3) mode = 'normal';
+  if (mode === 'comment') mode = 'normal';
+  if (mode !== 'normal' || nesting > 0 || imageDict) throw damaged('page contents that cannot be ended');
+  const extra = -lowest;
+  if (extra > MAX_WRAP || depth > MAX_WRAP) throw damaged('page contents that leave more graphics states unbalanced than can be wrapped');
+  return { extra, open: depth, inText };
+}
+
+/** The content streams of /Contents, in order: a reference that resolves to an array is replaced by its elements. */
+export function contentsOf(reader: Reader, contents: PdfValue | undefined): PdfValue[] {
+  if (contents === undefined || contents === null) return [];
+  const resolved = reader.resolve(contents);
+  if (Array.isArray(resolved)) return resolved;
+  return [contents];
+}
+
+/** The text of the stream opened before a page's contents: one `q` for us and `extra` more. */
+export const openStream = (wrap: ContentsWrap): string => `\n${Array.from({ length: wrap.extra + 1 }, () => 'q').join(' ')}\n`;
+
+/** The text of the stream after a page's contents: ends an open text object, closes every `q` still open. */
+export const closeStream = (wrap: ContentsWrap): string =>
+  `\n${wrap.inText ? 'ET\n' : ''}${Array.from({ length: 1 + wrap.extra + wrap.open }, () => 'Q').join(' ')}\n`;
+
+// ---- the new version of a page ----------------------------------------------------------------------------------
+
+/** `v` with every direct string made plain (decrypted with `holder`'s key in an encrypted file). */
+function plain(reader: Reader, v: PdfValue, holder: Definition | undefined): PdfValue {
+  if (!reader.security) return v;
+  if (v instanceof PdfString) {
+    const bytes = stringBytes(reader, v, holder);
+    return new PdfString(() => bytes, undefined, bytes.length);
+  }
+  if (Array.isArray(v)) return v.map((x) => plain(reader, x, holder));
+  if (v instanceof PdfDict && !v.stream) return new PdfDict(v.entries.map(([k, x]) => [k, plain(reader, x, holder)] as [string, PdfValue]));
+  return v;
+}
+
+/** The definition that holds a node's direct values: the node's own object, or that of the nearest object above. */
+function holderOf(reader: Reader, node: PageNode | undefined): Definition | undefined {
+  for (let n = node; n; n = n.up) if (n.via instanceof PdfRef) return reader.inForce(n.via.num);
+  return undefined;
+}
+
+/** The name of the stamp's font in /Font: /IvStamp, or /IvStamp1, /IvStamp2... when that is taken. */
+export function fontNameFor(fonts: PdfDict | undefined): string {
+  const taken = new Set((fonts?.entries ?? []).map(([k]) => k));
+  if (!taken.has('IvStamp')) return 'IvStamp';
+  for (let i = 1; ; i += 1) if (!taken.has(`IvStamp${i}`)) return `IvStamp${i}`;
+}
+
+/** Whether the page has /Contents (an empty array counts: it is kept, wrapped). */
+export const hasContents = (page: StampPage): boolean => {
+  const c = page.node.node.get('Contents');
+  return c !== undefined && c !== null;
+};
+
+/** The resources in force for a page and their /Font, each with the definition that holds its direct strings. */
+function resourcesOf(reader: Reader, page: StampPage): { resDict: PdfDict | undefined; resHolder: Definition | undefined; fonts: PdfDict | undefined; fontHolder: Definition | undefined } {
+  const resIn = inherited(page.node, 'Resources');
+  const res = resIn ? reader.resolveWithDefinition(resIn.value) : undefined;
+  const resHolder = res?.definition ?? holderOf(reader, resIn?.on);
+  const resDict = res?.value instanceof PdfDict ? res.value : undefined;
+  const fontsIn = resDict ? reader.resolveWithDefinition(resDict.get('Font')) : undefined;
+  const fonts = fontsIn?.value instanceof PdfDict ? fontsIn.value : undefined;
+  return { resDict, resHolder, fonts, fontHolder: fontsIn?.definition ?? resHolder };
+}
+
+/** The name the stamp's font takes in the page's new /Font. */
+export const fontNameOf = (reader: Reader, page: StampPage): string => fontNameFor(resourcesOf(reader, page).fonts);
+
+/**
+ * The new version of a page: every key of the page in force kept, except /Contents (wrapped, the stamp after) and
+ * /Resources (a new direct dictionary with the stamp's font); inherited boxes and rotation written on it, and the
+ * media box readers default to when it has none. Strings are held plain.
+ */
+export function pageVersion(reader: Reader, page: StampPage, parts: { open: PdfRef; close: PdfRef; stamp: PdfRef; font: PdfRef }, geometry: PageGeometry | undefined): { dict: PdfDict; fontName: string } {
+  const node = page.node;
+  const own = node.node;
+  const ownHolder = holderOf(reader, node);
+  const entries: [string, PdfValue][] = [];
+  for (const [k, v] of own.entries) {
+    if (k === 'Contents' || k === 'Resources') continue;
+    if (k === 'MediaBox' && !geometry) continue; // an unusable box is replaced below
+    entries.push([k, plain(reader, v, ownHolder)]);
+  }
+  for (const key of ['MediaBox', 'CropBox', 'Rotate'] as const) {
+    if (own.has(key) || (key === 'MediaBox' && !geometry)) continue;
+    const found = inherited(node, key);
+    if (found) entries.push([key, plain(reader, found.value, holderOf(reader, found.on))]);
+  }
+  if (!geometry) entries.push(['MediaBox', [...DEFAULT_MEDIA_BOX]]);
+
+  // Resources: those in force, copied shallowly, /Font copied shallowly with the stamp's font.
+  const { resDict, resHolder, fonts, fontHolder } = resourcesOf(reader, page);
+  const fontName = fontNameFor(fonts);
+  const fontEntries: [string, PdfValue][] = (fonts?.entries ?? []).map(([k, v]) => [k, plain(reader, v, fontHolder)]);
+  fontEntries.push([fontName, parts.font]);
+  const resEntries: [string, PdfValue][] = (resDict?.entries ?? []).filter(([k]) => k !== 'Font').map(([k, v]) => [k, plain(reader, v, resHolder)]);
+  resEntries.push(['Font', new PdfDict(fontEntries)]);
+  entries.push(['Resources', new PdfDict(resEntries)]);
+
+  const originals = contentsOf(reader, own.get('Contents')).map((v) => plain(reader, v, ownHolder));
+  entries.push(['Contents', hasContents(page) ? [parts.open, ...originals, parts.close, parts.stamp] : [parts.stamp]]);
+  return { dict: new PdfDict(entries), fontName };
+}
+
+/** The new version of the node holding direct pages: its /Kids with each direct page replaced by its version. */
+export function nodeVersion(reader: Reader, parent: PageNode, versions: ReadonlyMap<number, PdfDict>): PdfDict {
+  const holder = holderOf(reader, parent);
+  const kids = reader.resolve(parent.node.get('Kids'));
+  const list = Array.isArray(kids) ? kids.map((k, i) => versions.get(i) ?? plain(reader, k, holder)) : [];
+  return new PdfDict(parent.node.entries.map(([k, v]) => [k, k === 'Kids' ? list : plain(reader, v, holder)] as [string, PdfValue]));
+}

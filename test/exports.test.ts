@@ -15,7 +15,8 @@ const PUBLIC = [
   'ActiveCounts', 'ActiveKind', 'EInvoiceClaim', 'EmbeddedFile', 'EmbeddedFiles', 'InfoField', 'Inspection', 'Limits',
   'MergeClaim', 'MergeDrop', 'MergeDropKind', 'MergeDropReason', 'MergeInputReport', 'MergeLimits', 'MergeOptions', 'MergePdfaReason', 'MergeReport', 'MergeResult', 'Merger', 'Metadata',
   'OpenOptions', 'PageImage', 'PageImageDetail', 'PageImageMaskFilter', 'PageImageOptions', 'PageImageRefusal', 'PageSize', 'PdfDoc', 'PdfToolsError', 'PdfToolsErrorCode', 'PdfToolsErrorDetails',
-  'XmlCheck', 'createMerger', 'defaultLimits', 'defaultMergeLimits', 'inspect', 'merge', 'open', 'readPageImage',
+  'StampLimits', 'StampOptions', 'StampPosition', 'StampReport', 'StampResult',
+  'XmlCheck', 'createMerger', 'defaultLimits', 'defaultMergeLimits', 'defaultStampLimits', 'inspect', 'merge', 'open', 'readPageImage', 'stamp',
 ];
 
 /** The exported names of a bundled declaration file; an export of an unknown form fails the test. */
@@ -56,7 +57,12 @@ describe('the public entry', () => {
   });
 
   it('exports exactly these values at run time', () => {
-    expect(Object.keys(entry).sort()).toEqual(['PdfToolsError', 'createMerger', 'defaultLimits', 'defaultMergeLimits', 'inspect', 'merge', 'open', 'readPageImage']);
+    expect(Object.keys(entry).sort()).toEqual(['PdfToolsError', 'createMerger', 'defaultLimits', 'defaultMergeLimits', 'defaultStampLimits', 'inspect', 'merge', 'open', 'readPageImage', 'stamp']);
+  });
+
+  it('exports the default limits of a stamp as a frozen object', () => {
+    expect(entry.defaultStampLimits).toEqual({ ...entry.defaultLimits, maxPages: 10_000, maxAddedBytes: 5_000_000 });
+    expect(Object.isFrozen(entry.defaultStampLimits)).toBe(true);
   });
 
   it('exports the default limits of a merged file as a frozen object', () => {

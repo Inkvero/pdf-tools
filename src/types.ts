@@ -574,3 +574,55 @@ export type PageImage =
       /** Present only where the reason has more to say. */
       detail?: PageImageDetail;
     };
+
+/** Where a stamp sits on the visible page, as the viewer sees it. */
+export type StampPosition = 'bottom-left' | 'bottom-center' | 'bottom-right' | 'top-left' | 'top-center' | 'top-right';
+
+/** The limit of `stamp` besides those of reading. */
+export interface StampLimits {
+  /**
+   * Bytes the stamp may add to the file, beyond 1,024 per page. Default 5 000 000. (A file that needed repair is
+   * written again whole, so for it the added bytes are about the input's own length more.)
+   */
+  maxAddedBytes: number;
+}
+
+export interface StampOptions {
+  /** The text: 1 to 500 characters after NFC, not only white space. */
+  text: string;
+  position?: StampPosition;
+  /** Points, 4 to 24. Default 7. */
+  size?: number;
+  /** RGB, each 0 to 1. Default [0.35, 0.35, 0.35]. */
+  color?: [number, number, number];
+  /** Points from the edges of the visible page, 0 to 144. Default 12 from the top or bottom edge, 24 from the sides. */
+  margin?: number;
+  /** A character the font has no glyph for: refuse (`MISSING_GLYPH`, the default) or draw "?" and report it. */
+  missingGlyph?: 'refuse' | 'replace';
+  /** The limits of reading, `maxPages` (default 10 000 for `stamp`), and `maxAddedBytes`. */
+  limits?: Partial<Limits & StampLimits>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export interface StampReport {
+  pages: number;
+  /** The lines the text was broken into (at most 3). */
+  lines: number;
+  /** Whether the text was cut with "…" to fit. */
+  truncated: boolean;
+  /** The characters drawn as "?", each once. */
+  replaced: string[];
+  /** Whether the file needed repair to be read (it was then written again whole, after its own bytes). */
+  repaired: boolean;
+  encrypted: boolean;
+  signed: boolean;
+  certifiedNoChanges: boolean;
+  activeContent: ActiveKind[];
+  pdfaClaim: boolean;
+}
+
+export interface StampResult {
+  bytes: Uint8Array;
+  report: StampReport;
+}

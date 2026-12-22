@@ -237,6 +237,9 @@ const CASES = {
   'extra-Q-then-state': () => table({ c1: pageContent('Extra Q then state', `${extraQ(2)}3 0 0 3 0 0 cm 1 0 0 rg 1 0 0 RG 5 w\n`) }),
   'open-BT': () => table({ c1: pageContent('Open text object', 'BT /F1 14 Tf 0 0 0 rg 72 300 Td (left open) Tj\n') }),
   'open-inline-image': () => table({ c1: pageContent('Open inline image', 'q 40 0 0 40 400 300 cm BI /W 2 /H 2 /CS /G /BPC 8 ID \x00\xff\xff\x00') }),
+  'closed-inline-image': () => table({ c1: pageContent('Closed inline image', 'q 40 0 0 40 400 300 cm BI /W 2 /H 2 /CS /G /BPC 8 ID \x00\xff\xff\x00 EI Q\n') }),
+  'q-and-Q-in-strings': () => table({ c1: pageContent('Words, not operators', 'BT /F1 9 Tf 72 100 Td (Q Q \\) Q) Tj <51> Tj [(Q) 5 (Q)] TJ ET % Q Q\n') }),
+  'non-nested-q-Q': () => table({ c1: pageContent('Balanced, not nested', 'Q Q 1 0 0 rg q q\n') }),
   'no-contents': () => buildPdf({ objects: core().map((o) => (o.num === 6 ? { num: 6, body: `<< /Type /Page /Parent 2 0 R ${RES} >>` } : o)).filter((o) => o.num !== 7) }),
   'contents-array': () => buildPdf({ objects: [...core().map((o) => (o.num === 3 ? { num: 3, body: `<< /Type /Page /Parent 2 0 R ${RES} /Contents [4 0 R 8 0 R] >>` } : o)), { num: 8, dict: '', stream: '0 0 1 rg 400 400 50 50 re f\n' }] }),
   'contents-indirect-array': () => buildPdf({ objects: [...core().map((o) => (o.num === 3 ? { num: 3, body: `<< /Type /Page /Parent 2 0 R ${RES} /Contents 9 0 R >>` } : o)), { num: 8, dict: '', stream: '0 0 1 rg 400 400 50 50 re f\n' }, { num: 9, body: '[4 0 R 8 0 R]' }] }),
@@ -251,6 +254,8 @@ const CASES = {
   'user-unit': () => table({ page: `${RES} /UserUnit 2` }),
   'clipped-scaled-no-eol': () => clippedScaledPages(),
   'rotate-90-negative-crop': () => rotatedNegativeCrop(),
+  // A font named as the stamp's would be
+  'font-named-like-ours': () => table({ page: '/Resources << /Font << /F1 5 0 R /IvStamp 5 0 R >> /ProcSet [/PDF /Text] >>' }),
   // Pages not reachable by their own number
   'direct-page-in-kids': () => table({ kids: `[3 0 R << /Type /Page /Parent 2 0 R ${RES} /Contents 7 0 R >>]` }),
   'page-in-two-kids': () =>
