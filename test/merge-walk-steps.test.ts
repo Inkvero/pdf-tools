@@ -247,6 +247,20 @@ const namedInvoice = (names: 5 | 7): Uint8Array =>
     ],
   });
 
+/**
+ * A made-up shop's invoice whose catalog's /Names, object 5, holds 20 entries: each leads to a tree of its own, or with
+ * `shared` all lead to the first. The trees are objects 10 to 29, each of 5,000 entries, then /Names with one entry.
+ */
+const treesInvoice = (shared: boolean): Uint8Array =>
+  shop({
+    catalog: '/Names 5 0 R',
+    objects: [
+      { num: 5, body: `<< ${Array.from({ length: 20 }, (_, i) => `/Tree${i} ${shared ? 10 : 10 + i} 0 R`).join(' ')} >>` },
+      ...Array.from({ length: 20 }, (_, i) => ({ num: 10 + i, body: `<< ${entries(5_000, 'K', '0')} /Names [(terms) 8 0 R] >>` })),
+      { num: 8, body: '<< /Item 1 >>' },
+    ],
+  });
+
 /** A registration form whose catalog's /Names is one dictionary of 99,990 entries, each a reference to that dictionary itself (1.4 MB). */
 const selfNamedForm = (): Uint8Array =>
   shop({
@@ -399,6 +413,17 @@ describe('the checks of the whole input, in steps', () => {
     expect(one.looks).toBe(2);
     // The two files hold the same objects: only the 20,000 entries of /Names make the steps.
     expect(many.steps).toBeGreaterThanOrEqual(one.steps + 4);
+  });
+
+  it('give a step for each large root of a name tree they look into, counted by its own entries', async () => {
+    // 20 entries of /Names, each to a root of 5,000 entries of its own: the 100,000 entries of the roots used to be
+    // looked into in one step.
+    const own = checked(await opened(treesInvoice(false)));
+    const shared = checked(await opened(treesInvoice(true)));
+    expect(own.value.findings.dropped()).toEqual([{ kind: 'name-trees', reason: 'document-level', count: 1 }]);
+    expect(shared.value.findings.dropped()).toEqual(own.value.findings.dropped());
+    // The two files hold the same objects and /Names the same number of entries: only the 19 roots more make the steps.
+    expect(own.steps).toBeGreaterThanOrEqual(shared.steps + 19);
   });
 
   it('give a step for each large dictionary the search for signatures looks into', async () => {
