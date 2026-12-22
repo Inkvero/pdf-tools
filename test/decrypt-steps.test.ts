@@ -11,7 +11,8 @@ import { analyse, readStructure } from '../src/document.ts';
 import { open } from '../src/index.ts';
 import { DEFAULT_LIMITS, readArguments } from '../src/options.ts';
 import type { Reader } from '../src/reader.ts';
-import { PdfDict } from '../src/values.ts';
+import { stringBytesSteps } from '../src/text.ts';
+import { PdfDict, PdfString } from '../src/values.ts';
 import { drive, Work } from '../src/work.ts';
 import { doc } from './support/build.ts';
 import { rc4, rc4ObjectKey } from './support/encrypt.ts';
@@ -60,9 +61,9 @@ const rc4Xmp = (text: string): Uint8Array =>
     encrypt: { user: '', owner: 'owner', method: 'rc4-128' },
   });
 
-/** The reader of `bytes`, its encryption opened, and definition `num` in force. */
-async function opened(bytes: Uint8Array, num: number): Promise<{ reader: Reader; dict: PdfDict; d: NonNullable<ReturnType<Reader['inForce']>> }> {
-  const work = new Work(DEFAULT_LIMITS, undefined);
+/** The reader of `bytes` (under `signal`), its encryption opened, and definition `num` in force. */
+async function opened(bytes: Uint8Array, num: number, signal?: AbortSignal): Promise<{ reader: Reader; dict: PdfDict; d: NonNullable<ReturnType<Reader['inForce']>> }> {
+  const work = new Work(DEFAULT_LIMITS, signal);
   const { reader } = await drive(readStructure(bytes, work), work);
   run(reader.openEncryption(undefined));
   const d = reader.inForce(num);
@@ -146,6 +147,23 @@ describe('RC4 decryption of a stream, in steps', () => {
     const decoded = (2 * title.length) / (64 * 1024) - 1;
     expect(steps(make(true))).toBeGreaterThanOrEqual(steps(make(false)) + decoded + 3);
     expect((await open(make(true))).readMetadata().info.Title).toBe(title);
+  });
+
+  it("the reader's abort signal is what the decryption of a stream and of a string checks between two parts", async () => {
+    // Driven here rather than by the reading's drive loop, whose own checkpoint would see the abort as well.
+    const stream = new AbortController();
+    const xmp = await opened(rc4Xmp(letters(3 * MiB)), 5, stream.signal);
+    stream.abort();
+    expect(() => run(xmp.reader.streamData(xmp.d, xmp.dict))).toThrow(expect.objectContaining({ code: 'ABORTED' }));
+    // A title of 4 MiB, written as a hex string of 8 MiB: the abort comes once it is decoded (127 steps), so that only
+    // a checkpoint of its decryption sees it.
+    const title = letters(4 * MiB);
+    const string = new AbortController();
+    const info = await opened(doc({ objects: [{ num: 5, body: `<< /Title {{${title}}} >>` }], trailer: '/Info 5 0 R', encrypt: { user: '', owner: 'owner', method: 'rc4-128' } }), 5, string.signal);
+    const steps = stringBytesSteps(info.reader, info.dict.get('Title') as PdfString, info.d);
+    for (let i = 0; i < (2 * title.length) / (64 * 1024) - 1; i += 1) steps.next();
+    string.abort();
+    expect(() => run(steps)).toThrow(expect.objectContaining({ code: 'ABORTED' }));
   });
 
   it('an RC4 file that needs a password is refused without one, as before', async () => {

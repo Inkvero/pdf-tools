@@ -149,6 +149,11 @@ describe('an object read in steps is the object read at once', () => {
     const wide = (d: number): string => (d === 0 ? Array.from({ length: 300 }, (_, i) => String(i)).join(' ') : `[${wide(d - 1)} ${wide(0)}]`);
     const r = withClock(() => both(latin1(wide(80)), { maxDepth: 1_000 }), 1);
     expect(r.steps).toEqual(r.once);
+    // 3,000 deep, with maxDepth raised to it: read at once from depth 64 on, it reads as at once (generators nested
+    // all the way down would run out of stack where the reading at once does not).
+    const deep = withClock(() => both(latin1(`${'['.repeat(3_000)}1${']'.repeat(3_000)}`), { maxDepth: 3_000 }));
+    expect(deep.steps).toEqual(deep.once);
+    expect(deep.once).not.toHaveProperty('error');
   });
 
   it('streams after dictionaries: direct and referenced lengths, wrong ones, nested, and cut off', () => {
