@@ -185,9 +185,59 @@ function* readXmp(reader: Reader, catalog: PdfDict): Generator<void, { text: str
     reader.repaired = true;
     return null;
   }
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) return { text: textOf(bytes), bytes };
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return { text: new TextDecoder('utf-16le').decode(bytes.subarray(2)), bytes };
-  return { text: new TextDecoder('utf-8').decode(bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? bytes.subarray(3) : bytes), bytes };
+  return { text: yield* xmpText(bytes, reader.work), bytes };
+}
+
+/** Bytes of an XMP packet turned into text between two steps. */
+const XMP_STEP = 1 << 20;
+
+/**
+ * An XMP packet's bytes as text, as 0.1.0 decoded them: UTF-16BE or UTF-16LE after its byte order mark, else UTF-8
+ * (after a UTF-8 byte order mark, if there is one). A packet longer than XMP_STEP bytes is decoded in parts of
+ * XMP_STEP bytes, with a checkpoint and a step between two; the text is the same as decoded at once.
+ */
+export function* xmpText(bytes: Uint8Array, work: Work): Generator<void, string, void> {
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return yield* utf16beSteps(bytes, work);
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return yield* decodeSteps('utf-16le', bytes.subarray(2), work);
+  return yield* decodeSteps('utf-8', bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? bytes.subarray(3) : bytes, work);
+}
+
+/**
+ * `new TextDecoder(label).decode(b)`, in steps: the decoder's stream mode keeps a character cut at the edge of a part
+ * for the next, and the last call ends the stream, so the text is the same.
+ */
+function* decodeSteps(label: 'utf-8' | 'utf-16le', b: Uint8Array, work: Work): Generator<void, string, void> {
+  if (b.length <= XMP_STEP) return new TextDecoder(label).decode(b);
+  const decoder = new TextDecoder(label);
+  const parts: string[] = [];
+  for (let at = 0; at < b.length; at += XMP_STEP) {
+    if (at > 0) {
+      work.checkpoint();
+      yield;
+    }
+    parts.push(decoder.decode(b.subarray(at, Math.min(b.length, at + XMP_STEP)), { stream: true }));
+  }
+  parts.push(decoder.decode());
+  return parts.join('');
+}
+
+/** `textOf(b)` of UTF-16BE bytes after their byte order mark, in steps of whole code units (XMP_STEP is even). */
+function* utf16beSteps(b: Uint8Array, work: Work): Generator<void, string, void> {
+  if (b.length <= XMP_STEP) return textOf(b);
+  // (An odd last byte is dropped, as textOf drops it.)
+  const units = (b.length - 2) & ~1;
+  const parts: string[] = [];
+  for (let at = 0; at < units; at += XMP_STEP) {
+    if (at > 0) {
+      work.checkpoint();
+      yield;
+    }
+    const n = Math.min(units - at, XMP_STEP);
+    const le = Buffer.allocUnsafe(n);
+    le.set(b.subarray(2 + at, 2 + at + n));
+    parts.push(le.swap16().toString('utf16le'));
+  }
+  return parts.join('');
 }
 
 // ---- the whole analysis ----
