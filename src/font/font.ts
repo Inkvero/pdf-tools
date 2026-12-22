@@ -1,7 +1,8 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// The font stamp() draws with: the bundled subset of Inter (src/font/inter-data.ts), read once.
+// The font stamp() draws with: the bundled subset of Inter (src/font/inter-data.ts), read once, and the shaping of a
+// stamp text into its glyphs (one glyph per code point; the stamp does no kerning and no ligatures).
 
 import { createHash } from 'node:crypto';
 import { PdfToolsError } from '../errors.ts';
@@ -89,4 +90,46 @@ function readFont(bytes: Uint8Array): FontData {
     glyphOf: (codePoint) => cmap.get(codePoint),
     advance: (gid) => advances[gid] ?? 0,
   };
+}
+
+export interface ShapedText {
+  /** The text as drawn: NFC, with every character the font lacks replaced by "?" (with `replace`). */
+  text: string;
+  codePoints: number[];
+  gids: number[];
+  /** The characters drawn as "?", each once, in the order of first use. */
+  replaced: string[];
+}
+
+const hex = (n: number): string => n.toString(16).toUpperCase().padStart(4, '0');
+
+/**
+ * The glyphs of `text` after NFC. A code point without a glyph (a lone surrogate, a control character, a combining
+ * mark left over after NFC, a script the font does not cover) is refused as `MISSING_GLYPH` with that code point, the
+ * first one, or with `replace` drawn as "?" and listed in `replaced`. The text is at most 500 code points (checked
+ * with the arguments), so the loop is bounded.
+ */
+export function shapeText(text: string, font: BundledFont, missingGlyph: 'refuse' | 'replace'): ShapedText {
+  const nfc = text.normalize('NFC');
+  const question = font.glyphOf(0x3f);
+  if (question === undefined) throw new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason: 'font' });
+  const out: ShapedText = { text: '', codePoints: [], gids: [], replaced: [] };
+  for (const ch of nfc) {
+    const cp = ch.codePointAt(0)!;
+    const gid = font.glyphOf(cp);
+    if (gid !== undefined) {
+      out.text += ch;
+      out.codePoints.push(cp);
+      out.gids.push(gid);
+      continue;
+    }
+    if (missingGlyph === 'refuse') {
+      throw new PdfToolsError('MISSING_GLYPH', `the stamp's font has no glyph for U+${hex(cp)}`, { codePoint: cp });
+    }
+    if (!out.replaced.includes(ch)) out.replaced.push(ch);
+    out.text += '?';
+    out.codePoints.push(0x3f);
+    out.gids.push(question);
+  }
+  return out;
 }

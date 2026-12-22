@@ -70,7 +70,7 @@ describe('the public entry', () => {
 
   it('publishes the error codes', () => {
     expect(dts).toContain('"NOT_PDF"');
-    for (const code of ['DAMAGED', 'ENCRYPTED', 'WRONG_PASSWORD', 'UNSUPPORTED_SECURITY', 'LIMIT_EXCEEDED', 'TIMEOUT', 'ABORTED', 'INVALID_ARGUMENT', 'NOT_MERGEABLE', 'INTERNAL']) {
+    for (const code of ['DAMAGED', 'ENCRYPTED', 'WRONG_PASSWORD', 'UNSUPPORTED_SECURITY', 'LIMIT_EXCEEDED', 'TIMEOUT', 'ABORTED', 'INVALID_ARGUMENT', 'NOT_MERGEABLE', 'MISSING_GLYPH', 'INTERNAL']) {
       expect(dts).toContain(`"${code}"`);
     }
   });

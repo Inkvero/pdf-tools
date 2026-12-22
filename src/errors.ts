@@ -24,6 +24,8 @@ export type PdfToolsErrorCode =
   | 'INVALID_ARGUMENT'
   /** An input of `merge` or of a merger's `add` holds something outside the form a merge accepts; `details.reason` says what, and for `merge` `details.input` names the input. */
   | 'NOT_MERGEABLE'
+  /** The stamp text has a character the stamp's font has no glyph for; `details.codePoint` is the first one. */
+  | 'MISSING_GLYPH'
   /** A defect in this library or a dependency, not a problem with the input: please report it. */
   | 'INTERNAL';
 
@@ -52,6 +54,8 @@ export interface PdfToolsErrorDetails {
    * (as `Inspection.structure.truncated`): it was likely cut off. A hint, not a proof. Absent otherwise.
    */
   truncated?: true;
+  /** The code point without a glyph (`MISSING_GLYPH`): of the stamp text as given, never of the file. */
+  codePoint?: number;
 }
 
 /** The error thrown (as a rejection) for every problem this library reports. */
