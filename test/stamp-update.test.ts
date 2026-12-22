@@ -225,35 +225,45 @@ test('the output reads back with the same pages, the new object in force', async
   }
 });
 
-/** Whether a tool is on this machine (mutool is not among the tools CI requires yet). */
-const present = (tool: string, args: string[]): boolean => spawnSync(tool, args, { stdio: 'ignore' }).status === 0;
+test('bytes after %%EOF and no final end of line: the reading takes the update as the last section', async () => {
+  for (const name of ['tail-zeros', 'tail-html', 'tail-partial-file', 'no-final-eol'] as const) {
+    const input = stampCase(name);
+    const { out } = await appendWith(input, [one]);
+    expect((await open(out)).inspect().pages, name).toBe((await open(input)).inspect().pages);
+  }
+});
 
-test('bytes after %%EOF and no final end of line: the update is the last section for every reader', async () => {
+// The other readers (pdf.js, poppler, MuPDF) are checked by the exit-test harness, not here; qpdf is one of the tools
+// the suite already requires in CI.
+test.skipIf(!hasTool('qpdf'))('bytes after %%EOF and no final end of line: qpdf takes the update as the last section and reports no new error', async () => {
   for (const name of ['tail-zeros', 'tail-html', 'tail-partial-file', 'no-final-eol'] as const) {
     const input = stampCase(name);
     const { out, plan } = await appendWith(input, [one]);
-    expect((await open(out)).inspect().pages, name).toBe((await open(input)).inspect().pages);
-    if (hasTool('qpdf')) {
-      withTempDir((dir) => {
-        const a = join(dir, 'in.pdf');
-        const b = join(dir, 'out.pdf');
-        writeFileSync(a, input);
-        writeFileSync(b, out);
-        // H3: qpdf --check reports no error on the output that it does not report on the input.
-        const before = spawnSync('qpdf', ['--check', a], { encoding: 'utf8' });
-        const after = spawnSync('qpdf', ['--check', b], { encoding: 'utf8' });
-        if (before.status === 0) expect(after.status, `${name}: ${after.stdout}${after.stderr}`).toBe(0);
-        const shown = spawnSync('qpdf', [`--show-object=${plan.firstNew}`, b], { encoding: 'utf8' });
-        expect(shown.stdout, name).toContain('/Marker /Added');
-      });
-    }
-    if (present('mutool', ['-v'])) {
-      withTempDir((dir) => {
-        const b = join(dir, 'out.pdf');
-        writeFileSync(b, out);
-        const shown = spawnSync('mutool', ['show', b, String(plan.firstNew)], { encoding: 'utf8' });
-        expect(shown.stdout, name).toMatch(/\/Marker\s*\/Added/);
-      });
-    }
+    withTempDir((dir) => {
+      const a = join(dir, 'in.pdf');
+      const b = join(dir, 'out.pdf');
+      writeFileSync(a, input);
+      writeFileSync(b, out);
+      const before = spawnSync('qpdf', ['--check', a], { encoding: 'utf8' });
+      const after = spawnSync('qpdf', ['--check', b], { encoding: 'utf8' });
+      if (before.status === 0) expect(after.status, `${name}: ${after.stdout}${after.stderr}`).toBe(0);
+      const shown = spawnSync('qpdf', [`--show-object=${plan.firstNew}`, b], { encoding: 'utf8' });
+      expect(shown.stdout, name).toContain('/Marker /Added');
+    });
   }
 });
+
+test('the full form leaves out the objects the reading could not parse, lists them free, and says which', async () => {
+  const input = stampCase('odd-object');
+  const { out, plan, repaired } = await appendWith(input, [one]);
+  expect(repaired).toBe(true);
+  expect(plan.form).toBe('full');
+  expect(plan.omitted).toEqual([9]);
+  expect(listedNumbers(appended(out, input))).not.toContain(9);
+  // The update form leaves nothing out.
+  expect((await appendWith(stampCase('xref-table'), [one])).plan.omitted).toEqual([]);
+});
+
+// Encryption of the new objects comes with the object encryption: the full form of an encrypted file must encrypt
+// the members of object streams (plain inside their stream) under their own number, through ObjectCrypt.
+test.todo('the full form of an encrypted file encrypts the members of object streams under their own numbers');

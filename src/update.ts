@@ -12,12 +12,15 @@
 //   repair a damaged file each in its own way, and an ordinary update would attach to a structure some of them do not
 //   use. Written again, every object is where each reader finds it, as this library read it (a stream with the data it
 //   read and its true /Length). Object and cross-reference streams are not written again: the objects held in object
-//   streams are written as objects of their own, and an object pdf.js would give up on is left out (listed free).
+//   streams are written as objects of their own. An object the reading could not parse (its definition in force is
+//   `undecodable`) is left out, listed free (so every reader reads null there) and named in `UpdatePlan.omitted`. The
+//   full form is only written for a file the reading repaired, so such a file is always reported as repaired.
 //
 // No date, no producer, nothing random: the same input and objects give the same bytes.
 
 import { deflateSync } from 'node:zlib';
 import { decryptString, type ObjectCrypt } from './crypt.ts';
+import { PdfToolsError } from './errors.ts';
 import type { Reader } from './reader.ts';
 import { ByteWriter, writeStreamDictSteps, writeValueSteps, type RefWriter } from './serialise.ts';
 import { isName, PdfDict, PdfRef, PdfString, type PdfValue } from './values.ts';
@@ -48,6 +51,8 @@ export interface UpdatePlan {
   size: number;
   /** /Root (the catalog the reading used), /Info, /Encrypt, /ID as in force. */
   trailer: [string, PdfValue][];
+  /** `full` only: the object numbers left out because the reading could not parse their definition in force. */
+  omitted: number[];
 }
 
 const isStreamBody = (v: PdfValue | StreamBody): v is StreamBody => v !== null && typeof v === 'object' && !Array.isArray(v) && 'data' in v && 'dict' in v;
@@ -68,7 +73,11 @@ export function planUpdate(reader: Reader, catalogRef: PdfRef, newObjects: numbe
     const v = reader.trailer[key];
     if (v !== undefined && v !== null) trailer.push([key, v]);
   }
-  return { form, kind, prev: form === 'update' ? reader.chainStart() : undefined, firstNew, size, trailer };
+  const omitted: number[] = [];
+  if (form === 'full') {
+    for (let num = 1; num < firstNew; num += 1) if (reader.inForce(num)?.undecodable) omitted.push(num);
+  }
+  return { form, kind, prev: form === 'update' ? reader.chainStart() : undefined, firstNew, size, trailer, omitted };
 }
 
 const deflate = (data: Uint8Array): Uint8Array => new Uint8Array(deflateSync(data));
@@ -103,6 +112,8 @@ const widthOf = (n: number): number => {
  * file. A step after every object and every 1,024 entries; a value that cannot be written is `DAMAGED`.
  */
 export function* writeUpdate(reader: Reader, plan: UpdatePlan, objects: readonly NewObject[], crypt: ObjectCrypt | undefined, work: Work): Generator<void, Uint8Array, void> {
+  // New objects of an encrypted file, and objects taken out of its object streams, must be encrypted.
+  if (reader.security && !crypt) throw new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason: 'crypt' });
   const input = reader.bytes;
   const w = new ByteWriter(64 * 1024);
   const base = input.length;
@@ -139,13 +150,14 @@ export function* writeUpdate(reader: Reader, plan: UpdatePlan, objects: readonly
       if ((num & 1023) === 0) yield* step();
       if (changed.has(num)) continue;
       const d = reader.inForce(num);
-      // An object pdf.js gives up on is not written again: its number is listed free, so every reader reads null.
+      // An object the reading could not parse is not written again (plan.omitted): listed free, read as null.
       if (!d || d.undecodable) continue;
       let v = d.value;
       if (v instanceof PdfDict && (isName(v.get('Type'), 'XRef') || isName(v.get('Type'), 'ObjStm'))) continue;
       // Strings and streams of an encrypted file are encrypted with their object's number and generation: written
-      // again under the same ones they stay as they are. An object held in an object stream has plain strings, which
-      // an object of its own must have encrypted.
+      // again under the same ones they stay as they are. An object held in an object stream has plain strings (the
+      // object stream was encrypted as a whole), which an object of its own must have encrypted: through `crypt`,
+      // which an encrypted file must be given.
       if (crypt && security && d.container) {
         v = mapStrings(v, (b) => crypt.string(num, d.gen, b));
       } else if (crypt && security && reader.encrypted(d) && d.num !== num) {
