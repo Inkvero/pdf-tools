@@ -22,6 +22,12 @@ export interface SecurityHandler {
   encryptMetadata: boolean;
 }
 
+/** Encryption of the strings and streams of new objects with a file's key and method, by object number and generation. */
+export interface ObjectCrypt {
+  string(num: number, gen: number, plain: Uint8Array): Uint8Array;
+  stream(num: number, gen: number, plain: Uint8Array): Uint8Array;
+}
+
 const concat = (...parts: Uint8Array[]): Uint8Array => new Uint8Array(Buffer.concat(parts));
 const equal = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
 const md5 = (data: Uint8Array): Uint8Array => new Uint8Array(createHash('md5').update(data).digest());

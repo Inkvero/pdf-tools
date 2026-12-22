@@ -1,9 +1,27 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// The objects an incremental update adds to a file.
+// An incremental update written after a file's own bytes, which stay as they are.
+//
+// Two forms:
+// - `update`: only the new and changed objects, and a cross-reference section of the kind of the section the file's
+//   last `startxref` leads to (a table, or a cross-reference stream), with /Prev to that section. For every file that
+//   was read without repair.
+// - `full`: every object in force written again after the file, followed by the new objects and a section that lists
+//   them all, without /Prev. For a file that needed repair (or whose last `startxref` leads to no section): readers
+//   repair a damaged file each in its own way, and an ordinary update would attach to a structure some of them do not
+//   use. Written again, every object is where each reader finds it, as this library read it (a stream with the data it
+//   read and its true /Length). Object and cross-reference streams are not written again: the objects held in object
+//   streams are written as objects of their own, and an object pdf.js would give up on is left out (listed free).
+//
+// No date, no producer, nothing random: the same input and objects give the same bytes.
 
-import type { PdfDict, PdfValue } from './values.ts';
+import { deflateSync } from 'node:zlib';
+import { decryptString, type ObjectCrypt } from './crypt.ts';
+import type { Reader } from './reader.ts';
+import { ByteWriter, writeStreamDictSteps, writeValueSteps, type RefWriter } from './serialise.ts';
+import { isName, PdfDict, PdfRef, PdfString, type PdfValue } from './values.ts';
+import type { Work } from './work.ts';
 
 /** A stream to write: its dictionary (without /Length, which the writer adds) and its data, encoded, not encrypted. */
 export interface StreamBody {
@@ -16,4 +34,207 @@ export interface NewObject {
   num: number;
   gen: number;
   value: PdfValue | StreamBody;
+}
+
+export interface UpdatePlan {
+  /** `update`: only new objects, /Prev; `full`: every object in force written again, no /Prev. */
+  form: 'update' | 'full';
+  kind: 'table' | 'stream';
+  /** The /Prev (`update` only). */
+  prev: number | undefined;
+  /** The number of the first new object; new objects are numbered on from it. */
+  firstNew: number;
+  /** The trailer's /Size: one past the highest number the section lists (with the `stream` kind's own object). */
+  size: number;
+  /** /Root (the catalog the reading used), /Info, /Encrypt, /ID as in force. */
+  trailer: [string, PdfValue][];
+}
+
+const isStreamBody = (v: PdfValue | StreamBody): v is StreamBody => v !== null && typeof v === 'object' && !Array.isArray(v) && 'data' in v && 'dict' in v;
+
+/**
+ * The plan of the update for a file read by `reader` (its object streams read), the reference of the catalog the
+ * reading used, and `newObjects` new objects. `repaired`: whether the reading repaired the file (the inspection's
+ * `structure.repaired`): such a file gets the full form.
+ */
+export function planUpdate(reader: Reader, catalogRef: PdfRef, newObjects: number, repaired: boolean): UpdatePlan {
+  const newest = reader.newestSectionKind();
+  const form = newest === undefined || repaired ? 'full' : 'update';
+  const kind = newest ?? 'table';
+  const firstNew = reader.highestObjectNumber() + 1;
+  const size = firstNew + newObjects + (kind === 'stream' ? 1 : 0);
+  const trailer: [string, PdfValue][] = [['Root', catalogRef]];
+  for (const key of ['Info', 'Encrypt', 'ID'] as const) {
+    const v = reader.trailer[key];
+    if (v !== undefined && v !== null) trailer.push([key, v]);
+  }
+  return { form, kind, prev: form === 'update' ? reader.chainStart() : undefined, firstNew, size, trailer };
+}
+
+const deflate = (data: Uint8Array): Uint8Array => new Uint8Array(deflateSync(data));
+const refText: RefWriter = (w, r) => w.text(`${r.num} ${r.gen} R`);
+
+/** `v` with every string replaced by `f` of its bytes; dictionaries and arrays copied, everything else as it is. */
+function mapStrings(v: PdfValue, f: (bytes: Uint8Array) => Uint8Array): PdfValue {
+  if (v instanceof PdfString) {
+    const bytes = f(v.bytes());
+    return new PdfString(() => bytes, undefined, bytes.length);
+  }
+  if (Array.isArray(v)) return v.map((x) => mapStrings(x, f));
+  if (v instanceof PdfDict) {
+    const d = new PdfDict(v.entries.map(([k, x]) => [k, mapStrings(x, f)] as [string, PdfValue]));
+    d.stream = v.stream;
+    return d;
+  }
+  return v;
+}
+
+/** Bytes needed for `n` as an unsigned big-endian number (at least 1). */
+const widthOf = (n: number): number => {
+  let w = 1;
+  while (n >= 2 ** (8 * w)) w += 1;
+  return w;
+};
+
+/**
+ * The file with the update after it: the input's bytes as they are, an end of line if they do not end in one, the
+ * objects (for the `full` form every object in force first), the cross-reference section and the trailer. `crypt`
+ * encrypts the strings and streams of the new objects (and of objects taken out of object streams) for an encrypted
+ * file. A step after every object and every 1,024 entries; a value that cannot be written is `DAMAGED`.
+ */
+export function* writeUpdate(reader: Reader, plan: UpdatePlan, objects: readonly NewObject[], crypt: ObjectCrypt | undefined, work: Work): Generator<void, Uint8Array, void> {
+  const input = reader.bytes;
+  const w = new ByteWriter(64 * 1024);
+  const base = input.length;
+  const last = input[input.length - 1];
+  if (input.length === 0 || (last !== 0x0a && last !== 0x0d)) w.byte(0x0a);
+  const offsets = new Map<number, { offset: number; gen: number }>();
+  let values = 0;
+  const due = (): boolean => (++values & 4095) === 0;
+  const step = function* (): Generator<void, void, void> {
+    work.checkpoint();
+    yield;
+  };
+
+  function* writeObject(num: number, gen: number, value: PdfValue | StreamBody): Generator<void, void, void> {
+    offsets.set(num, { offset: base + w.length, gen });
+    w.text(`${num} ${gen} obj\n`);
+    if (isStreamBody(value)) {
+      yield* writeStreamDictSteps(w, value.dict, value.data.length, refText, due);
+      w.text('\nstream\n');
+      w.raw(value.data);
+      w.text('\nendstream\nendobj\n');
+    } else {
+      yield* writeValueSteps(w, value, refText, due);
+      w.text('\nendobj\n');
+    }
+    yield* step();
+  }
+
+  const changed = new Set(objects.map((o) => o.num));
+  if (plan.form === 'full') {
+    const security = reader.security;
+    const highest = reader.highestObjectNumber();
+    for (let num = 1; num <= highest; num += 1) {
+      if ((num & 1023) === 0) yield* step();
+      if (changed.has(num)) continue;
+      const d = reader.inForce(num);
+      // An object pdf.js gives up on is not written again: its number is listed free, so every reader reads null.
+      if (!d || d.undecodable) continue;
+      let v = d.value;
+      if (v instanceof PdfDict && (isName(v.get('Type'), 'XRef') || isName(v.get('Type'), 'ObjStm'))) continue;
+      // Strings and streams of an encrypted file are encrypted with their object's number and generation: written
+      // again under the same ones they stay as they are. An object held in an object stream has plain strings, which
+      // an object of its own must have encrypted.
+      if (crypt && security && d.container) {
+        v = mapStrings(v, (b) => crypt.string(num, d.gen, b));
+      } else if (crypt && security && reader.encrypted(d) && d.num !== num) {
+        v = mapStrings(v, (b) => crypt.string(num, d.gen, decryptString(security, d.num, d.gen, b)));
+      }
+      if (v instanceof PdfDict && v.stream) yield* writeObject(num, d.gen, { dict: v, data: v.stream.data });
+      else yield* writeObject(num, d.gen, v);
+    }
+  }
+  for (const o of objects) {
+    let value = o.value;
+    if (crypt) {
+      if (isStreamBody(value)) {
+        value = { dict: mapStrings(value.dict, (b) => crypt.string(o.num, o.gen, b)) as PdfDict, data: crypt.stream(o.num, o.gen, value.data) };
+      } else value = mapStrings(value, (b) => crypt.string(o.num, o.gen, b));
+    }
+    yield* writeObject(o.num, o.gen, value);
+  }
+
+  const trailerText = (): string => {
+    const t = new ByteWriter(256);
+    for (const [key, value] of plan.trailer) {
+      t.byte(0x2f);
+      t.text(key);
+      t.byte(0x20);
+      const gen = writeValueSteps(t, value, refText, () => false);
+      while (!gen.next().done);
+    }
+    if (plan.prev !== undefined) t.text(`/Prev ${plan.prev}`);
+    return Buffer.from(t.copy()).toString('latin1');
+  };
+
+  if (plan.kind === 'table') {
+    const nums = plan.form === 'full' ? Array.from({ length: plan.size }, (_, i) => i) : [...offsets.keys()].sort((a, b) => a - b);
+    // Free entries (full form): a list from entry 0 through every unused number back to 0.
+    const free = plan.form === 'full' ? nums.filter((n) => n !== 0 && !offsets.has(n)) : [];
+    const nextFree = new Map<number, number>();
+    free.forEach((n, i) => nextFree.set(n, free[i + 1] ?? 0));
+    const xrefAt = base + w.length;
+    w.text('xref\r\n');
+    let entries = 0;
+    for (let i = 0; i < nums.length; ) {
+      let j = i;
+      while (j + 1 < nums.length && nums[j + 1] === nums[j] + 1) j += 1;
+      w.text(`${nums[i]} ${j - i + 1}\r\n`);
+      for (let k = i; k <= j; k += 1) {
+        const n = nums[k];
+        const e = offsets.get(n);
+        if (e) w.text(`${String(e.offset).padStart(10, '0')} ${String(e.gen).padStart(5, '0')} n\r\n`);
+        else if (n === 0) w.text(`${String(free[0] ?? 0).padStart(10, '0')} 65535 f\r\n`);
+        else w.text(`${String(nextFree.get(n) ?? 0).padStart(10, '0')} 00000 f\r\n`);
+        if ((++entries & 1023) === 0) yield* step();
+      }
+      i = j + 1;
+    }
+    w.text(`trailer\n<</Size ${plan.size}${trailerText()}>>\nstartxref\n${xrefAt}\n%%EOF\n`);
+  } else {
+    // The cross-reference stream is the last new object, listed in its own section; it is never encrypted.
+    const self = plan.size - 1;
+    const at = base + w.length;
+    offsets.set(self, { offset: at, gen: 0 });
+    const nums = [...offsets.keys()].sort((a, b) => a - b);
+    const wide = widthOf(at);
+    const row = 1 + wide + 2;
+    const rows = new Uint8Array(nums.length * row);
+    nums.forEach((n, i) => {
+      const e = offsets.get(n)!;
+      const r = i * row;
+      rows[r] = 1;
+      for (let b = 0; b < wide; b += 1) rows[r + 1 + b] = Math.floor(e.offset / 2 ** (8 * (wide - 1 - b))) & 0xff;
+      rows[r + 1 + wide] = (e.gen >> 8) & 0xff;
+      rows[r + 2 + wide] = e.gen & 0xff;
+      if (((i + 1) & 1023) === 0) work.checkpoint();
+    });
+    const index: number[] = [];
+    for (let i = 0; i < nums.length; ) {
+      let j = i;
+      while (j + 1 < nums.length && nums[j + 1] === nums[j] + 1) j += 1;
+      index.push(nums[i], j - i + 1);
+      i = j + 1;
+    }
+    const data = deflate(rows);
+    w.text(`${self} 0 obj\n<</Type/XRef/Size ${plan.size}/W[1 ${wide} 2]/Index[${index.join(' ')}]/Filter/FlateDecode${trailerText()}/Length ${data.length}>>\nstream\n`);
+    w.raw(data);
+    w.text(`\nendstream\nendobj\nstartxref\n${at}\n%%EOF\n`);
+  }
+  yield* step();
+  const out = new Uint8Array(base + w.length);
+  out.set(input, 0);
+  out.set(w.bytes.subarray(0, w.length), base);
+  return out;
 }

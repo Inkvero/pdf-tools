@@ -1568,6 +1568,20 @@ export class Reader {
     return this.startxrefs.at(-1);
   }
 
+  /** The kind of the section `chainStart()` leads to (a hybrid file's table: `table`); undefined when it leads to none. */
+  newestSectionKind(): 'table' | 'stream' | undefined {
+    return this.chainSections[0]?.kind;
+  }
+
+  /** The highest object number in the file: of every definition read, and the trailer's /Size less one. */
+  highestObjectNumber(): number {
+    let n = 0;
+    for (const d of this.defs) if (d.num > n) n = d.num;
+    const size = this.resolve(this.trailer.Size);
+    if (typeof size === 'number' && Number.isSafeInteger(size) && size - 1 > n) n = size - 1;
+    return n;
+  }
+
   /** Follows the last `startxref` and every /Prev, and settles the trailer and the entries in force. */
   *buildChain(): Generator<void, void, void> {
     const chain: Section[] = [];

@@ -308,6 +308,20 @@ export function findCatalog(reader: Reader): PdfDict {
 }
 
 /**
+ * The reference of the catalog `findCatalog` returns: the trailer's /Root, or the definition of the latest catalog in
+ * force. A catalog written directly in the trailer has no reference: `DAMAGED`.
+ */
+export function findCatalogRef(reader: Reader): PdfRef {
+  const catalog = findCatalog(reader);
+  const root = reader.trailer.Root;
+  if (root instanceof PdfRef && reader.resolve(root) === catalog) return root;
+  for (const d of reader.defs) {
+    if (d.value === catalog && reader.inForce(d.num) === d) return new PdfRef(d.num, d.gen);
+  }
+  throw damaged('the catalog is not an indirect object');
+}
+
+/**
  * The structure of a file, read as far as the trailers: every object definition outside object streams, the
  * cross-reference chain and the trailers. Encryption is not opened and no object stream is read yet.
  */
