@@ -770,6 +770,17 @@ export class Lexer {
    * buffer and the offset: cleared when the buffer changes.
    */
   private stopped: { offset: number; skip: 0 | 1 | 2; at: number; start: number; num: number; gen: number } | undefined;
+  /**
+   * Whether the value is read in steps. The token read then stops in a keyword that runs past SCAN_CHECK bytes (see
+   * stopWord), and the reading in steps reads the rest of it with a yield between two stretches (wordSteps).
+   */
+  private quick = false;
+  /**
+   * The keyword the token read stopped in, while its extent is still being found: its token (`end`, and this
+   * lexer's `pos`, are where the read stopped), and whether the lookahead's second token is owed, read once the
+   * keyword ends (see owe). Undefined otherwise: then every token read is whole.
+   */
+  private word: { t: Token; owed: boolean } | undefined;
 
   constructor(bytes: Uint8Array, work: Work) {
     this.bytes = bytes;
@@ -785,6 +796,7 @@ export class Lexer {
     this.escapes = [];
     this.escapesTo = 0;
     this.stopped = undefined;
+    this.word = undefined;
   }
 
   // ---- tokens (pdf.js Lexer.getObj) ----
@@ -904,12 +916,14 @@ export class Lexer {
       this.pos = i + 1;
       return { k: CMD, v: String.fromCharCode(ch), start, end: i + 1 };
     }
-    // Its extent, with the time limit checked every SCAN_CHECK bytes, as for a long name or number.
+    // Its extent, with the time limit checked every SCAN_CHECK bytes, as for a long name or number. Read in steps, the
+    // read stops after the first SCAN_CHECK bytes instead (see stopWord).
     let j = i + 1;
     for (;;) {
       const stop = Math.min(b.length, j + SCAN_CHECK);
       while (j < stop && CLASS[b[j]] === 0) j += 1;
       if (j < stop || j >= b.length) break;
+      if (this.quick) return this.stopWord(i, j, odd);
       this.work.checkpoint();
     }
     if (!this.qpdf && b.subarray(i, j).includes(0x0b)) this.ambiguous = true;
@@ -920,6 +934,73 @@ export class Lexer {
     if (word === 'false') return { k: LIT, v: false, start, end: j };
     if (word === 'null') return { k: LIT, v: null, start, end: j };
     return { k: CMD, v: word, start, end: j };
+  }
+
+  // ---- a long keyword, read in steps ----
+  // Read in steps, the token read stops in a keyword once its first SCAN_CHECK bytes are read, and notes it in `word`:
+  // its token holds what is known already (its first MAX_KEYWORD + 1 bytes, odd, and what the bytes read so far make
+  // it: irregular, ambiguous), with `end` and `pos` where it stopped. Nothing reads past it until it ends: the readings
+  // in steps test `word` after every part they read at once (each value among them), and wordSteps reads the rest in
+  // stretches of SCAN_CHECK bytes, a checkpoint and a yield before each, as the read at once checks the time between
+  // them. The token and the reading's flags are then what the read at once gives.
+
+  /** Notes the keyword from `i` whose first stretch ended at `j`, unended, and gives its token so far. */
+  private stopWord(i: number, j: number, odd: { flag: boolean }): Token {
+    const b = this.bytes;
+    if (!this.qpdf && b.subarray(i, j).includes(0x0b)) this.ambiguous = true;
+    // Longer than MAX_KEYWORD.
+    odd.flag = true;
+    this.pos = j;
+    const t: Token = { k: CMD, v: latin1(b.subarray(i, i + MAX_KEYWORD + 1)), start: i, end: j };
+    this.word = { t, owed: false };
+    return t;
+  }
+
+  /**
+   * One more stretch of the keyword in `word`: the bytes read are checked as the read at once checks the whole
+   * keyword (a vertical tab, a control byte). At its end, `word` is cleared and the owed token, if any, is read.
+   */
+  private wordStretch(w: { t: Token; owed: boolean }): void {
+    const b = this.bytes;
+    const CLASS = this.cls;
+    const from = w.t.end;
+    const stop = Math.min(b.length, from + SCAN_CHECK);
+    let j = from;
+    while (j < stop && CLASS[b[j]] === 0) j += 1;
+    if (!this.qpdf && b.subarray(from, j).includes(0x0b)) this.ambiguous = true;
+    if (this.hasControl(from, j)) w.t.irregular = true;
+    w.t.end = j;
+    this.pos = j;
+    if (j < stop || j >= b.length) {
+      this.word = undefined;
+      // (The owed token may be a long keyword too: then it is noted in turn.)
+      if (w.owed) this.buf2 = this.token();
+    }
+  }
+
+  /** The rest of the keyword in `word` (and of any the owed token starts), in steps; `paced` counts again from its end. */
+  private *wordSteps(): Generator<void, void, void> {
+    for (let w = this.word; w !== undefined; w = this.word) {
+      this.work.checkpoint();
+      yield;
+      this.wordStretch(w);
+    }
+    this.paceValues = this.objectValues;
+    this.paceAt = performance.now();
+    this.pacePos = this.pos;
+  }
+
+  /**
+   * As shift, for the last token a reference uses up (its `R`), when the token now after it is a keyword the read
+   * stopped in: the token after that one is owed, read once the keyword ends (wordStretch).
+   */
+  private owe(w: { t: Token; owed: boolean }): void {
+    if (this.buf1.form !== undefined) this.addForm(this.buf1.form, false);
+    if (this.buf1.odd) this.odd = true;
+    if (this.buf1.irregular) this.irregular = true;
+    this.consumedEnd = this.buf1.end;
+    this.buf1 = this.buf2;
+    w.owed = true;
   }
 
   /**
@@ -1223,7 +1304,9 @@ export class Lexer {
   private refill(at: number): void {
     this.pos = at;
     this.buf1 = this.token();
-    this.buf2 = this.token();
+    // (Read in steps, the first may be a keyword the read stopped in: the second is owed, see owe.)
+    if (this.word !== undefined) this.word.owed = true;
+    else this.buf2 = this.token();
   }
 
   private enter(): void {
@@ -1264,7 +1347,9 @@ export class Lexer {
             this.irregular = true;
           }
           this.shift();
-          this.shift();
+          // (Read in steps, the token after the `R` may be a keyword the read stopped in: see owe.)
+          if (this.word === undefined) this.shift();
+          else this.owe(this.word);
           // A reference to object 0, or with a generation a free entry or nothing has: qpdf reads null.
           if (t.v === 0 || gen >= 65535) this.irregular = true;
           // An object number above 8388607: MuPDF warns as it parses it (it parses a whole object stream at once).
@@ -1376,14 +1461,26 @@ export class Lexer {
 
   /** A dictionary whose entries are read, at its `>>` (or the end of the data): the dictionary, with its stream data if a stream follows. */
   private dictEnd(o: OpenDict): PdfDict {
+    const d = this.dictMade(o);
+    if (this.streamFollows()) this.stream(d);
+    return d;
+  }
+
+  /** The dictionary whose entries are read (see dictEnd). */
+  private dictMade(o: OpenDict): PdfDict {
     const { entries } = o;
     // A key written twice: readers keep the first or the last. (Or two keys pypdf decodes to one text.)
     if (entries.length > 1 && (o.wideKeys ? pypdfRepeats(entries) : repeatsKey(entries))) this.irregular = true;
     const d = new PdfDict(entries);
     if (o.reals) d.reals = o.reals;
+    return d;
+  }
+
+  /** After a dictionary, at its `>>` (or the end of the data): true when its stream data is read next (see stream); otherwise its `>>` is used up. */
+  private streamFollows(): boolean {
     if (this.buf1.k === EOF) {
       this.odd = true;
-      return d;
+      return false;
     }
     if (isCmd(this.buf2, 'stream')) {
       // The canonical form ends at `stream`: the data is not part of it.
@@ -1394,13 +1491,10 @@ export class Lexer {
       // readers disagree (pdf.js reads a stream, qpdf ends the dictionary and reads on in the data).
       const nested = this.depth > 1;
       if (nested) this.nestedStream = true;
-      if (!(nested && this.options.mode === 'noNested')) {
-        this.stream(d);
-        return d;
-      }
+      if (!(nested && this.options.mode === 'noNested')) return true;
     }
     this.shift();
-    return d;
+    return false;
   }
 
   // ---- values in steps ----
@@ -1441,10 +1535,22 @@ export class Lexer {
 
   /** As getObj, in steps, for a value that `opens`. */
   private *getObjSteps(): Generator<void, PdfValue, void> {
-    if (this.depth >= STEP_DEPTH) return this.getObj();
+    if (this.depth >= STEP_DEPTH) {
+      // At maxDepth the value cannot be entered: getObj reads one more token and the limit error follows.
+      if (this.depth >= this.work.limits.maxDepth) return this.getObj();
+      // Deeper, the rest of the value is read at once (only with maxDepth raised), its keywords too, with their
+      // checkpoints.
+      this.quick = false;
+      try {
+        return this.getObj();
+      } finally {
+        this.quick = true;
+      }
+    }
     this.countValue();
     const t = this.buf1;
     this.shift();
+    if (this.word !== undefined) yield* this.wordSteps();
     return isCmd(t, '[') ? yield* this.arraySteps() : yield* this.dictSteps();
   }
 
@@ -1454,7 +1560,9 @@ export class Lexer {
       const out: PdfValue[] = [];
       while (!isCmd(this.buf1, ']') && this.buf1.k !== EOF) {
         out.push(this.opens() ? yield* this.getObjSteps() : this.getObj());
-        if (this.paced()) {
+        // The value's last token read may have stopped in a keyword: it ends first (see wordSteps).
+        if (this.word !== undefined) yield* this.wordSteps();
+        else if (this.paced()) {
           this.work.checkpoint();
           yield;
         }
@@ -1473,7 +1581,8 @@ export class Lexer {
         const items: PdfValue[] = [];
         while (!isCmd(this.buf1, '>>') && this.buf1.k !== EOF) {
           items.push(this.opens() ? yield* this.getObjSteps() : this.getObj());
-          if (this.paced()) {
+          if (this.word !== undefined) yield* this.wordSteps();
+          else if (this.paced()) {
             this.work.checkpoint();
             yield;
           }
@@ -1483,22 +1592,36 @@ export class Lexer {
       while (!this.qpdf && !isCmd(this.buf1, '>>') && this.buf1.k !== EOF) {
         const key = this.dictKey(d);
         if (key !== null) {
+          // (The key's shift may have stopped in a keyword after the value's first token: it ends first.)
+          if (this.word !== undefined) yield* this.wordSteps();
           const written = this.buf1;
           this.dictEntry(d, key, written, this.opens() ? yield* this.getObjSteps() : this.getObj());
         }
-        if (this.paced()) {
+        if (this.word !== undefined) yield* this.wordSteps();
+        else if (this.paced()) {
           this.work.checkpoint();
           yield;
         }
       }
-      return this.dictEnd(d);
+      const made = this.dictMade(d);
+      if (this.streamFollows()) yield* this.streamSteps(made);
+      return made;
     } finally {
       this.depth -= 1;
     }
   }
 
-  /** The data of a stream whose dictionary just ended: pdf.js Parser.makeStream. */
+  /** The data of a stream whose dictionary just ended (see streamSteps), at once: its steps are run to the end. */
   private stream(d: PdfDict): void {
+    for (const steps = this.streamSteps(d); !steps.next().done; );
+  }
+
+  /**
+   * The data of a stream whose dictionary just ended: pdf.js Parser.makeStream. Read in steps, a keyword the read
+   * stops in ends before the next part of the stream is read (one in the token after the stream ends where the
+   * reading tests after each value); read at once, no keyword stops.
+   */
+  private *streamSteps(d: PdfDict): Generator<void, void, void> {
     const b = this.bytes;
     // The one form: `>>`, white space without comments, `stream`, then LF or CR LF (a CR alone, a comment or
     // anything else on the line is read differently: some readers start the data there, others after).
@@ -1523,6 +1646,7 @@ export class Lexer {
     if (wanted !== undefined && Number.isSafeInteger(wanted) && wanted >= 0 && start + wanted <= b.length) {
       this.pos = start + wanted;
       const next = this.token();
+      if (this.word !== undefined) yield* this.wordSteps();
       if (isCmd(next, 'endstream')) {
         length = wanted;
         this.pos = next.end;
@@ -1552,6 +1676,7 @@ export class Lexer {
       // pdf.js then reads the whole word that starts with `end` as one token.
       this.pos = at.offset;
       this.pos = this.token().end;
+      if (this.word !== undefined) yield* this.wordSteps();
     }
     d.stream = { data: b.subarray(start, start + length), declaredLength: typeof declared === 'number' ? declared : undefined, source: b, start };
     this.consumedEnd = this.pos;
@@ -1600,7 +1725,7 @@ export class Lexer {
   }
 
   private readValue(offset: number, qpdf: boolean, options: ReadOptions): ValueReading & { ambiguous: boolean } {
-    this.startValue(qpdf, options);
+    this.startValue(qpdf, options, false);
     try {
       this.refill(offset);
       return this.valueRead(this.getObj());
@@ -1610,18 +1735,25 @@ export class Lexer {
   }
 
   private *readValueSteps(offset: number, qpdf: boolean, options: ReadOptions): Generator<void, ValueReading & { ambiguous: boolean }, void> {
-    this.startValue(qpdf, options);
+    this.startValue(qpdf, options, true);
     try {
       this.refill(offset);
+      if (this.word !== undefined) yield* this.wordSteps();
       this.paceStart();
-      return this.valueRead(this.opens() ? yield* this.getObjSteps() : this.getObj());
+      const value = this.opens() ? yield* this.getObjSteps() : this.getObj();
+      // (A keyword the read stopped in after the value, in the lookahead: it ends before the reading does, as the read
+      // at once reads it whole.)
+      if (this.word !== undefined) yield* this.wordSteps();
+      return this.valueRead(value);
     } finally {
       this.endValue();
     }
   }
 
-  /** Before a value is read: what the reading notes, cleared. */
-  private startValue(qpdf: boolean, options: ReadOptions): void {
+  /** Before a value is read: what the reading notes, cleared; `quick` for a reading in steps (see stopWord). */
+  private startValue(qpdf: boolean, options: ReadOptions, quick: boolean): void {
+    this.quick = quick;
+    this.word = undefined;
     this.depth = 0;
     this.objectValues = 0;
     this.odd = false;
@@ -1660,6 +1792,9 @@ export class Lexer {
 
   /** After a value is read, or its reading failed. */
   private endValue(): void {
+    // (A reading that failed may leave a keyword unended: the token is not used.)
+    this.quick = false;
+    this.word = undefined;
     this.qpdf = false;
     this.cls = CLASS;
     this.options = {};
