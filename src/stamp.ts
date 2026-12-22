@@ -128,7 +128,9 @@ export function* stampSteps(snapshot: StampSnapshot, work: Work): Generator<void
 
   // New objects of an encrypted file are encrypted with its own key and methods.
   const bytes = yield* writeUpdate(reader, plan, objects, reader.security ? objectCrypt(reader.security) : undefined, work);
-  const allowed = snapshot.limits.maxAddedBytes + PER_PAGE * pages.length + (plan.form === 'full' ? snapshot.bytes.length : 0);
+  // The output may be the input plus 1,024 bytes a page plus maxAddedBytes; a file written again whole (one the
+  // reading repaired) may be twice the input plus the same.
+  const allowed = snapshot.limits.maxAddedBytes + PER_PAGE * pages.length + (repaired || plan.form === 'full' ? snapshot.bytes.length : 0);
   if (bytes.length - snapshot.bytes.length > allowed) throw limitError('maxAddedBytes', snapshot.limits.maxAddedBytes, 'the stamp would add more bytes than allowed');
 
   const activeContent = (Object.keys(inspection.active) as ActiveKind[]).filter((k) => inspection.active[k] > 0);

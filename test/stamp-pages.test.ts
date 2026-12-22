@@ -14,7 +14,7 @@ import { expectCode } from './support/tools.ts';
 const T = 'Beleg · Ayşe Yılmaz · durch Đorđe Čolić · 2026-12-22';
 
 /** Cases whose contents cannot be ended cleanly: the stamp refuses them as DAMAGED. */
-const REFUSED: ReadonlySet<StampCaseName> = new Set(['open-inline-image']);
+const REFUSED: ReadonlySet<StampCaseName> = new Set(['open-inline-image', 'extra-Q-1025']);
 
 /** `bytes` as the reading sees them: the reader, and each page (the version in force) in page order. */
 async function readBack(bytes: Uint8Array): Promise<{ reading: Reading; pages: PageNode[] }> {
@@ -227,6 +227,14 @@ test('the contents walk: the q opened before, what closes after', async () => {
     const list = reading.reader.resolve(pages[0].node.get('Contents')) as PdfValue[];
     expect(streamText(reading, list[0]), name).toBe(openText);
     expect(streamText(reading, list.at(-2)), name).toBe(closeText);
+  }
+  // At most 1,024 extra q are opened; contents that need more are DAMAGED.
+  {
+    const { reading, pages } = await readBack((await stamp(stampCase('extra-Q-1024'), { text: 'x' })).bytes);
+    const list = reading.reader.resolve(pages[0].node.get('Contents')) as PdfValue[];
+    expect(streamText(reading, list[0])).toBe(`\n${Array.from({ length: 1025 }, () => 'q').join(' ')}\n`);
+    expect(streamText(reading, list.at(-2))).toBe('\nQ\n');
+    expect((await expectCode(stamp(stampCase('extra-Q-1025'), { text: 'x' }), 'DAMAGED')).message).toMatch(/unbalanced/);
   }
   // Contents that end inside an inline image cannot be closed by what follows them.
   const e = await expectCode(stamp(stampCase('open-inline-image'), { text: 'x' }), 'DAMAGED');

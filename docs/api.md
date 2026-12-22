@@ -545,6 +545,19 @@ The stamp is drawn after the page's own content. A reader that stops reading a p
 image it cannot decode, for example) does not reach the stamp on that page, as it does not reach the rest of the
 page's own content.
 
+A page whose content ends with more `Q` than it has `q` before them is wrapped so that its extra `Q` cannot undo the
+stamp's own state: up to 1,024 such extra `Q` on a page. A page that needs more, and a page whose content ends inside
+a string, an array, a dictionary or an inline image, is `DAMAGED`.
+
+### `StampLimits` and `defaultStampLimits`
+
+`options.limits` of `stamp` takes the keys of [`Limits`](#limits-and-defaultlimits) (with `maxPages` 10 000 by default
+instead of 2 000) and `maxAddedBytes`:
+
+| Limit | Default | What it bounds |
+| --- | --- | --- |
+| `maxAddedBytes` | 5 000 000 | The output is at most the input's length plus 1,024 bytes per page plus `maxAddedBytes`. A file that had to be repaired to be read is written again whole after its own bytes: for it the output is at most twice the input's length plus 1,024 bytes per page plus `maxAddedBytes`. Beyond that: `LIMIT_EXCEEDED` with `limit: 'maxAddedBytes'`. |
+
 ## `PdfDoc`
 
 | Member | |
