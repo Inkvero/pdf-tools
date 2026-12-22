@@ -306,18 +306,41 @@ export interface Given {
  */
 export type Inheritance = ReadonlyMap<PageNode, readonly (Given | undefined)[]>;
 
+/** Entries the checks of the whole input look at between two steps (a dictionary looked into counts as all of its entries). */
+const LOOK_STEP = 4096;
+
+/**
+ * Counts the entries a check of the whole input looks at, for its steps: `due(n)`, called before `n` more are looked
+ * at, is true (after a checkpoint) when they would take the count since the last step past LOOK_STEP, and the step then
+ * comes before them. So a step looks at LOOK_STEP entries at most, or at one larger dictionary alone.
+ */
+function looks(work: Work): (n: number) => boolean {
+  let looked = 0;
+  return (n: number): boolean => {
+    const due = looked > 0 && looked + n > LOOK_STEP;
+    if (due) {
+      work.checkpoint();
+      looked = 0;
+    }
+    looked += n;
+    return due;
+  };
+}
+
 /** Whether `node` gives `key`: it holds it, as a value that is not null and not a reference that leads to nothing. */
 const gives = (reader: Reader, node: PdfDict, key: string): boolean => node.has(key) && reader.resolve(node.get(key)) !== null;
 
 /**
  * The inherited attributes of every page and of each node above one, worked out once for each node from the node
- * above it, so that a deep tree costs one look at each node however many pages it has. A step per 1,024 nodes.
+ * above it, so that a deep tree costs one look at each node however many pages it has. A step per 1,024 nodes, and
+ * one when the entries of the nodes looked into since the last step pass LOOK_STEP (see `looks`).
  */
-function* inheritance(reader: Reader, leaves: readonly PageNode[], work: Work): Generator<void, Inheritance, void> {
+export function* inheritance(reader: Reader, leaves: readonly PageNode[], work: Work): Generator<void, Inheritance, void> {
   const memo = new Map<PageNode, readonly (Given | undefined)[]>();
   const none: readonly (Given | undefined)[] = INHERITED.map(() => undefined);
   const path: PageNode[] = [];
   let steps = 0;
+  const due = looks(work);
   for (const leaf of leaves) {
     for (let n: PageNode | undefined = leaf; n !== undefined && !memo.has(n); n = n.up) {
       path.push(n);
@@ -329,6 +352,8 @@ function* inheritance(reader: Reader, leaves: readonly PageNode[], work: Work): 
     // From the top down: each node's attributes are those above it, with the ones it gives itself in their place.
     while (path.length > 0) {
       const n = path.pop()!;
+      // (Each attribute is looked up in the node's entries.)
+      if (due(n.node.entries.length)) yield;
       const above = n.up === undefined ? none : memo.get(n.up)!;
       let own: (Given | undefined)[] | undefined;
       for (let i = 0; i < INHERITED.length; i += 1) {
@@ -369,27 +394,6 @@ function quarterTurns(reader: Reader, given: Given): boolean {
     value = written;
   }
   return typeof value === 'number' && Number.isSafeInteger(value) && value % 90 === 0;
-}
-
-/** Entries the checks of the whole input look at between two steps (a dictionary looked into counts as all of its entries). */
-const LOOK_STEP = 4096;
-
-/**
- * Counts the entries a check of the whole input looks at, for its steps: `due(n)`, called before `n` more are looked
- * at, is true (after a checkpoint) when they would take the count since the last step past LOOK_STEP, and the step then
- * comes before them. So a step looks at LOOK_STEP entries at most, or at one larger dictionary alone.
- */
-function looks(work: Work): (n: number) => boolean {
-  let looked = 0;
-  return (n: number): boolean => {
-    const due = looked > 0 && looked + n > LOOK_STEP;
-    if (due) {
-      work.checkpoint();
-      looked = 0;
-    }
-    looked += n;
-    return due;
-  };
 }
 
 /**
@@ -435,14 +439,12 @@ export function* checkDocument(
     if (repeatedKey(n.node)) throw damaged('more than one reading');
   }
 
-  // A signature anywhere in the file, in any revision: a signature value, or a signature field.
-  let steps = 0;
+  // A signature anywhere in the file, in any revision: a signature value, or a signature field. Each definition is
+  // counted for the steps, and a dictionary as all of its entries besides.
+  const scanned = looks(work);
   for (const d of reader.defs) {
-    if ((++steps & 4095) === 0) {
-      work.checkpoint();
-      yield;
-    }
     const v = d.value;
+    if (scanned(v instanceof PdfDict ? 1 + v.entries.length : 1)) yield;
     if (!(v instanceof PdfDict)) continue;
     if (v.has('ByteRange') || isName(v.get('FT'), 'Sig') || isName(v.get('Type'), 'Sig') || isName(v.get('Type'), 'DocTimeStamp')) throw notMergeable('signature');
   }

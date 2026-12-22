@@ -5,16 +5,18 @@
 // made at once, with a step after every 4,096 values looked at; the same first fault in a file with two; and the merge
 // of a page whose resources refer to large arrays gives the bytes and the report it gave before the checks were made in
 // steps. The checks of the whole input give steps too, counted by the entries they look at: the name trees of the
-// catalog, each looked into once however many entries of /Names lead to it. The definitions of an object stream are
-// looked through once, however many of its objects the pages reach. The inputs are made in code.
+// catalog, each looked into once however many entries of /Names lead to it; the search for signatures; the inherited
+// attributes of large nodes of the page tree. The definitions of an object stream are looked through once, however
+// many of its objects the pages reach. The inputs are made in code.
 
 import { createHash } from 'node:crypto';
 import { copyInput } from '../src/copy.ts';
 import { analyse, readPages, type Analysis, type PageNode, type Reading } from '../src/document.ts';
 import { createMerger, defaultLimits, merge, PdfToolsError, type MergeDrop, type MergeResult } from '../src/index.ts';
-import { checkDocument, Findings, InputRules, PAGE_DROPS, type Inheritance } from '../src/mergeable.ts';
+import { checkDocument, Findings, inheritance, InputRules, PAGE_DROPS, type Inheritance } from '../src/mergeable.ts';
 import { readArguments } from '../src/options.ts';
 import type { Definition, Reader } from '../src/reader.ts';
+import type { Limits } from '../src/types.ts';
 import { PdfDict, PdfRef, type PdfValue } from '../src/values.ts';
 import { drive, Work } from '../src/work.ts';
 import { buildPdf, type PdfObject } from './support/build.ts';
@@ -204,8 +206,8 @@ const PINNED = {
 };
 
 /** `bytes` read as a merge reads an input, up to its checks of the whole input: what `checkDocument` takes. */
-async function opened(bytes: Uint8Array): Promise<{ reader: Reader; analysis: Analysis; catalog: PdfDict; leaves: PageNode[]; regular: boolean; work: Work }> {
-  const snapshot = readArguments(bytes, {});
+async function opened(bytes: Uint8Array, limits: Partial<Limits> = {}): Promise<{ reader: Reader; analysis: Analysis; catalog: PdfDict; leaves: PageNode[]; regular: boolean; work: Work }> {
+  const snapshot = readArguments(bytes, { limits });
   const work = new Work(snapshot.limits, undefined);
   const reading: Partial<Reading> = {};
   const analysis = await drive(analyse(snapshot, work, reading), work);
@@ -279,6 +281,19 @@ function streamedInvoice(before: number, o: { annots?: number; rows?: number; le
   });
 }
 
+/** A registration form of one page under a chain of `depth` nodes of the page tree, each with `extra` entries more that no check refuses. */
+function chainedForm(depth: number, extra: number): Uint8Array {
+  const more = entries(extra, 'K', '0');
+  const objects: PdfObject[] = [{ num: 1, body: '<< /Type /Catalog /Pages 10 0 R >>' }];
+  for (let i = 0; i < depth; i += 1) {
+    const kid = i + 1 < depth ? 11 + i : 3;
+    objects.push({ num: 10 + i, body: `<< /Type /Pages ${i > 0 ? `/Parent ${9 + i} 0 R` : ''} /Kids [${kid} 0 R] /Count 1 ${more} >>` });
+  }
+  objects.push({ num: 3, body: `<< /Type /Page /Parent ${9 + depth} 0 R /MediaBox [0 0 595 842] /Contents 4 0 R >>` });
+  objects.push({ num: 4, dict: '', stream: 'BT /F1 12 Tf 72 760 Td (Registration form) Tj ET\n' });
+  return buildPdf({ objects });
+}
+
 /** The definitions the copy of `bytes`'s pages looks through, in all: the lengths of the lists `definitionsOf` gives it. */
 async function definitionsLooked(bytes: Uint8Array): Promise<{ looked: number; definitions: number }> {
   const o = await opened(bytes);
@@ -347,6 +362,57 @@ describe('the checks of the whole input, in steps', () => {
     expect(one.looks).toBe(2);
     // The two files hold the same objects: only the 20,000 entries of /Names make the steps.
     expect(many.steps).toBeGreaterThanOrEqual(one.steps + 4);
+  });
+
+  it('give a step for each large dictionary the search for signatures looks into', async () => {
+    // 19 dictionaries of 20,000 entries that nothing refers to: far fewer than the 4,096 definitions a step once took.
+    const loose = shop({ objects: Array.from({ length: 19 }, (_, i) => ({ num: 10 + i, body: `<< ${entries(20_000, 'K', '0')} >>` })) });
+    const without = checked(await opened(shop()));
+    const withThem = checked(await opened(loose));
+    expect(withThem.value.findings.dropped()).toEqual(without.value.findings.dropped());
+    expect(withThem.steps).toBeGreaterThanOrEqual(without.steps + 19);
+  });
+
+  it('give a step for each large node of the page tree whose inherited attributes are worked out', async () => {
+    // 10 nodes of 20,000 entries more above one page: far fewer than the 1,024 nodes a step once took.
+    const o = await opened(chainedForm(10, 20_000));
+    const { value, steps } = run(inheritance(o.reader, o.leaves, o.work));
+    expect(steps).toBeGreaterThanOrEqual(10);
+    expect(value.get(o.leaves[0])!.map((g) => g?.holder)).toEqual([undefined, o.leaves[0], undefined, undefined]);
+  });
+
+  it('look into one large node at most in each step, for 19 nodes of 99,990 entries above a page', async () => {
+    // The search for signatures, then the inherited attributes, each looked into all 19 nodes in one step (18.8 MB).
+    const o = await opened(chainedForm(19, 99_990), { timeoutMs: 120_000 });
+    const nodes = new Set<PdfDict>();
+    for (let n = o.leaves[0].up; n !== undefined; n = n.up) nodes.add(n.node);
+    expect(nodes.size).toBe(19);
+    const touched = new Set<PdfDict>();
+    for (const node of nodes) {
+      const get = node.get.bind(node);
+      const has = node.has.bind(node);
+      node.get = (key: string): PdfValue | undefined => {
+        touched.add(node);
+        return get(key);
+      };
+      node.has = (key: string): boolean => {
+        touched.add(node);
+        return has(key);
+      };
+    }
+    const steps = checkDocument(o.reader, o.analysis, o.catalog, o.leaves, o.regular, o.work);
+    let most = 0;
+    let looked = 0;
+    for (;;) {
+      touched.clear();
+      const step = steps.next();
+      most = Math.max(most, touched.size);
+      looked += touched.size;
+      if (step.done) break;
+    }
+    expect(most).toBe(1);
+    // Each node is looked into by both.
+    expect(looked).toBeGreaterThanOrEqual(2 * 19);
   });
 
   it('end a merge whose /Names is one dictionary of 99,990 entries that each lead back to it within the default time limit', async () => {
