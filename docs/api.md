@@ -1118,6 +1118,7 @@ class PdfToolsError extends Error {
 | `ABORTED` | |
 | `INVALID_ARGUMENT` | `path`, for example `'options.limits.maxPages'` |
 | `NOT_MERGEABLE` | `reason` (fixed words, see [`merge`](#errors-of-merge)), `input`, sometimes `key` |
+| `MISSING_GLYPH` | `codePoint`: the first character of the stamp text that the stamp's font has no glyph for. The text is first put in NFC, soft hyphens (U+00AD) are removed, and DŽ (U+01C4) is drawn as D and Ž, so text extracted from the stamp gives those two letters. |
 | `INTERNAL` | `reason`: the class name of the error that was caught |
 
 Errors of `merge` about one input also have `input`, the input counted from 0.

@@ -189,3 +189,27 @@ test('font objects for the same glyphs are the same bytes', () => {
 // Once stamp() exists: every whitelisted character drawn on one page of a generated PDF comes back exactly from
 // pdftotext and mutool, and pdffonts shows the font embedded, subset and with a ToUnicode map.
 test.todo('every whitelisted glyph extracts as its code point (poppler and mutool when present)');
+
+test('a soft hyphen is never drawn and never an error', () => {
+  for (const mode of ['refuse', 'replace'] as const) {
+    const s = shapeText('Rech\u00ADnung', bundledFont(), mode);
+    expect(s.text).toBe('Rechnung');
+    expect(s.replaced).toEqual([]);
+  }
+  expect(shapeText('\u00AD', bundledFont(), 'refuse').gids).toEqual([]);
+});
+
+test('DŽ (U+01C4) is drawn as D and Ž', () => {
+  const f = bundledFont();
+  const s = shapeText('\u01C4ep', f, 'refuse');
+  expect(s.codePoints).toEqual([0x44, 0x17d, 0x65, 0x70]);
+  expect(s.gids).toEqual([f.glyphOf(0x44), f.glyphOf(0x17d), f.glyphOf(0x65), f.glyphOf(0x70)]);
+  expect(s.text).toBe('D\u017Dep');
+});
+
+test('ŉ (U+0149) has no glyph: refused, or drawn as "?"', () => {
+  expect(() => shapeText('\u0149', bundledFont(), 'refuse')).toThrow(expect.objectContaining({ code: 'MISSING_GLYPH', details: { codePoint: 0x149 } }));
+  const s = shapeText('a\u0149', bundledFont(), 'replace');
+  expect(s.text).toBe('a?');
+  expect(s.replaced).toEqual(['\u0149']);
+});

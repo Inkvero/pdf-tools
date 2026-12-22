@@ -93,7 +93,7 @@ function readFont(bytes: Uint8Array): FontData {
 }
 
 export interface ShapedText {
-  /** The text as drawn: NFC, with every character the font lacks replaced by "?" (with `replace`). */
+  /** The text as drawn (see `stampText`), with every character the font lacks replaced by "?" (with `replace`). */
   text: string;
   codePoints: number[];
   gids: number[];
@@ -104,13 +104,21 @@ export interface ShapedText {
 const hex = (n: number): string => n.toString(16).toUpperCase().padStart(4, '0');
 
 /**
- * The glyphs of `text` after NFC. A code point without a glyph (a lone surrogate, a control character, a combining
+ * The stamp text as it is drawn and checked: NFC, without soft hyphens (U+00AD, never drawn, never an error), and with
+ * DŽ (U+01C4, which the font has no glyph for) as its compatibility decomposition D Ž. The one place stamp text enters.
+ */
+export function stampText(text: string): string {
+  return text.normalize('NFC').replace(/\u00AD/g, '').replace(/\u01C4/g, 'D\u017D');
+}
+
+/**
+ * The glyphs of `stampText(text)`. A code point without a glyph (a lone surrogate, a control character, a combining
  * mark left over after NFC, a script the font does not cover) is refused as `MISSING_GLYPH` with that code point, the
  * first one, or with `replace` drawn as "?" and listed in `replaced`. The text is at most 500 code points (checked
  * with the arguments), so the loop is bounded.
  */
 export function shapeText(text: string, font: BundledFont, missingGlyph: 'refuse' | 'replace'): ShapedText {
-  const nfc = text.normalize('NFC');
+  const nfc = stampText(text);
   const question = font.glyphOf(0x3f);
   if (question === undefined) throw new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason: 'font' });
   const out: ShapedText = { text: '', codePoints: [], gids: [], replaced: [] };
