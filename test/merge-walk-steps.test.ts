@@ -26,6 +26,7 @@ import { PdfDict, PdfName, PdfRef, type PdfValue } from '../src/values.ts';
 import { drive, Work } from '../src/work.ts';
 import { buildPdf, flate, type PdfObject } from './support/build.ts';
 import { pdfaInvoice, rgbProfile } from './support/pdfa.ts';
+import { writtenBy } from './support/producer.ts';
 import { expectCode } from './support/tools.ts';
 import { LETTER, shop } from './support/shop.ts';
 
@@ -493,12 +494,13 @@ describe('the checks of the whole input, in steps', () => {
     expect(plain.value.profile).toBe(sha256(rgbProfile()));
     expect(parms.value).toEqual(plain.value);
     expect(parms.steps).toBeGreaterThanOrEqual(plain.steps + 4);
-    // The merged files 0.4.0 gave.
+    // The merged files 0.4.0 gave. The second keeps the claim, so its XMP packet names the version that wrote it: it is
+    // compared as 0.4.0 would have written it.
     const merged = await merge([profiledInvoice(`/Filter [${'60 0 R '.repeat(20_000)}]`), profiledInvoice(`/Filter /FlateDecode /DecodeParms [${'61 0 R '.repeat(20_000)}]`)]);
     expect(sha256(merged.bytes)).toBe(PROFILED.merged);
     expect([merged.report.pdfaReason, merged.report.pdfaInput]).toEqual(['no-profile', 0]);
     const kept = await merge([profiledInvoice(`/Filter /FlateDecode /DecodeParms [${'61 0 R '.repeat(20_000)}]`), profiledInvoice('/Filter /FlateDecode')]);
-    expect(sha256(kept.bytes)).toBe(PROFILED.kept);
+    expect(sha256(writtenBy('0.4.0', kept.bytes))).toBe(PROFILED.kept);
     expect(kept.report.pdfaReason).toBeNull();
   });
 
