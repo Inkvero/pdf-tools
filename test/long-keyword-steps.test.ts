@@ -108,7 +108,7 @@ describe('a long keyword read in steps is the keyword read at once', () => {
     }
   });
 
-  it('with the limit error of the read at once, its code and details, also while a keyword is noted (maxDepth, maxObjectValues)', () => {
+  it('with the limit error of the read at once, its code and details: maxDepth also while a keyword is noted, maxObjectValues at every count', () => {
     const word = 'k'.repeat(2 * MiB + 5);
     // At maxDepth the array after the 64 cannot be entered, and the token read just before (two on from its `[`) stops
     // in the keyword: the error comes while the keyword is noted, before any step reads its rest. The read at once
@@ -122,7 +122,8 @@ describe('a long keyword read in steps is the keyword read at once', () => {
       expect(r.steps).toEqual(r.once);
     }
     // maxObjectValues met at every count, with the keyword at every place; and every place nested 64 deep, so that its
-    // first array or dictionary is past maxDepth.
+    // first array or dictionary is past maxDepth. (A maxObjectValues error never comes while a keyword is noted: a
+    // value is counted before the shift that could stop in one, and a keyword noted ends before the next count.)
     for (const place of PLACES) {
       const source = place.replaceAll('K', word);
       for (let limit = 0; limit <= 12; limit += 1) {
