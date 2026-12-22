@@ -203,6 +203,25 @@ function rotatedNegativeCrop(): Uint8Array {
   return buildPdf({ objects });
 }
 
+/** The base document with `entries` added to its catalog and `more` objects. */
+const withCatalog = (entries: string, more: PdfObject[]): Uint8Array =>
+  buildPdf({ objects: [...core({ more }).map((o) => (o.num === 1 ? { num: 1, body: `<< /Type /Catalog /Pages 2 0 R ${entries} >>` } : o))] });
+
+/** A signature dictionary as a signing tool writes it, with an empty value (no signature that verifies). */
+const SIG_VALUE = '<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 10 20 10] /Contents <00000000> /M (D:20261222000000Z) >>';
+
+/** A file certified by its signature (object 21), with `/P` as given (no /P when undefined). */
+const certified = (p: number | undefined): Uint8Array =>
+  withCatalog('/Perms << /DocMDP 21 0 R >> /AcroForm << /Fields [20 0 R] /SigFlags 3 >>', [
+    { num: 20, body: '<< /FT /Sig /T (Certification) /V 21 0 R >>' },
+    {
+      num: 21,
+      body:
+        '<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 10 20 10] /Contents <00000000> ' +
+        `/Reference [<< /Type /SigRef /TransformMethod /DocMDP /TransformParams << /Type /TransformParams /V /1.2${p === undefined ? '' : ` /P ${p}`} >> >>] >>`,
+    },
+  ]);
+
 const CASES = {
   // Section kinds
   'xref-table': () => table(),
@@ -277,6 +296,32 @@ const CASES = {
         ...core({ kids: '[10 0 R 11 0 R]', count: 2 }),
         { num: 10, body: '<< /Type /Pages /Parent 2 0 R /Kids [3 0 R] /Count 1 /Rotate 90 /CropBox [10 10 585 832] >>' },
         { num: 11, body: '<< /Type /Pages /Parent 2 0 R /Kids [3 0 R] /Count 1 >>' },
+      ],
+    }),
+  // Signatures, certification, active content
+  'signed-field': () =>
+    withCatalog('/AcroForm << /Fields [20 0 R] /SigFlags 3 >>', [
+      // The field type is inherited from the parent field; the value is on the kid.
+      { num: 20, body: '<< /FT /Sig /T (Signatures) /Kids [22 0 R] >>' },
+      { num: 21, body: SIG_VALUE },
+      { num: 22, body: '<< /Parent 20 0 R /T (One) /V 21 0 R /Type /Annot /Subtype /Widget /Rect [0 0 0 0] /P 3 0 R >>' },
+    ]),
+  'unsigned-signature-field': () =>
+    withCatalog('/AcroForm << /Fields [20 0 R 23 0 R] >>', [
+      { num: 20, body: '<< /FT /Sig /T (Empty) >>' },
+      // A text field with a value is not a signature.
+      { num: 23, body: '<< /FT /Tx /T (Name) /V (Filled in) >>' },
+    ]),
+  'certified-p1': () => certified(1),
+  'certified-p2': () => certified(2),
+  'certified-no-p': () => certified(undefined),
+  'javascript-and-uri': () =>
+    table({
+      page: `${RES} /Annots [30 0 R 31 0 R]`,
+      page2: RES,
+      more: [
+        { num: 30, body: '<< /Type /Annot /Subtype /Link /Rect [72 500 200 520] /Border [0 0 0] /A << /S /URI /URI (https://example.com/) >> >>' },
+        { num: 31, body: '<< /Type /Annot /Subtype /Link /Rect [72 460 200 480] /Border [0 0 0] /A << /S /JavaScript /JS (app.alert\\(1\\);) >> >>' },
       ],
     }),
   // Bytes after the last %%EOF
