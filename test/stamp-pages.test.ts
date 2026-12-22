@@ -203,6 +203,20 @@ test('a direct page in /Kids and one page in two /Kids are each stamped once', a
   expect(reading.reader.definitionsOf(3)).toHaveLength(2);
 });
 
+test('a page in two /Kids keeps the values inherited along the first path that reaches it', async () => {
+  const input = stampCase('page-in-two-kids-inherited');
+  const { bytes } = await stamp(input, { text: 'Once' });
+  const { reading } = await readBack(bytes);
+  // One new version of page 3, with the first path's /Rotate and /CropBox written on it.
+  expect(reading.reader.definitionsOf(3)).toHaveLength(2);
+  const page = reading.reader.resolve(new PdfRef(3, 0));
+  expect(page).toBeInstanceOf(PdfDict);
+  expect((page as PdfDict).get('Rotate')).toBe(90);
+  expect((page as PdfDict).get('CropBox')).toEqual([10, 10, 585, 832]);
+  // However often a reader shows the page, each showing carries the stamp once.
+  for (const tool of availableReaders()) for (const p of await extractText(tool, bytes)) expect(p.match(/Once/g), tool).toHaveLength(1);
+});
+
 test('a page without a usable media box gets the box every reader uses, and the stamp', async () => {
   // pdf.js, Poppler and MuPDF all draw such a page at 612 by 792.
   const input = stampCase('no-mediabox');

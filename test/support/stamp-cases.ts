@@ -270,6 +270,15 @@ const CASES = {
         { num: 11, body: '<< /Type /Pages /Parent 2 0 R /Kids [3 0 R] /Count 1 >>' },
       ],
     }),
+  // The same, but the two paths pass on different values: the first a /Rotate and a /CropBox, the second neither.
+  'page-in-two-kids-inherited': () =>
+    buildPdf({
+      objects: [
+        ...core({ kids: '[10 0 R 11 0 R]', count: 2 }),
+        { num: 10, body: '<< /Type /Pages /Parent 2 0 R /Kids [3 0 R] /Count 1 /Rotate 90 /CropBox [10 10 585 832] >>' },
+        { num: 11, body: '<< /Type /Pages /Parent 2 0 R /Kids [3 0 R] /Count 1 >>' },
+      ],
+    }),
   // Bytes after the last %%EOF
   'tail-zeros': () => cat(table(), new Uint8Array(1024)),
   'tail-html': () => cat(table(), '<!DOCTYPE html>\n<html><head><title>Download</title></head><body><p>Your file is ready.</p></body></html>\n'),
