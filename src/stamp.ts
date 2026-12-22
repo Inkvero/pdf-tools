@@ -4,6 +4,7 @@
 // stamp(): one line of text on every page, added as an incremental update after the file's own bytes (written again
 // whole after them when the reading had to repair the file).
 
+import { objectCrypt } from './crypt.ts';
 import { analyse, findCatalogRef, type Reading } from './document.ts';
 import { limitError } from './errors.ts';
 import { bundledFont, shapeText } from './font/font.ts';
@@ -125,8 +126,8 @@ export function* stampSteps(snapshot: StampSnapshot, work: Work): Generator<void
   }
   for (const [num, { parent, kids }] of nodes) objects.push({ num, gen: parent.gen, value: nodeVersion(reader, parent.node.up!, kids) });
 
-  // New objects of an encrypted file are encrypted by the writer's crypt (none yet: the writer refuses).
-  const bytes = yield* writeUpdate(reader, plan, objects, undefined, work);
+  // New objects of an encrypted file are encrypted with its own key and methods.
+  const bytes = yield* writeUpdate(reader, plan, objects, reader.security ? objectCrypt(reader.security) : undefined, work);
   const allowed = snapshot.limits.maxAddedBytes + PER_PAGE * pages.length + (plan.form === 'full' ? snapshot.bytes.length : 0);
   if (bytes.length - snapshot.bytes.length > allowed) throw limitError('maxAddedBytes', snapshot.limits.maxAddedBytes, 'the stamp would add more bytes than allowed');
 

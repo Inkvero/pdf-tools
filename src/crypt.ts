@@ -418,3 +418,40 @@ export function* decryptStream(
   const out = method === 'rc4' ? yield* rc4Steps(objectKey(h.key, num, gen, false), data, checkpoint) : crypt(h, method, num, gen, data);
   return { data: out, names, parms };
 }
+
+/**
+ * PDF AES encryption: a 16-byte IV, then CBC with PKCS #5 padding. The IV is derived from the key, the object and the
+ * data (the first 16 bytes of SHA-256 of the key, "iv", the number as 4 bytes and the generation as 2 bytes, big
+ * endian, and the data), so that the same input always gives the same file. It is never reused for different data
+ * under the same key.
+ */
+function aesEncrypt(key: Uint8Array, num: number, gen: number, data: Uint8Array): Uint8Array {
+  const where = new Uint8Array([(num >>> 24) & 255, (num >>> 16) & 255, (num >>> 8) & 255, num & 255, (gen >>> 8) & 255, gen & 255]);
+  const iv = sha('sha256', key, new Uint8Array([0x69, 0x76]), where, data).subarray(0, 16);
+  const pad = 16 - (data.length % 16);
+  const padded = new Uint8Array(data.length + pad);
+  padded.set(data);
+  padded.fill(pad, data.length);
+  return concat(iv, aesNoPad(true, key, iv, padded));
+}
+
+function encrypt(h: SecurityHandler, method: Method, num: number, gen: number, data: Uint8Array): Uint8Array {
+  switch (method) {
+    case 'none':
+      return data;
+    case 'rc4':
+      return rc4(objectKey(h.key, num, gen, false), data);
+    case 'aes128':
+      return aesEncrypt(objectKey(h.key, num, gen, true), num, gen, data);
+    case 'aes256':
+      return aesEncrypt(h.key, num, gen, data);
+  }
+}
+
+/** Encryption of new objects with the file's own key and methods: strings with its string method, streams with its stream method. */
+export function objectCrypt(h: SecurityHandler): ObjectCrypt {
+  return {
+    string: (num, gen, plain) => encrypt(h, h.strings, num, gen, plain),
+    stream: (num, gen, plain) => encrypt(h, h.streams, num, gen, plain),
+  };
+}

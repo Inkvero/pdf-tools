@@ -250,6 +250,8 @@ const CASES = {
   'rotate-180-crop': () => crop(180),
   'rotate-270-crop': () => crop(270),
   'inherited-resources-and-boxes': () => table({ node: `/MediaBox [0 0 ${W} ${H}] /CropBox [10 10 585 832] /Rotate 90 ${RES}`, page: '' }),
+  'inherited-resources-with-string': () =>
+    table({ node: `/MediaBox [0 0 ${W} ${H}] /Resources << /Font << /F1 5 0 R >> /Properties << /OC1 << /Type /OCG /Name (Layer one) >> >> >>`, page: '' }),
   'shared-resources': () => table({ page: '/Resources 8 0 R', more: [{ num: 8, body: '<< /Font << /F1 5 0 R >> /ProcSet [/PDF /Text] >>' }] }),
   'user-unit': () => table({ page: `${RES} /UserUnit 2` }),
   'clipped-scaled-no-eol': () => clippedScaledPages(),

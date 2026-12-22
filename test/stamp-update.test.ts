@@ -264,6 +264,4 @@ test('the full form leaves out the objects the reading could not parse, lists th
   expect((await appendWith(stampCase('xref-table'), [one])).plan.omitted).toEqual([]);
 });
 
-// Encryption of the new objects comes with the object encryption: the full form of an encrypted file must encrypt
-// the members of object streams (plain inside their stream) under their own number, through ObjectCrypt.
-test.todo('the full form of an encrypted file encrypts the members of object streams under their own numbers');
+// The full form of an encrypted file: see stamp-encrypted.test.ts.
