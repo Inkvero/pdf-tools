@@ -8,7 +8,7 @@
 // catalog, each looked into once however many entries of /Names lead to it; the search for signatures; the inherited
 // attributes of large nodes of the page tree; the filters of a PDF/A output intent's profile, read in steps as they are
 // read at once. The definitions of an object stream are looked through once, however many of its objects the pages
-// reach. The inputs are made in code.
+// reach, and the merged file's catalog is written in steps however long its /Lang. The inputs are made in code.
 
 import { createHash } from 'node:crypto';
 import { copyInput } from '../src/copy.ts';
@@ -17,6 +17,7 @@ import { createMerger, defaultLimits, merge, PdfToolsError, type MergeDrop, type
 import { filtersOf, filtersOfSteps } from '../src/filters.ts';
 import { readPdfaFacts, type PdfaFacts } from '../src/merge-pdfa.ts';
 import { checkDocument, Findings, inheritance, InputRules, PAGE_DROPS, type Inheritance } from '../src/mergeable.ts';
+import { Merger } from '../src/merger.ts';
 import { readArguments } from '../src/options.ts';
 import type { Definition, Reader } from '../src/reader.ts';
 import type { Limits } from '../src/types.ts';
@@ -509,6 +510,28 @@ describe('the checks of the whole input, in steps', () => {
       expect(inSteps.result).toEqual(atOnce.result);
       expect(inSteps.looked).toEqual(atOnce.looked);
     }
+  });
+
+  it('write the catalog of a merged file with a long /Lang in steps', async () => {
+    // Two invoices with the same /Lang, of 1,000,000 bytes or of one: the merged file carries it, written in hex.
+    const written = async (lang: string): Promise<{ value: Uint8Array; steps: number }> => {
+      const input = shop({ catalog: `/Lang (${lang})` });
+      const m = new Merger();
+      await m.add(input);
+      await m.add(input);
+      const write = (m as unknown as { write(work: Work): Generator<void, Uint8Array, void> }).write(new Work(readArguments(input, {}).limits, undefined));
+      return run(write);
+    };
+    const short = await written('e');
+    const long = await written('e'.repeat(1_000_000));
+    // A step per 64 KB of the 2,000,000 hex digits, besides one per 64 KB of them hashed.
+    expect(long.steps).toBeGreaterThanOrEqual(short.steps + 2 * Math.floor(2_000_000 / 65_536));
+    // The bytes 0.4.0 wrote.
+    expect(sha256(short.value)).toBe('5ea4b6a9e27f19e188533663cebc66594160cb8147e7c8e523038fdef5abc544');
+    expect(sha256(long.value)).toBe('b7220748f0ccb4b55480a241f65462b37347786fc0eb5a392b32044d928b0aed');
+    // A /Lang of every byte value, past the end of one part.
+    const every = shop({ catalog: `/Lang <${Buffer.from(Array.from({ length: 300 * 256 }, (_, i) => i % 256)).toString('hex')}>` });
+    expect(sha256((await merge([every, every])).bytes)).toBe('125e8621f163e8f970d45f81e125700412e60201c1712977921d022221c979a0');
   });
 
   it('end a merge whose /Names is one dictionary of 99,990 entries that each lead back to it within the default time limit', async () => {

@@ -278,20 +278,45 @@ class Store implements KeptIndex {
 
 const HEADER = '%PDF-1.7\n%\xe2\xe3\xcf\xd3\n';
 
-/** The hex digits of bytes given one character each. */
-const hexOf = (s: string): string => Buffer.from(s, 'latin1').toString('hex').toUpperCase();
-
 /**
- * The catalog: the page tree; when the file claims PDF/A, the XMP packet (`xmp`) and the output intent (`intent`);
- * `/Lang` when given (bytes, one character each).
+ * The catalog before `/Lang`: the page tree; when the file claims PDF/A, the XMP packet (`xmp`) and the output intent
+ * (`intent`). The catalog is this, then `/Lang` when given (in hex, see `putHexSteps`), then `>>`.
  */
-function catalogText(xmp: number | undefined, intent: number | undefined, lang: string | null): string {
+function catalogHead(xmp: number | undefined, intent: number | undefined): string {
   const pdfa = xmp === undefined || intent === undefined ? '' : `/Metadata ${xmp} 0 R/OutputIntents[${intent} 0 R]`;
-  return `<</Type/Catalog/Pages 2 0 R${pdfa}${lang === null ? '' : `/Lang<${hexOf(lang)}>`}>>`;
+  return `<</Type/Catalog/Pages 2 0 R${pdfa}`;
 }
 
+/** The length of the catalog that begins with `head`, with `/Lang<…>` when `lang` (bytes, one character each) is given. */
+const catalogLength = (head: string, lang: string | null): number => head.length + (lang === null ? 0 : '/Lang<'.length + 2 * lang.length + '>'.length) + '>>'.length;
+
 /** The catalog without the PDF/A entries and without `/Lang`: the shortest a merged file has. */
-const BARE_CATALOG = catalogText(undefined, undefined, null);
+const BARE_CATALOG = catalogHead(undefined, undefined);
+
+/** Bytes of the catalog's `/Lang` written between two steps. */
+const LANG_STEP = 64 * 1024;
+
+/** The hex digits, in upper case, as bytes. */
+const HEX_DIGITS = new TextEncoder().encode('0123456789ABCDEF');
+
+/**
+ * Writes the hex digits (upper case) of `s`, bytes given one character each, at `at`, in parts of LANG_STEP bytes,
+ * each followed by a checkpoint and a step; returns the offset after them.
+ */
+function* putHexSteps(out: Uint8Array, at: number, s: string, work: Work): Generator<void, number, void> {
+  let o = at;
+  for (let i = 0; i < s.length; ) {
+    const end = Math.min(s.length, i + LANG_STEP / 2);
+    for (; i < end; i += 1) {
+      const b = s.charCodeAt(i) & 0xff;
+      out[o++] = HEX_DIGITS[b >> 4];
+      out[o++] = HEX_DIGITS[b & 15];
+    }
+    work.checkpoint();
+    yield;
+  }
+  return o;
+}
 
 /** The XMP packet's object, between `n 0 obj` and `endobj`. */
 const XMP_LENGTH = XMP_DICT.length + 8 + XMP_PACKET.length + 10;
@@ -365,7 +390,9 @@ interface Measured extends Extents {
 
 /** What the merged file writes after the pages' objects, as it stands: its catalog, and the PDF/A objects. */
 interface Tail {
+  /** The catalog before `/Lang` (`catalogHead`), and the `/Lang` it carries. */
   catalog: string;
+  lang: string | null;
   /** The output intent's objects no page reaches, by id, with their numbers, in order. */
   intent: Map<number, number>;
   /** The XMP packet's number, when the file claims PDF/A. */
@@ -481,7 +508,7 @@ export class Merger {
    */
   private *tail(state: PdfaState, intent: Input['intent'], paged: (id: number) => boolean, pageNumber: (id: number) => number, next: number, pending?: Chunk): Generator<void, Tail, void> {
     const lang = state.lang;
-    if (!carriesIntent(state, intent)) return { catalog: catalogText(undefined, undefined, lang), intent: new Map(), xmp: undefined, count: 0, body: 0 };
+    if (!carriesIntent(state, intent)) return { catalog: catalogHead(undefined, undefined), lang, intent: new Map(), xmp: undefined, count: 0, body: 0 };
     const extra = new Map<number, number>();
     let n = next;
     let steps = 0;
@@ -502,7 +529,7 @@ export class Merger {
     }
     const xmp = n++;
     body += digits(xmp) + 7 + XMP_LENGTH + 8;
-    return { catalog: catalogText(xmp, numberOf(intent.root), lang), intent: extra, xmp, count: n - next, body };
+    return { catalog: catalogHead(xmp, numberOf(intent.root)), lang, intent: extra, xmp, count: n - next, body };
   }
 
   /** The extents of the merged file as it is, at once (`lengthSteps`). */
@@ -585,17 +612,17 @@ export class Merger {
     const pagesBody = KIDS_OPEN.length + 4 * pages + Math.max(0, pages - 1) + KIDS_CLOSE.length + digits(pages) + '>>'.length;
     // The pages' objects, numbered 3 to lastPage.
     const body = this.fixed + (change?.fixed ?? 0) + digitsUpTo(lastPage) - digitsUpTo(2) + refDigits;
-    /** The length of a file with this catalog, `bytes` of objects after the page tree, and `objects` objects. */
-    const lengthWith = (catalog: string, bytes: number, objects: number): number => {
-      const xrefAt = HEADER.length + (digits(1) + 7 + catalog.length + 8) + (digits(2) + 7 + pagesBody + 8) + bytes;
+    /** The length of a file with a catalog of `catalog` bytes, `bytes` of objects after the page tree, and `objects` objects. */
+    const lengthWith = (catalog: number, bytes: number, objects: number): number => {
+      const xrefAt = HEADER.length + (digits(1) + 7 + catalog + 8) + (digits(2) + 7 + pagesBody + 8) + bytes;
       const entries = objects + 1;
       return xrefAt + `xref\n0 ${entries}\n`.length + 20 * entries + trailerText(entries, '0'.repeat(32), xrefAt).length;
     };
     const objects = lastPage + tail.count;
     return {
       objects,
-      length: lengthWith(tail.catalog, body + tail.body, objects),
-      kept: { objects: lastPage, length: lengthWith(BARE_CATALOG, body, lastPage) },
+      length: lengthWith(catalogLength(tail.catalog, tail.lang), body + tail.body, objects),
+      kept: { objects: lastPage, length: lengthWith(catalogLength(BARE_CATALOG, null), body, lastPage) },
     };
   }
 
@@ -886,8 +913,8 @@ export class Merger {
   }
 
   /**
-   * The merged file, in steps: per 4,096 objects numbered, per object measured, per object written, per 4,096 table
-   * entries and per 64 KB hashed, each with a checkpoint of `work`.
+   * The merged file, in steps: per 4,096 objects numbered, per object measured, per 64 KB of the catalog's `/Lang`
+   * written, per object written, per 4,096 table entries and per 64 KB hashed, each with a checkpoint of `work`.
    */
   private *write(work: Work): Generator<void, Uint8Array, void> {
     const { store } = this;
@@ -941,16 +968,22 @@ export class Merger {
       yield;
     }
     const pagesBody = KIDS_OPEN.length + kids + Math.max(0, pageCount - 1) + KIDS_CLOSE.length + digits(pageCount) + '>>'.length;
-    const xrefAt = HEADER.length + (digits(1) + 7 + tail.catalog.length + 8) + (digits(2) + 7 + pagesBody + 8) + body;
+    const xrefAt = HEADER.length + (digits(1) + 7 + catalogLength(tail.catalog, tail.lang) + 8) + (digits(2) + 7 + pagesBody + 8) + body;
     const entries = last + 1;
     const length = xrefAt + `xref\n0 ${entries}\n`.length + 20 * entries + trailerText(entries, '0'.repeat(32), xrefAt).length;
     const out = new Uint8Array(length);
     const offsets = new Float64Array(entries);
 
-    // 3. The objects.
+    // 3. The objects. The catalog's `/Lang` is written in steps, from its bytes.
     let at = putText(out, 0, HEADER);
     offsets[1] = at;
-    at = putText(out, at, `1 0 obj\n${tail.catalog}\nendobj\n`);
+    at = putText(out, at, `1 0 obj\n${tail.catalog}`);
+    if (tail.lang !== null) {
+      at = putText(out, at, '/Lang<');
+      at = yield* putHexSteps(out, at, tail.lang, work);
+      at = putText(out, at, '>');
+    }
+    at = putText(out, at, '>>\nendobj\n');
     offsets[2] = at;
     at = putText(out, at, `2 0 obj\n${KIDS_OPEN}`);
     let first = true;
