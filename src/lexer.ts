@@ -647,11 +647,23 @@ const FORM_TOKEN = 8;
 
 const isCmd = (t: Token, v: string): boolean => t.k === CMD && t.v === v;
 
-/** With how each encoding writes U+FFFD (as Latin-1 characters): a decoded U+FFFD without it marks invalid bytes. */
-const DECODERS = ([['utf-8', '\xef\xbf\xbd'], ['gbk', '\x84\x31\xa4\x37']] as const).map(([label, replacement]) => ({ lenient: new TextDecoder(label), strict: new TextDecoder(label, { fatal: true }), replacement }));
+/**
+ * With how each encoding writes U+FFFD (as Latin-1 characters): a decoded U+FFFD without it marks invalid bytes.
+ * (`later` decodes a part of bytes after the first: a byte order mark at its start is kept, as one decode of the whole
+ * keeps it there.)
+ */
+const DECODERS = ([['utf-8', '\xef\xbf\xbd'], ['gbk', '\x84\x31\xa4\x37']] as const).map(([label, replacement]) => ({
+  label,
+  lenient: new TextDecoder(label),
+  later: new TextDecoder(label, { ignoreBOM: true }),
+  strict: new TextDecoder(label, { fatal: true }),
+  replacement,
+}));
+
+type Decoder = (typeof DECODERS)[number];
 
 /** `bytes` decoded with `d`, or null when they are not valid in its encoding (an exception only in the rare case of a U+FFFD written in them). */
-function decodeOrNull(d: (typeof DECODERS)[number], bytes: Uint8Array): string | null {
+function decodeOrNull(d: Decoder, bytes: Uint8Array): string | null {
   const text = d.lenient.decode(bytes);
   if (!text.includes('\uFFFD')) return text;
   try {
@@ -691,18 +703,14 @@ const WIDE = /[\x80-\xff]/;
  * are decoded together, one call per encoding, joined by an ASCII byte none of them holds (an ASCII byte ends any
  * byte sequence in both encodings); only when every ASCII byte occurs in them is each name decoded on its own.
  */
-function pypdfNames(names: string[]): string[] {
+export function pypdfNames(names: string[]): string[] {
   const out = [...names];
   let pending = names.map((_, i) => i);
   let free = 0x0a;
   while (free < 128 && pending.some((i) => names[i].includes(String.fromCharCode(free)))) free = free === 0x0a ? 0 : free + 1 === 0x0a ? 0x0b : free + 1;
   if (free >= 128) free = -1;
   if (free < 0) {
-    const one = (d: (typeof DECODERS)[number], name: string): string | null => {
-      const t = d.lenient.decode(Buffer.from(name, 'latin1'));
-      return !t.includes('\uFFFD') ? t : name.includes(d.replacement) ? decodeOrNull(d, Buffer.from(name, 'latin1')) : null;
-    };
-    for (const i of pending) out[i] = one(DECODERS[0], names[i]) ?? one(DECODERS[1], names[i]) ?? names[i];
+    for (const i of pending) out[i] = nameText(names[i]);
     return out;
   }
   const separator = String.fromCharCode(free);
@@ -711,13 +719,193 @@ function pypdfNames(names: string[]): string[] {
     const texts = d.lenient.decode(Buffer.from(pending.map((i) => names[i]).join(separator), 'latin1')).split(separator);
     const left: number[] = [];
     pending.forEach((i, k) => {
-      const t = !texts[k].includes('\uFFFD') ? texts[k] : names[i].includes(d.replacement) ? decodeOrNull(d, Buffer.from(names[i], 'latin1')) : null;
+      const t = joinedText(d, names[i], texts[k]);
       if (t === null) left.push(i);
       else out[i] = t;
     });
     pending = left;
   }
   return out;
+}
+
+/** A name decoded on its own as pypdf decodes it (see pypdfNames). */
+function nameText(name: string): string {
+  const one = (d: Decoder): string | null => {
+    const t = d.lenient.decode(Buffer.from(name, 'latin1'));
+    return !t.includes('\uFFFD') ? t : name.includes(d.replacement) ? decodeOrNull(d, Buffer.from(name, 'latin1')) : null;
+  };
+  return one(DECODERS[0]) ?? one(DECODERS[1]) ?? name;
+}
+
+/** Name `name` decoded with `d`, from `text`, its part of the joined decode; null when it is not valid in `d`'s encoding. */
+const joinedText = (d: Decoder, name: string, text: string): string | null =>
+  !text.includes('\uFFFD') ? text : name.includes(d.replacement) ? decodeOrNull(d, Buffer.from(name, 'latin1')) : null;
+
+/**
+ * Bytes of keys above ASCII looked at, written or decoded between two steps of the check for keys pypdf decodes to
+ * one text, in a dictionary read in steps (see pypdfRepeatsSteps); each key counts KEY_COST bytes more, for the work
+ * done once per key.
+ */
+const KEY_STEP = 1 << 20;
+const KEY_COST = 64;
+
+/** The work done since the last step of that check: how much is left before the next. */
+interface Pace {
+  left: number;
+}
+
+/** Counts `n` bytes of work in `pace`: true when a step is due (and the count starts again). */
+function due(pace: Pace, n: number): boolean {
+  pace.left -= n;
+  if (pace.left > 0) return false;
+  pace.left = KEY_STEP;
+  return true;
+}
+
+/** As pypdfRepeats, in steps: `step` is called and a step given after every KEY_STEP bytes of keys (see KEY_STEP). */
+export function* pypdfRepeatsSteps(entries: [string, PdfValue][], step: () => void): Generator<void, boolean, void> {
+  const pace: Pace = { left: KEY_STEP };
+  const seen = new Set<string>();
+  const wide: string[] = [];
+  for (const [k] of entries) {
+    if (seen.has(k)) return true;
+    seen.add(k);
+    if (WIDE.test(k)) wide.push(k);
+    if (due(pace, k.length + KEY_COST)) {
+      step();
+      yield;
+    }
+  }
+  const decoded = new Map<string, string>();
+  const named = yield* pypdfNamesSteps(wide, step, pace);
+  for (let k = 0; k < wide.length; k += 1) {
+    if (named[k] !== wide[k]) decoded.set(wide[k], named[k]);
+    if (due(pace, wide[k].length + KEY_COST)) {
+      step();
+      yield;
+    }
+  }
+  const texts = new Set<string>();
+  for (const text of decoded.values()) {
+    if (texts.has(text) || (seen.has(text) && !decoded.has(text))) return true;
+    texts.add(text);
+    if (due(pace, text.length + KEY_COST)) {
+      step();
+      yield;
+    }
+  }
+  return false;
+}
+
+/**
+ * As pypdfNames, in steps (see pypdfRepeatsSteps). The ASCII bytes the names hold are found in one pass; the joined
+ * decode is made in parts (see joinedSteps).
+ */
+export function* pypdfNamesSteps(names: string[], step: () => void, pace: Pace = { left: KEY_STEP }): Generator<void, string[], void> {
+  const out = [...names];
+  let pending = names.map((_, i) => i);
+  const held = new Uint8Array(128);
+  for (const name of names) {
+    for (let i = 0; i < name.length; i += 1) {
+      const c = name.charCodeAt(i);
+      if (c < 128) held[c] = 1;
+    }
+    if (due(pace, name.length + KEY_COST)) {
+      step();
+      yield;
+    }
+  }
+  // The ASCII byte pypdfNames joins by: the first none of the names holds, in the order it tries them.
+  let free = 0x0a;
+  while (free < 128 && held[free] === 1) free = free === 0x0a ? 0 : free + 1 === 0x0a ? 0x0b : free + 1;
+  if (free >= 128) {
+    for (const i of pending) {
+      out[i] = nameText(names[i]);
+      if (due(pace, names[i].length + KEY_COST)) {
+        step();
+        yield;
+      }
+    }
+    return out;
+  }
+  for (const d of DECODERS) {
+    if (pending.length === 0) break;
+    const texts = yield* joinedSteps(d, pending.map((i) => names[i]), free, step, pace);
+    const left: number[] = [];
+    for (let k = 0; k < pending.length; k += 1) {
+      const i = pending[k];
+      const t = joinedText(d, names[i], texts[k]);
+      if (t === null) left.push(i);
+      else out[i] = t;
+      if (due(pace, names[i].length + texts[k].length + KEY_COST)) {
+        step();
+        yield;
+      }
+    }
+    pending = left;
+  }
+  return out;
+}
+
+/**
+ * `names` (their bytes as Latin-1 characters) joined by the ASCII byte `free`, decoded with `d` and split at `free`
+ * again, as pypdfNames does it at once; in steps. The joined bytes are decoded in parts of about KEY_STEP bytes, each
+ * ending where the decoder holds no byte of a sequence (UTF-8: after an ASCII byte; GBK: see gbkHeld), so that the
+ * parts decode to the text the whole decodes to.
+ */
+function* joinedSteps(d: Decoder, names: string[], free: number, step: () => void, pace: Pace): Generator<void, string[], void> {
+  const separator = String.fromCharCode(free);
+  let size = names.length - 1;
+  for (const name of names) size += name.length;
+  if (size <= KEY_STEP) return d.lenient.decode(Buffer.from(names.join(separator), 'latin1')).split(separator);
+  const bytes = Buffer.allocUnsafe(size);
+  for (let k = 0, at = 0; k < names.length; k += 1) {
+    if (k > 0) bytes[at++] = free;
+    at += bytes.write(names[k], at, 'latin1');
+    if (due(pace, names[k].length + KEY_COST)) {
+      step();
+      yield;
+    }
+  }
+  const texts: string[] = [];
+  // The text after the last `free` decoded so far: the start of the next name's text.
+  let open = '';
+  for (let from = 0; from < size; ) {
+    let to = Math.min(size, from + KEY_STEP);
+    if (d.label === 'gbk') {
+      for (let held = gbkHeld(bytes, from, to, 0); held !== 0 && to < size; to += 1) held = gbkHeld(bytes, to, to + 1, held);
+    } else {
+      while (to < size && bytes[to - 1] >= 0x80) to += 1;
+    }
+    const parts = (from === 0 ? d.lenient : d.later).decode(bytes.subarray(from, to)).split(separator);
+    if (parts.length === 1) open += parts[0];
+    else {
+      texts.push(open + parts[0]);
+      for (let k = 1; k < parts.length - 1; k += 1) texts.push(parts[k]);
+      open = parts[parts.length - 1];
+    }
+    if (due(pace, to - from)) {
+      step();
+      yield;
+    }
+    from = to;
+  }
+  texts.push(open);
+  return texts;
+}
+
+/**
+ * How many bytes of a byte sequence the GBK decoder (the gb18030 decoder of the Encoding Standard, which TextDecoder
+ * runs for GBK) holds after `b` from `from` to `to`, having held `held` before: 0, none (the bytes after then decode
+ * on their own as they would after these); 1, a first byte; 2, and a digit; 3, and a further first byte. Whether a
+ * sequence is valid does not matter: after an invalid one the decoder holds no byte either.
+ */
+function gbkHeld(b: Uint8Array, from: number, to: number, held: number): number {
+  for (let i = from; i < to; i += 1) {
+    const c = b[i];
+    held = held === 1 ? (c >= 0x30 && c <= 0x39 ? 2 : 0) : held === 3 ? 0 : c >= 0x81 && c <= 0xfe ? held + 1 : 0;
+  }
+  return held;
 }
 
 /** A parser over one buffer: the file, or the decompressed data of an object stream. */
@@ -1466,11 +1654,11 @@ export class Lexer {
     return d;
   }
 
-  /** The dictionary whose entries are read (see dictEnd). */
-  private dictMade(o: OpenDict): PdfDict {
+  /** The dictionary whose entries are read (see dictEnd); `repeats`: whether a key is written twice, when known. */
+  private dictMade(o: OpenDict, repeats = o.entries.length > 1 && (o.wideKeys ? pypdfRepeats(o.entries) : repeatsKey(o.entries))): PdfDict {
     const { entries } = o;
     // A key written twice: readers keep the first or the last. (Or two keys pypdf decodes to one text.)
-    if (entries.length > 1 && (o.wideKeys ? pypdfRepeats(entries) : repeatsKey(entries))) this.irregular = true;
+    if (repeats) this.irregular = true;
     const d = new PdfDict(entries);
     if (o.reals) d.reals = o.reals;
     return d;
@@ -1603,7 +1791,9 @@ export class Lexer {
           yield;
         }
       }
-      const made = this.dictMade(d);
+      // (Keys above ASCII are compared in steps: see pypdfRepeatsSteps.)
+      const repeats = d.entries.length > 1 && (d.wideKeys ? yield* pypdfRepeatsSteps(d.entries, () => this.work.checkpoint()) : repeatsKey(d.entries));
+      const made = this.dictMade(d, repeats);
       if (this.streamFollows()) yield* this.streamSteps(made);
       return made;
     } finally {
