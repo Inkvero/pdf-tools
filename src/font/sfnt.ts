@@ -26,7 +26,7 @@ export function readTables(font: Uint8Array): Map<string, Uint8Array> {
 export const dataView = (b: Uint8Array): DataView => new DataView(b.buffer, b.byteOffset, b.byteLength);
 
 /** The table `tag`, which the font must have. */
-export function table(tables: Map<string, Uint8Array>, tag: string): Uint8Array {
+export function table(tables: ReadonlyMap<string, Uint8Array>, tag: string): Uint8Array {
   const t = tables.get(tag);
   if (!t) throw new Error(`the font has no ${tag} table`);
   return t;
