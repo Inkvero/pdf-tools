@@ -11,6 +11,7 @@ import { imageInvalid } from './errors.ts';
 import type { Orientation } from './exif.ts';
 import { looksLikeJpeg, readJpeg, type JpegInfo } from './jpeg.ts';
 import type { ImageSnapshot } from './options.ts';
+import { readPng } from './png.ts';
 import { ByteWriter, numberText, writeStreamDict, type RefWriter } from './serialise.ts';
 import type { StreamBody } from './update.ts';
 import { PdfDict, PdfName, PdfRef, type PdfValue } from './values.ts';
@@ -88,6 +89,7 @@ export const looksLikePng = (b: Uint8Array): boolean => b.length >= 8 && PNG_SIG
 async function prepare(snapshot: ImageSnapshot, work: Work): Promise<PreparedImage> {
   const { bytes, limits } = snapshot;
   if (looksLikeJpeg(bytes)) return jpegImage(await drive(readJpeg(bytes, limits, work), work));
+  if (looksLikePng(bytes)) return readPng(bytes, limits, work);
   throw imageInvalid('format');
 }
 

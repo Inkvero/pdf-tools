@@ -7,7 +7,7 @@ import { imageToPdf, inspect } from '../src/index.ts';
 import { readJpeg } from '../src/jpeg.ts';
 import { PdfDict, PdfName, PdfRef, type PdfValue } from '../src/values.ts';
 import { drive, Work } from '../src/work.ts';
-import { adobeSegment, decodedUpright, exifSegment, jpeg, jpegSkeleton, orientationEntry, segment, tiff } from './support/images.ts';
+import { adobeSegment, decodedUpright, exifSegment, jpeg, jpegSkeleton, meanDifference, orientationEntry, segment, tiff } from './support/images.ts';
 import { availableReaders, render } from './support/readers.ts';
 import { expectCode } from './support/tools.ts';
 
@@ -174,33 +174,17 @@ test('the same input gives the same bytes; no /Info, no /ID, no date', async () 
   expect(info.structure.repaired).toBe(false);
 });
 
-/** The mean difference per channel between the box a reader drew the image in and the image shown upright. */
-function meanDifference(page: { width: number; height: number; rgba: Uint8Array }, box: { x: number; y: number; w: number; h: number }, upright: { width: number; height: number; rgb: Uint8Array }): number {
-  let sum = 0;
-  let count = 0;
-  const top = A4H - box.y - box.h;
-  // Two pixels in from each edge of the box, where the page's white does not run into the image.
-  for (let py = Math.ceil(top) + 2; py < Math.floor(top + box.h) - 2; py += 1) {
-    for (let px = Math.ceil(box.x) + 2; px < Math.floor(box.x + box.w) - 2; px += 1) {
-      const u = Math.min(upright.width - 1, Math.floor(((px + 0.5 - box.x) / box.w) * upright.width));
-      const v = Math.min(upright.height - 1, Math.floor(((py + 0.5 - top) / box.h) * upright.height));
-      for (let c = 0; c < 3; c += 1) sum += Math.abs(page.rgba[4 * (py * page.width + px) + c] - upright.rgb[3 * (v * upright.width + u) + c]);
-      count += 3;
-    }
-  }
-  return sum / count;
-}
-
 test('every orientation 1 to 8 is drawn upright, within a mean of 2 levels of the image decoded on its own', { timeout: 120_000 }, async () => {
   const tools = availableReaders().filter((t) => t !== 'pdfjs');
   for (const kind of ['baseline', 'progressive'] as const) {
     for (const o of [1, 2, 3, 4, 5, 6, 7, 8] as const) {
       const file = await jpeg(kind, o);
-      const pdf = await imageToPdf(file);
+      // A page on which the image lands on whole points, so that each reader draws it pixel for pixel.
+      const pdf = await imageToPdf(file, { page: [272, 272] });
       const { placed } = await pageOf(pdf);
       const upright = await decodedUpright(file);
       expect(placed.w / placed.h).toBeCloseTo(upright.width / upright.height, 3);
-      for (const tool of tools) expect(meanDifference(await render(tool, pdf, 0), placed, upright), `${kind} ${o} ${tool}`).toBeLessThanOrEqual(2);
+      for (const tool of tools) expect(meanDifference(await render(tool, pdf, 0), 272, placed, upright), `${kind} ${o} ${tool}`).toBeLessThanOrEqual(2);
     }
   }
 });
