@@ -3,7 +3,7 @@
 
 import { limitError, PdfToolsError } from './errors.ts';
 import { stampText } from './font/font.ts';
-import type { Limits, MergeLimits, StampLimits, StampPosition } from './types.ts';
+import type { ImageLimits, Limits, MergeLimits, StampLimits, StampPosition } from './types.ts';
 
 export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
   maxBytes: 20_000_000,
@@ -365,4 +365,52 @@ export function readStampArguments(bytes: unknown, options: unknown): StampSnaps
   if (t !== undefined) limits.timeoutMs = t;
   const signal = readSignal(read('options.signal', () => o.signal));
   return { bytes: copyBytes(bytes, limits.maxBytes), limits, signal, text, position: position as StampPosition, size, color, margin, missingGlyph: missing as 'refuse' | 'replace' };
+}
+
+// ---- imageToPdf ----
+
+export const DEFAULT_IMAGE_LIMITS: Readonly<ImageLimits> = Object.freeze({
+  maxBytes: 50_000_000,
+  maxPixels: 100_000_000,
+  maxWidth: 20_000,
+  maxHeight: 20_000,
+  maxDecodedBytes: 400_000_000,
+  timeoutMs: 30_000,
+});
+
+const IMAGE_KEYS = ['page', 'margin', 'limits', 'signal', 'timeoutMs'];
+/** A4 portrait in points, as other tools write it. */
+export const A4: readonly [number, number] = Object.freeze([595.28, 841.89]) as unknown as readonly [number, number];
+/** The margin of `imageToPdf` when none is given, in points. */
+export const DEFAULT_IMAGE_MARGIN = 36;
+
+/** Everything `imageToPdf` takes from its arguments, each read once. */
+export interface ImageSnapshot {
+  bytes: Uint8Array;
+  limits: ImageLimits;
+  signal: AbortSignal | undefined;
+  page: readonly [number, number];
+  margin: number;
+}
+
+/** Reads and checks the arguments of `imageToPdf`: the options first, then the input (copied). */
+export function readImageArguments(bytes: unknown, options: unknown): ImageSnapshot {
+  const o = readOptions(options, IMAGE_KEYS) ?? {};
+  const pageIn = read('options.page', () => (Array.isArray(o.page) ? Array.from(o.page as unknown[]) : o.page));
+  let page: readonly [number, number] = A4;
+  if (pageIn !== undefined && pageIn !== 'A4') {
+    if (!Array.isArray(pageIn) || pageIn.length !== 2) throw invalid('options.page', "must be 'A4' or [width, height] in points");
+    page = Object.freeze([numberIn('options.page[0]', pageIn[0], 72, 14_400), numberIn('options.page[1]', pageIn[1], 72, 14_400)]) as unknown as readonly [number, number];
+  }
+  const marginIn = read('options.margin', () => o.margin);
+  const margin = marginIn === undefined ? DEFAULT_IMAGE_MARGIN : numberIn('options.margin', marginIn, 0, 144);
+  const limits: ImageLimits = { ...DEFAULT_IMAGE_LIMITS };
+  readLimitValues(read('options.limits', () => o.limits), [DEFAULT_IMAGE_LIMITS], (key, limit) => {
+    limits[key as keyof ImageLimits] = limit;
+  });
+  const t = read('options.timeoutMs', () => o.timeoutMs);
+  if (t !== undefined && (typeof t !== 'number' || !Number.isSafeInteger(t) || t < 1)) throw invalid('options.timeoutMs', 'must be a whole number of at least 1');
+  if (t !== undefined) limits.timeoutMs = t;
+  const signal = readSignal(read('options.signal', () => o.signal));
+  return { bytes: copyBytes(bytes, limits.maxBytes), limits, signal, page, margin };
 }

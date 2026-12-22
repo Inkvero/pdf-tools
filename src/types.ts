@@ -626,3 +626,29 @@ export interface StampResult {
   bytes: Uint8Array;
   report: StampReport;
 }
+
+/** The limits of `imageToPdf`. */
+export interface ImageLimits {
+  /** The input's length in bytes. Default 50 000 000. */
+  maxBytes: number;
+  /** Width times height in pixels. Default 100 000 000. */
+  maxPixels: number;
+  /** Width in pixels. Default 20 000. */
+  maxWidth: number;
+  /** Height in pixels. Default 20 000. */
+  maxHeight: number;
+  /** Bytes a PNG decodes to (its filtered rows), checked before any is decoded. Default 400 000 000. */
+  maxDecodedBytes: number;
+  /** Time for the whole call, in milliseconds. Default 30 000. */
+  timeoutMs: number;
+}
+
+export interface ImageToPdfOptions {
+  /** The page: `'A4'` (595.28 by 841.89 points, portrait), or `[width, height]` in points, each 72 to 14 400. Default `'A4'`. */
+  page?: 'A4' | [number, number];
+  /** Points left free at each edge of the page, 0 to 144. Default 36. */
+  margin?: number;
+  limits?: Partial<ImageLimits>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}

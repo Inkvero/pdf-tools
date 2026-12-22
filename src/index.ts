@@ -3,10 +3,11 @@
 
 import { analyse, endsAsPdf, type Analysis } from './document.ts';
 import { PdfToolsError, reported } from './errors.ts';
-import { DEFAULT_LIMITS, DEFAULT_MERGE_LIMITS, DEFAULT_STAMP_LIMITS, readArguments, readPageImageArguments, readStampArguments } from './options.ts';
+import { imagePdf } from './image.ts';
+import { DEFAULT_IMAGE_LIMITS, DEFAULT_LIMITS, DEFAULT_MERGE_LIMITS, DEFAULT_STAMP_LIMITS, readArguments, readImageArguments, readPageImageArguments, readStampArguments } from './options.ts';
 import { readImagePage } from './page-image.ts';
 import { stampSteps } from './stamp.ts';
-import type { EmbeddedFiles, Inspection, Limits, MergeLimits, Metadata, OpenOptions, PageImage, PageImageOptions, PdfDoc, StampLimits, StampOptions, StampResult } from './types.ts';
+import type { EmbeddedFiles, ImageLimits, ImageToPdfOptions, Inspection, Limits, MergeLimits, Metadata, OpenOptions, PageImage, PageImageOptions, PdfDoc, StampLimits, StampOptions, StampResult } from './types.ts';
 import { drive, Work } from './work.ts';
 
 export { PdfToolsError } from './errors.ts';
@@ -18,6 +19,8 @@ export type {
   EInvoiceClaim,
   EmbeddedFile,
   EmbeddedFiles,
+  ImageLimits,
+  ImageToPdfOptions,
   InfoField,
   Inspection,
   Limits,
@@ -140,6 +143,28 @@ export async function stamp(bytes: Uint8Array, options: StampOptions): Promise<S
   try {
     work.checkpoint();
     return await drive(stampSteps(snapshot, work), work);
+  } catch (error) {
+    throw reported(error);
+  }
+}
+
+/** The default limits of `imageToPdf`. A frozen object. */
+export const defaultImageLimits: Readonly<ImageLimits> = DEFAULT_IMAGE_LIMITS;
+
+/**
+ * Lays a JPEG or PNG on one page (A4 portrait by default) and returns the PDF: upright as its EXIF orientation says,
+ * one point per pixel, scaled down to fit inside the margins and never up, centred across the page and at its top. A
+ * JPEG is passed through as it is stored. Rejects with `IMAGE_INVALID` for anything else or a broken image,
+ * `LIMIT_EXCEEDED` for an image beyond the limits, and `TIMEOUT`, `ABORTED` and `INVALID_ARGUMENT` as the other calls.
+ */
+export async function imageToPdf(bytes: Uint8Array, options?: ImageToPdfOptions): Promise<Uint8Array> {
+  const snapshot = readImageArguments(bytes, options);
+  const work = new Work({ ...DEFAULT_LIMITS, timeoutMs: snapshot.limits.timeoutMs }, snapshot.signal);
+  try {
+    work.checkpoint();
+    const pdf = await imagePdf(snapshot, work);
+    work.abortpoint();
+    return pdf;
   } catch (error) {
     throw reported(error);
   }
