@@ -158,10 +158,9 @@ const nameOf = (v: PdfValue | undefined): string | undefined => (v instanceof Pd
 const numOf = (v: PdfValue | undefined): number | undefined => (typeof v === 'number' ? v : undefined);
 const bytesOf = (v: PdfValue | undefined): Uint8Array | undefined => (v instanceof PdfString ? v.bytes() : undefined);
 
-function methodOf(cf: PdfDict | undefined, name: string | undefined, resolve: (v: PdfValue | undefined) => PdfValue): Method {
-  if (!name || name === 'Identity') return 'none';
-  const d = resolve(cf?.get(name));
-  const cfm = d instanceof PdfDict ? nameOf(resolve(d.get('CFM'))) ?? 'None' : 'None';
+/** The method of crypt filter dictionary `d`. */
+function methodOf(d: PdfDict, resolve: (v: PdfValue | undefined) => PdfValue): Method {
+  const cfm = nameOf(resolve(d.get('CFM'))) ?? 'None';
   if (cfm === 'V2') return 'rc4';
   if (cfm === 'AESV2') return 'aes128';
   if (cfm === 'AESV3') return 'aes256';
@@ -174,9 +173,10 @@ export const revisionOf = (enc: PdfDict, resolve: (v: PdfValue | undefined) => P
 
 /**
  * Opens the standard security handler with `password`; null when the password does not fit. Throws
- * `UNSUPPORTED_SECURITY` for certificate security and for revisions or methods it does not read.
+ * `UNSUPPORTED_SECURITY` for certificate security and for revisions or methods it does not read. `checkpoint` is
+ * called as the crypt filters are read (see `Work.checkpoint`).
  */
-export function openSecurity(enc: PdfDict, id0: Uint8Array, password: string, resolve: (v: PdfValue | undefined) => PdfValue): SecurityHandler | null {
+export function openSecurity(enc: PdfDict, id0: Uint8Array, password: string, resolve: (v: PdfValue | undefined) => PdfValue, checkpoint: () => void): SecurityHandler | null {
   const filter = nameOf(resolve(enc.get('Filter')));
   const r = numOf(resolve(enc.get('R'))) ?? 0;
   if (filter !== 'Standard') {
@@ -197,11 +197,35 @@ export function openSecurity(enc: PdfDict, id0: Uint8Array, password: string, re
   let embeddedFiles: Method;
   const filters = new Map<string, Method>();
   if (v >= 4) {
-    for (const [k] of cf?.entries ?? []) filters.set(k, methodOf(cf, k, resolve));
-    strings = methodOf(cf, nameOf(resolve(enc.get('StrF'))), resolve);
-    streams = methodOf(cf, nameOf(resolve(enc.get('StmF'))), resolve);
+    // The crypt filters in time linear in /CF: one pass keeps the last value of each key, as `get` gives it, and the
+    // method of a filter dictionary is read once, however many keys lead to it (a lookup of each key with `get`
+    // would scan all the entries again). Every 4,096 entries or keys, the time limit and an abort are checked.
+    const last = new Map<string, PdfValue>();
+    let looked = 0;
+    for (const [k, value] of cf?.entries ?? []) {
+      if ((++looked & 4095) === 0) checkpoint();
+      last.set(k, value);
+    }
+    const methods = new Map<PdfDict, Method>();
+    const methodNamed = (name: string | undefined): Method => {
+      if (!name || name === 'Identity') return 'none';
+      const d = resolve(last.get(name));
+      if (!(d instanceof PdfDict)) return 'none';
+      let method = methods.get(d);
+      if (method === undefined) {
+        method = methodOf(d, resolve);
+        methods.set(d, method);
+      }
+      return method;
+    };
+    for (const k of last.keys()) {
+      if ((++looked & 4095) === 0) checkpoint();
+      filters.set(k, methodNamed(k));
+    }
+    strings = methodNamed(nameOf(resolve(enc.get('StrF'))));
+    streams = methodNamed(nameOf(resolve(enc.get('StmF'))));
     const eff = nameOf(resolve(enc.get('EFF')));
-    embeddedFiles = eff ? methodOf(cf, eff, resolve) : streams;
+    embeddedFiles = eff ? methodNamed(eff) : streams;
   } else {
     strings = streams = embeddedFiles = 'rc4';
   }

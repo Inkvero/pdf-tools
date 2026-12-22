@@ -1706,11 +1706,11 @@ export class Reader {
     const id0 = first instanceof PdfString ? first.bytes() : new Uint8Array(0);
     const resolve = (v: PdfValue | undefined): PdfValue => this.resolve(v);
     const revision = revisionOf(enc, resolve);
-    const empty = openSecurity(enc, id0, '', resolve);
+    const empty = openSecurity(enc, id0, '', resolve, () => this.work.checkpoint());
     let handler = empty;
     if (password !== undefined && password !== '') {
       // A password that does not fit is refused, unless the file opens without one (owner password only).
-      handler = openSecurity(enc, id0, password, resolve) ?? empty;
+      handler = openSecurity(enc, id0, password, resolve, () => this.work.checkpoint()) ?? empty;
       if (!handler) throw new PdfToolsError('WRONG_PASSWORD', 'the password does not open the file', { revision });
     }
     if (!handler) throw new PdfToolsError('ENCRYPTED', 'the file needs a password', { revision });
