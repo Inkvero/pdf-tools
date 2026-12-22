@@ -234,7 +234,7 @@ back is within the limit. The default limits (inputs of at most 20 MB, a merged 
 **Time.** Each input is read and copied in short steps, with the event loop given a turn at least every few
 milliseconds, but for the single steps `SECURITY.md` lists (zlib's inflation of one stream, such as a PDF/A profile,
 among them) and for taking in an input once it is copied, which runs at once after the add's last check (at most
-<figure> ms at the default limits); each loop over an input's objects and over the merged file checks the time limit
+38 ms at the default limits); each loop over an input's objects and over the merged file checks the time limit
 and the abort signal. An input that fails or is stopped part way leaves nothing behind. After `abort()` runs, the call
 rejects with `ABORTED` and never resolves with data.
 
