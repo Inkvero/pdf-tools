@@ -590,15 +590,27 @@ it).
   content leaves behind: a page whose content ends with more `Q` than it has `q` before them gets that many more `q`
   before it, and a page whose content leaves `q` open gets that many more `Q` after it, up to 1,024 either way. A
   text object or a marked-content sequence (`BMC`, `BDC`) the content leaves open is ended after it (`ET`, `EMC`), so
-  that no optional content group the page left open can hide the stamp. A number written against an operator
-  (`1q`) counts as the number and the operator, as readers read it. A page that needs more, and a page whose content ends inside a string, an array, a dictionary or an inline image, is
-  `DAMAGED`. So is a page with an inline image whose end the readers find in different places, since they then
-  count the `q` and `Q` after it differently: pdf.js ends the data at the filter's end mark (`/ASCIIHexDecode`,
-  `/ASCII85Decode`) or else at the first `EI` followed by white space and an operator, poppler and MuPDF after the
-  bytes its width and height give (unfiltered data). The image is refused when its data holds `EI` and white space
-  before the end the stamp takes (an `EI` with white space before and after it), when that `EI` is not followed by a
-  space or an end of line and then an operator or an operand, or when the byte length or the end mark ends the data
-  elsewhere, with more than white space before the `EI`. Every other inline image is wrapped as before.
+  that no optional content group the page left open can hide the stamp. A page that needs more, and a page whose
+  content ends inside a string, an array, a dictionary or an inline image, is `DAMAGED`.
+- **Only contents that every reader reads alike are wrapped.** The wrapping counts the page's `q` and `Q` as readers
+  count them, and readers split some contents into operators differently (pdf.js, poppler and MuPDF each have their
+  own rules), so a page is stamped only when its contents are of a form they all read alike; any other page is
+  `DAMAGED`, with the reason `'page contents that readers read differently'`. The accepted form:
+  - each word outside arrays and dictionaries is one word to every reader: a number of the plain form (digits with
+    at most one point, after at most one sign), or a word of at most 128 bytes that pdf.js does not split. pdf.js
+    ends a word where the text so far is an operator and the next byte would make none, so `qq` is `q` and `q` to
+    it and one unknown word to the others; a number written against letters (`1q`) is split by pdf.js and poppler
+    and not by MuPDF;
+  - no `)` outside a string (pdf.js stops reading the page there);
+  - no comment, string, hex string, inline image or word left open at the end of a content stream that is not the
+    last (readers that join the streams read on into the next, readers that put an end of line between them do not);
+  - each inline image ends in the same place for every reader. pdf.js ends its data at the filter's end mark
+    (`>` for `/ASCIIHexDecode`, `~>` for `/ASCII85Decode`, the JPEG's end marker for `/DCTDecode`) or else at the
+    first `EI` followed by white space and an operator; poppler and MuPDF after the bytes its width and height give
+    (unfiltered data). The image is accepted when `ID` is followed by white space, when its data holds no `EI`
+    followed by white space before the end the stamp takes (an `EI` with white space before it and a space or an end
+    of line after it, then an operator or an operand), and when the byte length or the end mark leaves only white
+    space before that `EI`.
 - `/Resources` becomes a new dictionary: the resources in force, copied, with the stamp's font added to `/Font` under
   a name the page does not use (`/IvStamp`, or `/IvStamp1`, `/IvStamp2` … when that is taken); for the stamp's own
   colour space (see **Colour** below) it is added to `/ColorSpace` the same way.
@@ -742,8 +754,8 @@ Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIM
     update must write the catalog's object number).
   - **Writing:**
     - `'page contents that cannot be ended'`, `'page contents that leave more graphics states unbalanced than
-      can be wrapped'` and `'inline image data whose end the readers find in different places'`, for a page the
-      wrapping cannot hold (see **What is written**);
+      can be wrapped'` and `'page contents that readers read differently'`, for a page the wrapping cannot hold (see
+      **What is written**);
     - `'a number that cannot be written'`, `'a stream inside another object'` and `'a word that is not a value'`,
       for a value copied into the update (a page's keys and resources, or every object of a repaired file) that
       cannot be written as PDF.

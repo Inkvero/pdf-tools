@@ -451,6 +451,9 @@ export function* walkContents(reader: Reader, page: StampPage, work: Work): Gene
   // After an inline image's EI: the next word must be an operator or an operand, as pdf.js requires to end it there.
   let afterImage = false;
   let longWord = false;
+  // At a stream boundary: what the stream ended in ('open': a comment, string or inline image; 'word': a word that a
+  // reader joining the streams would join with the next one), checked against the next stream's first byte.
+  let edge: 'open' | 'word' | undefined;
   const operator = (word: string): void => {
     if (nesting > 0) return;
     if (imageDict) {
@@ -475,16 +478,15 @@ export function* walkContents(reader: Reader, page: StampPage, work: Work): Gene
   };
   const endToken = (): void => {
     if (token === '') return;
+    const name = token.startsWith('/');
+    // Every word outside arrays and dictionaries must be one word to every reader (see `readAlike`).
+    if (!name && nesting === 0 && (longWord || !readAlike(token))) throw damaged(READ_DIFFERENTLY);
     if (afterImage) {
       afterImage = false;
-      if (longWord || !(/^[+\-.\d/]/.test(token) || token === 'true' || token === 'false' || token === 'null' || OPERATORS.has(token))) throw damaged(INLINE_IMAGE_END);
+      if (!(name || NUMBER.test(token) || token === 'true' || token === 'false' || token === 'null' || OPERATORS.has(token))) throw damaged(READ_DIFFERENTLY);
     }
     if (imageDict) imageWords.push(token);
-    // A number ends at its first byte that cannot continue it, as every reader reads it: "1q" is 1 and q.
-    const n = /^[+\-.\d]/.test(token) ? numberLength(token) : 0;
-    if (n > 0 && n < token.length) {
-      if (!/^[+\-.\d]/.test(token.slice(n))) operator(token.slice(n));
-    } else if (n === 0 && !/^[+\-.\d]/.test(token)) operator(token);
+    if (!name && !NUMBER_START.test(token)) operator(token);
     token = '';
     longWord = false;
   };
@@ -492,7 +494,7 @@ export function* walkContents(reader: Reader, page: StampPage, work: Work): Gene
   const delimiterAfterImage = (c: number): void => {
     if (!afterImage || c === 0x25) return; // a comment: the next word decides
     afterImage = false;
-    if (!(c === 0x2f || c === 0x28 || c === 0x3c || c === 0x5b)) throw damaged(INLINE_IMAGE_END);
+    if (!(c === 0x2f || c === 0x28 || c === 0x3c || c === 0x5b)) throw damaged(READ_DIFFERENTLY);
   };
   let walked = 0;
   let streamsWalked = 0;
@@ -505,6 +507,10 @@ export function* walkContents(reader: Reader, page: StampPage, work: Work): Gene
     const { value, definition } = reader.resolveWithDefinition(ref);
     if (!(value instanceof PdfDict) || !value.stream) continue;
     const data = yield* reader.streamData(definition, value);
+    // What the stream before ended in: readers that join the streams (poppler) and readers that put an end of line
+    // between them (pdf.js) read on differently.
+    if (edge === 'open' || (edge === 'word' && data.length > 0 && !isSpace(data[0]) && !isDelimiter(data[0]))) throw damaged(READ_DIFFERENTLY);
+    if (data.length > 0) edge = undefined;
     for (let i = 0; i < data.length; i += 1) {
       if ((++walked & (WALK_STEP - 1)) === 0) {
         work.checkpoint();
@@ -531,7 +537,7 @@ export function* walkContents(reader: Reader, page: StampPage, work: Work): Gene
             mode = 'normal';
             eiState = 0;
             // pdf.js ends the data only at EI followed by a space or an end of line.
-            if (c !== 0x20 && c !== 0x0a && c !== 0x0d) throw damaged(INLINE_IMAGE_END);
+            if (c !== 0x20 && c !== 0x0a && c !== 0x0d) throw damaged(READ_DIFFERENTLY);
             imageEnded(image);
             afterImage = true;
             continue;
@@ -551,6 +557,10 @@ export function* walkContents(reader: Reader, page: StampPage, work: Work): Gene
         continue;
       }
       if (isDelimiter(c)) {
+        // ID must be followed by one white space byte, where the data starts; readers differ on anything else.
+        if (imageDict && nesting === 0 && token === 'ID') throw damaged(READ_DIFFERENTLY);
+        // A ")" outside a string: pdf.js stops reading the page there, the others read on.
+        if (c === 0x29) throw damaged(READ_DIFFERENTLY);
         endToken();
         delimiterAfterImage(c);
         if (imageDict) {
@@ -574,14 +584,12 @@ export function* walkContents(reader: Reader, page: StampPage, work: Work): Gene
         else if (c === 0x2f) token = '/'; // a name: never an operator
         continue;
       }
-      if (token.length < 16) token += String.fromCharCode(c);
-      else if (!token.startsWith('/')) {
-        token = '/'; // a long word: not an operator we count
-        longWord = true;
-      }
+      if (token.length <= MAX_WORD) token += String.fromCharCode(c);
+      else longWord = true;
     }
-    // A stream boundary ends a token for the readers that join streams with white space, and the next stream we write
-    // starts with an end of line in any case.
+    // The stream's end: a comment, string or inline image still open, or a word, would run on into the next stream for
+    // some readers and not for others. Our own streams start with an end of line, so the last one ends cleanly.
+    if (data.length > 0) edge = (mode as LexMode) !== 'normal' ? 'open' : token !== '' ? 'word' : undefined;
     endToken();
   }
   if ((mode as LexMode) === 'image' && eiState === 3) {
@@ -598,8 +606,39 @@ export function* walkContents(reader: Reader, page: StampPage, work: Work): Gene
 
 // ---- where an inline image ends ------------------------------------------------------------------------------
 
-/** The `details.reason` of an inline image whose end the readers find in different places. */
-export const INLINE_IMAGE_END = 'inline image data whose end the readers find in different places';
+/** The `details.reason` of page contents that some reader would split into other operators, or end elsewhere. */
+export const READ_DIFFERENTLY = 'page contents that readers read differently';
+
+/** The longest word every reader reads as one (pdf.js stops at a longer one). */
+const MAX_WORD = 128;
+
+/** A number every reader reads alike: digits with at most one point, after at most one sign. */
+const NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)$/;
+const NUMBER_START = /^[+\-.\d]/;
+
+/** The words pdf.js's lexer knows, prefixes included, which it does not split further (its operator map). */
+const LEXED = new Set(['BM', 'BD', 'fa', 'fal', 'fals', 'false', 'nu', 'nul', 'null', 'true']);
+
+/**
+ * Whether every reader reads `word` (not a name) as one word: a number of the plain form, or a word that pdf.js does
+ * not split. pdf.js ends a word where the text so far is a known operator and the next byte would make none ("qq" is
+ * q and q, "nq" is n and q), and reads a byte outside ASCII before a printable one as a word of its own; poppler and
+ * MuPDF read the whole word, and differ from each other on a number written against letters ("1q"). Such words are
+ * refused, as is a number with a second point or sign and a word longer than 128 bytes.
+ */
+function readAlike(word: string): boolean {
+  if (NUMBER_START.test(word)) return NUMBER.test(word);
+  if (word.length > MAX_WORD) return false;
+  const first = word.charCodeAt(0);
+  if ((first < 0x20 || first > 0x7f) && word.length > 1 && word.charCodeAt(1) >= 0x20 && word.charCodeAt(1) <= 0x7f) return false;
+  let text = word[0];
+  for (let i = 1; i < word.length; i += 1) {
+    const known = OPERATORS.has(text) || LEXED.has(text);
+    if (known && !OPERATORS.has(text + word[i]) && !LEXED.has(text + word[i])) return false;
+    text += word[i];
+  }
+  return true;
+}
 
 /** The operators of page content (ISO 32000-2, Annex A), as pdf.js knows them. */
 const OPERATORS = new Set(
@@ -608,7 +647,7 @@ const OPERATORS = new Set(
 );
 
 /** Where the readers that do not search for EI end an inline image's data. */
-type ExpectedEnd = { length: number } | { mark: 'hex' | 'a85' } | undefined;
+type ExpectedEnd = { length: number } | { mark: 'hex' | 'a85' | 'dct' } | undefined;
 
 /**
  * What the walk has seen of an inline image's data, byte by byte (the data is not kept): enough to say, when its EI
@@ -625,7 +664,7 @@ interface ImageEnd {
   earlyEi: boolean;
   /** The indexes of the last three bytes that are not white space. */
   last: [number, number, number];
-  /** The index of the first ">" (ASCIIHex), or of the ">" of the first "~>" (ASCII85). */
+  /** The index of the end mark: the first ">" (ASCIIHex), the ">" of the first "~>" (ASCII85), the D9 of the first FF D9 (DCT). */
   mark: number;
 }
 
@@ -634,7 +673,11 @@ const newImageEnd = (expected: ExpectedEnd): ImageEnd => ({ expected, n: 0, b1: 
 function imageByte(im: ImageEnd, c: number): void {
   if (im.b2 === 0x45 && im.b1 === 0x49 && isSpace(c)) im.earlyEi = true;
   if (!isSpace(c)) im.last = [im.n, im.last[0], im.last[1]];
-  if (im.mark < 0 && im.expected && 'mark' in im.expected && c === 0x3e && (im.expected.mark === 'hex' || im.b1 === 0x7e)) im.mark = im.n;
+  if (im.mark < 0 && im.expected && 'mark' in im.expected) {
+    const m = im.expected.mark;
+    // ASCIIHex ends at ">", ASCII85 at "~>", a JPEG at its EOI marker (FF D9).
+    if ((m === 'hex' && c === 0x3e) || (m === 'a85' && c === 0x3e && im.b1 === 0x7e) || (m === 'dct' && c === 0xd9 && im.b1 === 0xff)) im.mark = im.n;
+  }
   im.b2 = im.b1;
   im.b1 = c;
   im.n += 1;
@@ -648,12 +691,12 @@ function imageByte(im: ImageEnd, c: number): void {
 function imageEnded(im: ImageEnd): void {
   const e = im.n - 2; // the index of the E
   const before = im.last[2]; // the last byte before "EI" that is not white space
-  if (im.earlyEi) throw damaged(INLINE_IMAGE_END);
+  if (im.earlyEi) throw damaged(READ_DIFFERENTLY);
   const x = im.expected;
   if (!x) return;
   if ('length' in x) {
-    if (x.length > e || before >= x.length) throw damaged(INLINE_IMAGE_END);
-  } else if (im.mark < 0 || im.mark >= e || before > im.mark) throw damaged(INLINE_IMAGE_END);
+    if (x.length > e || before >= x.length) throw damaged(READ_DIFFERENTLY);
+  } else if (im.mark < 0 || im.mark >= e || before > im.mark) throw damaged(READ_DIFFERENTLY);
 }
 
 /** A delimiter in an inline image's dictionary, as a word that keeps the dictionary's shape (none for the others). */
@@ -705,6 +748,7 @@ function expectedEnd(reader: Reader, page: StampPage, words: string[]): Expected
   if (first !== undefined) {
     if (first === '/AHx' || first === '/ASCIIHexDecode') return { mark: 'hex' };
     if (first === '/A85' || first === '/ASCII85Decode') return { mark: 'a85' };
+    if (first === '/DCT' || first === '/DCTDecode') return { mark: 'dct' };
     return undefined;
   }
   const whole = (v: string | string[] | undefined): number | undefined => {
@@ -748,25 +792,6 @@ function resourceComponents(reader: Reader, space: PdfValue): number | undefined
     return n === 1 || n === 3 || n === 4 ? n : undefined;
   }
   return DEVICE_COMPONENTS[family.name];
-}
-
-/**
- * The length of the number a word starts with, as readers read it: an optional sign (pdf.js also takes a second
- * minus), digits and points; 0 when no digit follows, which is no number (and not split).
- */
-function numberLength(word: string): number {
-  let i = 0;
-  if (word[i] === '-') {
-    i += 1;
-    if (word[i] === '-') i += 1;
-  } else if (word[i] === '+') i += 1;
-  let digits = 0;
-  for (; i < word.length; i += 1) {
-    const c = word.charCodeAt(i);
-    if (c >= 0x30 && c <= 0x39) digits += 1;
-    else if (c !== 0x2e) break;
-  }
-  return digits > 0 ? i : 0;
 }
 
 /** The content streams of /Contents, in order: a reference that resolves to an array is replaced by its elements. */

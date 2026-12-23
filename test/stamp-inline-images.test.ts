@@ -1,7 +1,7 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Where a page's inline image ends, and a stray Q. Readers find the end of an inline image's data in different ways:
+// Where a page's inline image ends (refused as page contents that readers read differently), and a stray Q. Readers find the end of an inline image's data in different ways:
 // pdf.js at the filter's end mark (ASCIIHex, ASCII85) or else at the first EI followed by white space and an operator;
 // poppler and MuPDF after the bytes that the width and height give (unfiltered data). Where these disagree, readers
 // count the q and Q after the image differently, and no wrapping is right for all of them: such a page is DAMAGED.
@@ -9,7 +9,7 @@
 // it into a restore of the page's initial state in every reader.
 
 import { stamp } from '../src/index.ts';
-import { INLINE_IMAGE_END } from '../src/stamp-page.ts';
+import { READ_DIFFERENTLY } from '../src/stamp-page.ts';
 import { buildPdf } from './support/build.ts';
 import { availableReaders, darkPixels, extractText, render } from './support/readers.ts';
 import { expectCode } from './support/tools.ts';
@@ -28,7 +28,7 @@ function onePage(content: string, colourSpaces = ''): Uint8Array {
 
 const refused = async (content: string, colourSpaces = ''): Promise<void> => {
   const e = await expectCode(stamp(onePage(content, colourSpaces), { text: 'Received 2026-12-23' }), 'DAMAGED');
-  expect(e.details, content).toEqual({ reason: INLINE_IMAGE_END });
+  expect(e.details, content).toEqual({ reason: READ_DIFFERENTLY });
 };
 const stamped = async (content: string, colourSpaces = ''): Promise<void> => {
   const { report } = await stamp(onePage(content, colourSpaces), { text: 'Received 2026-12-23' });
@@ -59,6 +59,9 @@ describe('an inline image whose end the readers find in different places', () =>
     await refused('q BI /W 1 /H 1 /BPC 8 /CS /G /F [/ASCIIHexDecode] ID 8 EI 0> EI Q\n');
     await refused('q BI /W 1 /H 1 /BPC 8 /CS /G /F /A85 ID ;)~>x EI Q\n');
     await refused('q BI /W 1 /H 1 /BPC 8 /CS /G /F /ASCII85Decode ID ;) EI ~> EI Q\n');
+    // A JPEG ends at its EOI marker for pdf.js.
+    await refused('q BI /W 1 /H 1 /BPC 8 /CS /G /F /DCT ID \xff\xd8\xff\xd9xx EI Q\n');
+    await refused('q BI /W 1 /H 1 /BPC 8 /CS /G /F /DCT ID \xff\xd8 EI Q\n');
   });
 
   it('is refused when the data holds EI and white space before the end, or the EI is followed by no operator', async () => {
@@ -76,6 +79,7 @@ describe('an inline image whose end the readers find in different places', () =>
     await stamped('q BI /W 1 /H 1 /BPC 8 /CS /G /F /AHx ID 80> EI Q\n');
     await stamped('q BI /W 1 /H 1 /BPC 8 /CS /G /F [/A85] ID ;)~>\n EI Q\n');
     await stamped('q BI /W 1 /H 1 /BPC 8 /CS /G /F /Fl ID xy EI Q\n');
+    await stamped('q BI /W 1 /H 1 /BPC 8 /CS /G /F /DCT ID \xff\xd8\x01\xff\xd9\n EI Q\n');
     // The EI at the end of the contents, and EI followed by an operand.
     await stamped('q 1 0 0 1 0 0 cm Q BI /W 1 /H 1 /BPC 8 /CS /G ID \x80 EI');
     await stamped('BI /W 1 /H 1 /BPC 8 /CS /G ID \x80 EI 0 g');

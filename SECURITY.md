@@ -246,9 +246,10 @@ caller:
   find where they end, how far their `q` and `Q` are out of balance, and which text object and marked-content
   sequences they leave open (ended before the stamp, so that an optional content group cannot hide it). Content
   that cannot be ended cleanly (inside a string, an array, a dictionary or an inline image), that is out of balance
-  by more than 1,024, or that holds an inline image whose end the readers find in different places (by its length,
-  by its filter's end mark, by its `EI`), is `DAMAGED`: the stamp is never placed where the page's own content could
-  undo or hide its graphics state.
+  by more than 1,024, or that is not of a form every reader splits into the same operators (a word pdf.js splits, a
+  number written against letters, a `)` outside a string, a comment, string or word across a stream boundary, an
+  inline image whose end readers find in different places), is `DAMAGED`: the stamp is never placed where the
+  page's own content could undo or hide its graphics state.
 - **The font is read only from the package.** The text is drawn with a subset of Inter made when the package is
   built; a font of the file or of the system is never read, so no font parser sees hostile input. The text is the
   caller's, at most 500 characters, put in NFC; a character outside the font is refused or drawn as `?`.

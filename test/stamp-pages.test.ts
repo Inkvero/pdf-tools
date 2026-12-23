@@ -338,7 +338,7 @@ test('the contents walk: the q opened before, what closes after', async () => {
   expect(e.message).toMatch(/cannot be ended/);
 });
 
-describe('the contents walk reads words and marked content as every reader does', () => {
+describe('the contents walk closes marked content as every reader needs', () => {
   /** One page with `content`, and `catalog` and `resources` added to its catalog and its resources. */
   const page = (content: string, catalog = '', resources = '', extra: { num: number; body: string }[] = []): Uint8Array =>
     buildPdf({
@@ -355,15 +355,6 @@ describe('the contents walk reads words and marked content as every reader does'
     const list = reading.reader.resolve(pages[0].node.get('Contents')) as PdfValue[];
     return [streamText(reading, list[0]), streamText(reading, list.at(-2))];
   };
-
-  test('a number written against an operator is split off it, so the operator counts', async () => {
-    // Every reader reads "1q" as the number 1 and the operator q, and "2Q" as 2 and Q.
-    expect(await wrapOf(page('1q 1 0 0 rg 10 10 50 50 re f\n'))).toEqual(['\nq\n', '\nQ Q\n']);
-    expect(await wrapOf(page('0 0 1 rg 2Q 10 10 50 50 re f\n'))).toEqual(['\nq q\n', '\nQ\n']);
-    expect(await wrapOf(page('q .5BT /F1 1 Tf ET 1.5Q\n'))).toEqual(['\nq\n', '\nQ\n']);
-    // A word that only starts like a number, or a name, is no operator.
-    expect(await wrapOf(page('q /1q 10 10 50 50 re f Q\n'))).toEqual(['\nq\n', '\nQ\n']);
-  });
 
   test('marked content left open is closed before the stamp, so optional content cannot hide it', async () => {
     expect(await wrapOf(page('/Span BMC /P << /MCID 0 >> BDC 1 0 0 rg 10 10 50 50 re f EMC\n'))).toEqual(['\nq\n', '\nEMC\nQ\n']);

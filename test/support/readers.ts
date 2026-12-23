@@ -33,7 +33,14 @@ export function availableReaders(): ReaderTool[] {
 }
 
 /** The text of each page, in the reader's page order. */
-export async function extractText(tool: ReaderTool, pdf: Uint8Array): Promise<string[]> {
+/**
+ * Whether a reader's exit status is a failure. MuPDF exits with 1 when it met a syntax error in a page's contents that
+ * it read past ("encountered syntax errors"); with `syntaxErrors`, that counts as done.
+ */
+const failed = (r: { status: number | null; stderr: string }, syntaxErrors: boolean): boolean =>
+  r.status !== 0 && !(syntaxErrors && r.status === 1 && /encountered syntax errors/.test(r.stderr));
+
+export async function extractText(tool: ReaderTool, pdf: Uint8Array, syntaxErrors = false): Promise<string[]> {
   if (tool === 'pdfjs') {
     const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
     const task = getDocument({ data: pdf.slice(), useSystemFonts: false, verbosity: 0 });
@@ -60,7 +67,7 @@ export async function extractText(tool: ReaderTool, pdf: Uint8Array): Promise<st
       return pages;
     }
     const r = spawnSync('mutool', ['draw', '-q', '-F', 'txt', '-o', join(dir, 'p%d.txt'), file], { encoding: 'utf8' });
-    if (r.status !== 0) throw new Error(`mutool failed: ${r.stderr}`);
+    if (failed(r, syntaxErrors)) throw new Error(`mutool failed: ${r.stderr}`);
     const files = readdirSync(dir).filter((f) => /^p\d+\.txt$/.test(f)).sort((a, b) => Number(a.slice(1, -4)) - Number(b.slice(1, -4)));
     return files.map((f) => readFileSync(join(dir, f), 'utf8'));
   });
@@ -95,7 +102,7 @@ function fromPpm(b: Uint8Array): { width: number; height: number; rgba: Uint8Arr
 }
 
 /** Page `page` (from 0) drawn at 72 pixels per inch, its crop box, as the viewer sees it (rotation applied). */
-export async function render(tool: ReaderTool, pdf: Uint8Array, page: number): Promise<{ width: number; height: number; rgba: Uint8Array }> {
+export async function render(tool: ReaderTool, pdf: Uint8Array, page: number, syntaxErrors = false): Promise<{ width: number; height: number; rgba: Uint8Array }> {
   if (tool === 'pdfjs') throw new Error('drawing with pdf.js needs a canvas, which the test suite does not have');
   return withTempDir((dir) => {
     const file = join(dir, 'in.pdf');
@@ -106,7 +113,7 @@ export async function render(tool: ReaderTool, pdf: Uint8Array, page: number): P
       tool === 'poppler'
         ? spawnSync('pdftoppm', ['-r', '72', '-cropbox', '-f', n, '-l', n, '-singlefile', file, join(dir, 'page')], { encoding: 'utf8' })
         : spawnSync('mutool', ['draw', '-q', '-r', '72', '-F', 'ppm', '-o', out, file, n], { encoding: 'utf8' });
-    if (r.status !== 0) throw new Error(`${tool} failed: ${r.stderr}`);
+    if (failed(r, syntaxErrors)) throw new Error(`${tool} failed: ${r.stderr}`);
     return fromPpm(new Uint8Array(readFileSync(out)));
   });
 }
