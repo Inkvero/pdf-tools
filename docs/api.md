@@ -554,7 +554,7 @@ most of the time it takes (see [Measured worst cases](../SECURITY.md#measured-wo
 | `pages` | `number` | pages, counted in the page tree (not taken from `/Count`) |
 | `pageSizes` | `PageSize[]` | for each page: `w` and `h` of the media box in points (before rotation), `rotate` 0, 90, 180 or 270; inherited values are applied, a missing media box is US Letter |
 | `encrypted` | `null \| { revision, userPassword }` | the security handler revision (2 to 6), and whether a password is needed to open the file. It reports the reading the library used: when a later trailer drops `/Encrypt`, the file is still read, and reported, as encrypted, and marked `structure.repaired` |
-| `pdfa` | `null \| { part, conformance }` | the PDF/A part (1 to 4) and conformance (`'A'`, `'B'`, `'U'`, `'F'`, `'E'` or `null`) the XMP metadata declares; not validated |
+| `pdfa` | `null \| { part, conformance }` | the PDF/A part (1 to 4) and conformance (`'A'`, `'B'`, `'U'`, `'F'`, `'E'` or `null`) the XMP metadata declares, read from the structure of the packet (see [The PDF/A claim](#the-pdfa-claim)); not validated |
 | `structure` | see below | how the file is put together |
 | `metadata` | `{ infoFields, customInfoFields, xmp }` | the standard Info entries present (`InfoField[]`), how many other entries the Info dictionary has, and whether there is an XMP metadata stream |
 | `active` | `ActiveCounts` | active content, counted by kind (see the README) |
@@ -577,6 +577,28 @@ most of the time it takes (see [Measured worst cases](../SECURITY.md#measured-wo
 README lists what each counts and which action types are active.
 
 The inspection never holds text from the file.
+
+### The PDF/A claim
+
+`pdfa` is read from the XMP packet as an RDF reading gives it, with the reading of the e-invoice declaration (see
+[`EInvoiceClaim`](#einvoiceclaim)); `merge()` reads the PDF/UA claim it names in `report.inputs[i].claims` the same
+way. A claim is read only when all of these hold, and otherwise `pdfa` is `null`:
+
+1. the packet is UTF-8 text (a byte order mark allowed) and well-formed XML by the check of embedded XML files, with
+   no CDATA section and no unbound prefix, in the RDF/XML shape described for the e-invoice declaration;
+2. `part` and `conformance` (for PDF/UA: `part`) are in the identification namespace
+   (`http://www.aiim.org/pdfa/ns/id/`; PDF/UA: `http://www.aiim.org/pdfua/ns/id/`) by the binding in scope, as an
+   attribute of an `rdf:Description` (or a typed node) with `rdf:about`, whatever its value, or as its child element
+   with a plain text value; the packet may have more than one `rdf:RDF`, and all of them are read;
+3. each property has one value in the whole packet: two different values, in one `rdf:RDF` or in two, give no claim;
+4. the part is one digit from 1 to 4 (PDF/UA: 1 to 9), the conformance empty or one of A, B, U, F, E in either
+   case, white space around a value dropped;
+5. every value is at most 4 096 characters as written; the reading checks the time limit and the abort as it goes.
+
+So a declaration inside a comment, a processing instruction, a CDATA section or text, or under a prefix bound to
+another namespace, is no claim, and a packet that is not well-formed gives none. Unlike the e-invoice declaration,
+a description about another resource (a non-empty `rdf:about`) counts, and a second `rdf:RDF` does not make the
+claim `null`: generators write the PDF/A claim in the first `rdf:RDF` and an extension schema in a second one.
 
 ## `Metadata`
 
