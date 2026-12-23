@@ -63,7 +63,7 @@ test('layoutStamp: a calibrated colour is set with cs and sc under the name give
 });
 
 test('a file that claims PDF/A without an output intent: the grey stamp is drawn in CalGray', async () => {
-  const input = pdfaInvoice({ title: 'No intent', pages: 2, part: '3', space: 'none' });
+  const input = pdfaInvoice({ title: 'No intent', pages: 2, part: '3', space: 'calibrated' });
   const { bytes, report } = await stamp(input, { text: 'Beleg' });
   expect(report.pdfaClaim).toBe(true);
   const { reading, pages } = await readBack(bytes);
@@ -81,7 +81,7 @@ test('a file that claims PDF/A without an output intent: the grey stamp is drawn
 });
 
 test('a file that claims PDF/A without an output intent: a non-grey stamp is drawn in CalRGB', async () => {
-  const input = pdfaInvoice({ title: 'No intent', part: '3', space: 'none' });
+  const input = pdfaInvoice({ title: 'No intent', part: '3', space: 'calibrated' });
   const { bytes } = await stamp(input, { text: 'Beleg', color: [1, 0, 0] });
   const { reading, pages } = await readBack(bytes);
   expect(stampColourLine(reading, pages[0].node)).toBe('/IvStamp cs 1 0 0 sc');
@@ -100,7 +100,7 @@ test('an output intent that is not for PDF/A counts as none: calibrated', async 
 });
 
 test('the colour space name is unused in the copied /ColorSpace, whose entries are kept', async () => {
-  const input = pdfaInvoice({ part: '3', space: 'none', resources: '/ColorSpace << /IvStamp /DeviceGray /CS0 [/CalGray << /WhitePoint [0.9505 1 1.089] >>] >>' });
+  const input = pdfaInvoice({ part: '3', space: 'calibrated', colourSpaces: '/IvStamp /DeviceGray /CS0 [/CalGray << /WhitePoint [0.9505 1 1.089] >>]' });
   const { reading, pages } = await readBack((await stamp(input, { text: 'x' })).bytes);
   const cs = colourSpaces(reading, pages[0].node)!;
   expect(cs.get('IvStamp')).toEqual(new PdfName('DeviceGray'));
