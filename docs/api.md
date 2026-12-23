@@ -590,7 +590,13 @@ it).
   content leaves behind: a page whose content ends with more `Q` than it has `q` before them gets that many more `q`
   before it, and a page whose content leaves `q` open gets that many more `Q` after it, up to 1,024 either way. A page
   that needs more, and a page whose content ends inside a string, an array, a dictionary or an inline image, is
-  `DAMAGED`.
+  `DAMAGED`. So is a page with an inline image whose end the readers find in different places, since they then
+  count the `q` and `Q` after it differently: pdf.js ends the data at the filter's end mark (`/ASCIIHexDecode`,
+  `/ASCII85Decode`) or else at the first `EI` followed by white space and an operator, poppler and MuPDF after the
+  bytes its width and height give (unfiltered data). The image is refused when its data holds `EI` and white space
+  before the end the stamp takes (an `EI` with white space before and after it), when that `EI` is not followed by a
+  space or an end of line and then an operator or an operand, or when the byte length or the end mark ends the data
+  elsewhere, with more than white space before the `EI`. Every other inline image is wrapped as before.
 - `/Resources` becomes a new dictionary: the resources in force, copied, with the stamp's font added to `/Font` under
   a name the page does not use (`/IvStamp`, or `/IvStamp1`, `/IvStamp2` … when that is taken); for the stamp's own
   colour space (see **Colour** below) it is added to `/ColorSpace` the same way.
@@ -680,7 +686,11 @@ a page with a `/UserUnit`.
     usable one above, or one beyond 32 bits;
   - a box that readers take differently: a `/MediaBox` of the wrong form on the page over a usable one above, a
     `/MediaBox` or `/CropBox` without width, numbers beyond 32 bits;
-  - a broken `/Root` that readers repair differently.
+  - a broken `/Root` that readers repair differently;
+  - page content that restores more graphics states than it saves (a `Q` with no `q` open): pdf.js and poppler
+    ignore such a `Q` and go on in the changed state, MuPDF obeys it and goes on in the state the page started
+    with. Stamped, the wrapping's extra `q` gives that `Q` a state to restore, so every reader then draws the page
+    as MuPDF does.
 
   A kind found later that is not on this list is treated as a defect.
 
@@ -729,8 +739,9 @@ Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIM
   - **The catalog:** `'the catalog is not an indirect object'`, for a catalog written directly in the trailer (the
     update must write the catalog's object number).
   - **Writing:**
-    - `'page contents that cannot be ended'` and `'page contents that leave more graphics states unbalanced than
-      can be wrapped'`, for a page the wrapping cannot hold (see **What is written**);
+    - `'page contents that cannot be ended'`, `'page contents that leave more graphics states unbalanced than
+      can be wrapped'` and `'inline image data whose end the readers find in different places'`, for a page the
+      wrapping cannot hold (see **What is written**);
     - `'a number that cannot be written'`, `'a stream inside another object'` and `'a word that is not a value'`,
       for a value copied into the update (a page's keys and resources, or every object of a repaired file) that
       cannot be written as PDF.
