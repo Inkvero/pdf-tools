@@ -163,8 +163,14 @@ const CASES: Case[] = [
 
   // ---- the packet as a whole
   { name: 'reads a packet in UTF-8 with a byte order mark', text: '', bytes: withBom(one(`${A} pdfaid:part="2" pdfaid:conformance="B"`)), expected: claim(2, 'B') },
-  { name: 'gives no claim for a packet in UTF-16 big-endian', text: '', bytes: utf16(one(`${A} pdfaid:part="2" pdfaid:conformance="B"`), 'be'), expected: null },
-  { name: 'gives no claim for a packet in UTF-16 little-endian', text: '', bytes: utf16(one(`${A} pdfaid:part="2" pdfaid:conformance="B"`), 'le'), expected: null },
+  { name: 'reads a packet in UTF-16 big-endian with a byte order mark', text: '', bytes: utf16(one(`${A} pdfaid:part="2" pdfaid:conformance="B"`), 'be'), expected: claim(2, 'B') },
+  { name: 'reads a packet in UTF-16 little-endian with a byte order mark', text: '', bytes: utf16(one(`${A} pdfaid:part="2" pdfaid:conformance="B"`), 'le'), expected: claim(2, 'B') },
+  { name: 'reads a packet in UTF-16 whose XML declaration names UTF-16', text: '', bytes: utf16(`<?xml version="1.0" encoding="UTF-16"?>${one(`${A} pdfaid:part="3" pdfaid:conformance="U"`)}`, 'be'), expected: claim(3, 'U') },
+  { name: 'gives no claim for a packet in UTF-16 whose XML declaration names UTF-8', text: '', bytes: utf16(`<?xml version="1.0" encoding="UTF-8"?>${one(`${A} pdfaid:part="2"`)}`, 'le'), expected: null },
+  { name: 'gives no claim for a packet in UTF-16 with an odd number of bytes', text: '', bytes: new Uint8Array([...utf16(one(`${A} pdfaid:part="2"`), 'be'), 0x20]), expected: null },
+  { name: 'gives no claim for a packet in UTF-16 with a lone surrogate', text: '', bytes: utf16(one(`${A} pdfaid:part="2" xmlns:dc="${DC}"`, '<dc:format>\ud800</dc:format>'), 'le'), expected: null },
+  { name: 'gives no claim for a packet in UTF-16 without a byte order mark', text: '', bytes: utf16(one(`${A} pdfaid:part="2"`), 'le').subarray(2), expected: null },
+  { name: 'gives no claim for a packet in UTF-16 with different values in two rdf:RDF elements', text: '', bytes: utf16(twoRoots(desc(`${A} pdfaid:part="2"`), desc(`${A} pdfaid:part="3"`)), 'be'), expected: null },
   { name: 'gives no claim for a packet that is not valid UTF-8', text: '', bytes: badByte(packet(desc(`${A} pdfaid:part="2"`), { head: '<!-- \u0001 -->' })), expected: null },
   { name: 'gives no claim for a packet with an unclosed element', text: one(`${A} pdfaid:part="2"`).replace('</rdf:RDF>', ''), expected: null },
   { name: 'gives no claim for a packet with a mismatched end tag', text: one(A, '<pdfaid:part>2</pdfaid:Part>'), expected: null },
@@ -193,7 +199,7 @@ describe('the PDF/A claim read from the structure of the XMP packet', () => {
 
 /** The PDF/UA part, read by the same rules (one digit from 1 to 9). */
 const UA = `xmlns:pdfuaid="${UAID}"`;
-const UA_CASES: { name: string; text: string; expected: number | null }[] = [
+const UA_CASES: { name: string; text: string; bytes?: Uint8Array; expected: number | null }[] = [
   { name: 'reads the part as an attribute', text: one(`${UA} pdfuaid:part="1"`), expected: 1 },
   { name: 'reads the part as an element', text: one(UA, '<pdfuaid:part>2</pdfuaid:part>'), expected: 2 },
   { name: 'reads part 9', text: one(`${UA} pdfuaid:part="9"`), expected: 9 },
@@ -205,6 +211,7 @@ const UA_CASES: { name: string; text: string; expected: number | null }[] = [
   { name: 'gives no part from the PDF/A namespace', text: one(`${A} pdfaid:part="1"`), expected: null },
   { name: 'reads the part from a description with a non-empty rdf:about', text: packet(desc(`${UA} pdfuaid:part="1"`, '', 'rdf:about="uuid:6f0c1a2e-0000-4000-8000-000000000001"')), expected: 1 },
   { name: 'reads the part in the second of two rdf:RDF elements', text: twoRoots('', desc(`${UA} pdfuaid:part="1"`)), expected: 1 },
+  { name: 'reads the part from a packet in UTF-16 with a byte order mark', text: '', bytes: utf16(one(`${UA} pdfuaid:part="1"`), 'le'), expected: 1 },
   { name: 'gives no part for different values in two rdf:RDF elements', text: twoRoots(desc(`${UA} pdfuaid:part="1"`), desc(`${UA} pdfuaid:part="2"`)), expected: null },
 ];
 
@@ -217,7 +224,7 @@ describe('the PDF/UA part read from the structure of the XMP packet', () => {
   };
   for (const c of UA_CASES) {
     it(c.name, () => {
-      expect(run(pdfuaClaim(new Uint8Array(Buffer.from(c.text, 'utf8')), () => {}))).toBe(c.expected);
+      expect(run(pdfuaClaim(c.bytes ?? new Uint8Array(Buffer.from(c.text, 'utf8')), () => {}))).toBe(c.expected);
     });
   }
 });
@@ -238,7 +245,12 @@ describe('the e-invoice declaration keeps its own rules beside the identificatio
   it('gives no declaration in a packet with two rdf:RDF elements', () => {
     expect(drive(eInvoiceClaim(utf8(twoRoots(desc(`${A} pdfaid:part="3" pdfaid:conformance="B"`), fx)), () => {}))).toBeNull();
   });
-  it('gives no declaration from a description with a non-empty rdf:about', () => {
+  it('gives no declaration from a packet in UTF-16, which it does not read, beside a PDF/A claim it does', () => {
+    const bytes = utf16(packet(desc(`${A} pdfaid:part="3" pdfaid:conformance="B"`) + fx), 'be');
+    expect(drive(eInvoiceClaim(bytes, () => {}))).toBeNull();
+    expect(drive(pdfaClaim(bytes, () => {}))).toEqual(claim(3, 'B'));
+  });
+    it('gives no declaration from a description with a non-empty rdf:about', () => {
     expect(drive(eInvoiceClaim(utf8(packet(desc(`xmlns:fx="${FX}"`, INVOICE, 'rdf:about="uuid:6f0c1a2e-0000-4000-8000-000000000001"'))), () => {}))).toBeNull();
   });
 });

@@ -7,8 +7,8 @@ import { identification, type PacketInput } from './xmp.ts';
 // The PDF/A part and conformance, and the PDF/UA part, an XMP packet declares: the properties of the
 // identification schemas as an RDF reading of the packet gives them (xmp.ts, the reading of the e-invoice
 // declaration). A claim is read only when all hold, and otherwise there is none:
-//  1. the packet is UTF-8 text (a byte order mark allowed), well-formed XML with no CDATA section and no unbound
-//     prefix;
+//  1. the packet is UTF-8 text (a byte order mark allowed) or UTF-16 after a byte order mark, well-formed XML with
+//     no CDATA section and no unbound prefix;
 //  2. `part` (and `conformance`) are in the identification namespace by the binding in scope, as an attribute of
 //     an rdf:Description with rdf:about (any value) or as its child element with a plain value, in any of the
 //     packet's rdf:RDF elements;

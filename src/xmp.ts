@@ -11,11 +11,13 @@
 // child elements with a plain value. The e-invoice declaration takes only rdf:about="" and one rdf:RDF; the
 // identification takes any rdf:about and any number of rdf:RDF, its values gathered over the whole packet.
 //
-// The well-formedness check is made once for a packet (XmpPacket), however many declarations are read from it.
+// The e-invoice declaration is read from UTF-8 packets only; the identification also from UTF-16 ones with a byte
+// order mark, as before. The well-formedness check is made once for a packet (XmpPacket), however many declarations
+// are read from it.
 
 import type { EInvoiceClaim } from './types.ts';
 import { OverBudget, Scan } from './scan.ts';
-import { checkText, decodeText, xmlValue } from './xml.ts';
+import { checkText, decodeText, decodeUtf16, xmlValue } from './xml.ts';
 
 /** The namespaces of the invoice properties, compared exactly: Factur-X 1.0 and ZUGFeRD 2.1 and later share one. */
 const SCHEMAS = new Map<string, EInvoiceClaim['schema']>([
@@ -51,28 +53,44 @@ type Values = Map<string, Map<string, Map<string, string>>>;
  */
 export class XmpPacket {
   readonly bytes: Uint8Array;
-  #text: string | null | undefined;
+  #utf8: Decoded | null | undefined;
+  #utf16: Decoded | null | undefined;
   #wellFormed: boolean | undefined;
 
   constructor(bytes: Uint8Array) {
     this.bytes = bytes;
   }
 
-  /** The packet's text in the subset of XML the check of xml.ts reads, or null when it does not decode. */
-  text(): string | null {
-    if (this.#text === undefined) this.#text = decodeText(this.bytes);
-    return this.#text;
+  /**
+   * The packet's text: UTF-8 (a byte order mark allowed), in the subset of XML the check of xml.ts reads; with
+   * `utf16`, else UTF-16 after a byte order mark. Null when it does not decode so. A packet has at most one text: the
+   * bytes of a UTF-16 byte order mark never stand in UTF-8.
+   */
+  decoded(utf16: boolean): Decoded | null {
+    if (this.#utf8 === undefined) {
+      const text = decodeText(this.bytes);
+      this.#utf8 = text === null ? null : { text, encodings: ['utf-8'] };
+    }
+    if (this.#utf8 !== null || !utf16) return this.#utf8;
+    if (this.#utf16 === undefined) this.#utf16 = decodeUtf16(this.bytes);
+    return this.#utf16;
   }
 
-  /** Whether the text is well-formed by the check of xml.ts: worked out on the first call, kept for the next. */
+  /** Whether the packet's text is well-formed by the check of xml.ts: worked out on the first call, kept for the next. */
   *wellFormed(checkpoint: () => void): Generator<void, boolean, void> {
     if (this.#wellFormed === undefined) {
-      const text = this.text();
+      const decoded = this.decoded(true);
       // A check ended by the time limit or the abort throws, and leaves nothing kept.
-      this.#wellFormed = text !== null && (yield* checkText(text, checkpoint)).wellFormed;
+      this.#wellFormed = decoded !== null && (yield* checkText(decoded.text, checkpoint, undefined, decoded.encodings)).wellFormed;
     }
     return this.#wellFormed;
   }
+}
+
+/** A packet's text, and the encoding names its XML declaration may give. */
+interface Decoded {
+  text: string;
+  encodings: readonly string[];
 }
 
 /** The packet as given to a reader: its bytes, or the shared handle. */
@@ -86,8 +104,15 @@ interface Walked {
   roots: number;
 }
 
-/** Which node elements are about the document: only rdf:about="" (the e-invoice), or any rdf:about. */
-type About = 'empty' | 'any';
+/** How a declaration is read: the e-invoice declaration, or the PDF/A and PDF/UA identification. */
+interface Rule {
+  /** Which node elements are about the document: only rdf:about="" (the e-invoice), or any rdf:about. */
+  about: 'empty' | 'any';
+  /** Whether a UTF-16 packet with a byte order mark is read. */
+  utf16: boolean;
+}
+const INVOICE_RULE: Rule = { about: 'empty', utf16: false };
+const IDENTIFICATION_RULE: Rule = { about: 'any', utf16: true };
 
 interface Tag {
   name: string;
@@ -139,7 +164,7 @@ function startTag(scan: Scan, at: number): Tag | null {
  * than one rdf:RDF. Values are exactly the text, references decoded and white space kept.
  */
 export function* eInvoiceClaim(packet: PacketInput, checkpoint: () => void, seen?: (scan: Scan) => void): Generator<void, EInvoiceClaim | null, void> {
-  const walked = yield* statements(packetOf(packet), INVOICE, 'empty', checkpoint, seen);
+  const walked = yield* statements(packetOf(packet), INVOICE, INVOICE_RULE, checkpoint, seen);
   // More than one rdf:RDF gives no declaration: readers that take only the first one would not see a declaration
   // written in a later one, and a declaration could be put together from two.
   if (walked === null || walked.roots > 1) return null;
@@ -172,22 +197,23 @@ function single(props: Map<string, Map<string, string>> | undefined, prop: strin
 /**
  * The properties of one namespace an XMP packet states, each with one value over the whole packet; a property with
  * two different values is undefined. By the rules of the e-invoice declaration, except that a node element with any
- * rdf:about counts and the packet may have any number of rdf:RDF. Null when it is not certain what the packet
+ * rdf:about counts, the packet may have any number of rdf:RDF, and a packet in UTF-16 with a byte order mark is read
+ * (its XML declaration may name UTF-16). Null when it is not certain what the packet
  * states (see eInvoiceClaim), or when it states none of them.
  */
 export function* identification(packet: PacketInput, namespace: string, properties: readonly string[], checkpoint: () => void): Generator<void, Map<string, string | undefined> | null, void> {
-  const walked = yield* statements(packetOf(packet), new Map([[namespace, new Set(properties)]]), 'any', checkpoint);
+  const walked = yield* statements(packetOf(packet), new Map([[namespace, new Set(properties)]]), IDENTIFICATION_RULE, checkpoint);
   const props = walked?.values.get(namespace);
   if (!props) return null;
   return new Map(properties.map((p) => [p, single(props, p)] as const).filter(([, v]) => v !== null) as [string, string | undefined][]);
 }
 
 /** The values of the properties `wanted` an XMP packet states about the document; null when it is not certain what it states. */
-function* statements(packet: XmpPacket | null, wanted: ReadonlyMap<string, ReadonlySet<string>>, about: About, checkpoint: () => void, seen?: (scan: Scan) => void): Generator<void, Walked | null, void> {
+function* statements(packet: XmpPacket | null, wanted: ReadonlyMap<string, ReadonlySet<string>>, rule: Rule, checkpoint: () => void, seen?: (scan: Scan) => void): Generator<void, Walked | null, void> {
   if (packet === null) return null;
   // The packet's own bytes, in the subset of XML the check of xml.ts reads: UTF-8, names in ASCII, namespaces
-  // checked on every element, within its limits.
-  const xmp = packet.text();
+  // checked on every element, within its limits; for the identification also UTF-16 with a byte order mark.
+  const xmp = packet.decoded(rule.utf16)?.text ?? null;
   if (xmp === null) return null;
   // All reading of the packet's text goes through one Scan (see scan.ts): charged, yielding as the work is done,
   // and ending with no declaration past the work budget.
@@ -200,14 +226,14 @@ function* statements(packet: XmpPacket | null, wanted: ReadonlyMap<string, Reado
     if (![...wanted.keys()].some((uri) => scan.find(uri, 0, n) >= 0)) return null;
     // (The packet's text is decoded once, for the check and for the reading; the check is made once a packet.)
     if (!(yield* packet.wellFormed(checkpoint))) return null;
-    return yield* walk(scan, wanted, about);
+    return yield* walk(scan, wanted, rule.about);
   } catch (error) {
     if (error instanceof OverBudget) return null;
     throw error;
   }
 }
 
-function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, aboutRule: About): Generator<void, Walked | null, void> {
+function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, aboutRule: Rule['about']): Generator<void, Walked | null, void> {
   const xmp = scan.text;
   const n = xmp.length;
   // The tags, one at a time with the text after each, read one ahead: nothing is kept per tag.

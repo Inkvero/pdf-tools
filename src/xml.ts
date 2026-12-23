@@ -61,6 +61,24 @@ export function decodeText(b: Uint8Array): string | null {
   }
 }
 
+const UTF8: readonly string[] = ['utf-8'];
+
+/**
+ * The text of an XMP packet in UTF-16 with a byte order mark (FE FF or FF FE), which the PDF/A and PDF/UA claims are
+ * read from as they were before (the e-invoice declaration reads UTF-8 only, by decodeText): the text after the mark
+ * and the encoding names its XML declaration may give. Null when the bytes have no such mark or are not valid UTF-16
+ * (an odd length, a lone surrogate).
+ */
+export function decodeUtf16(b: Uint8Array): { text: string; encodings: readonly string[] } | null {
+  const order = b[0] === 0xfe && b[1] === 0xff ? 'be' : b[0] === 0xff && b[1] === 0xfe ? 'le' : null;
+  if (order === null) return null;
+  try {
+    return { text: new TextDecoder(`utf-16${order}`, { fatal: true, ignoreBOM: true }).decode(b.subarray(2)), encodings: ['utf-16', `utf-16${order}`] };
+  } catch {
+    return null;
+  }
+}
+
 /** The longest reference read (`&#x` and its digits, leading zeros included): a longer one is not read. */
 const MAX_REFERENCE = 64;
 
@@ -171,19 +189,22 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void, seen?: (sca
   return yield* checkText(text, checkpoint, seen);
 }
 
-/** The well-formedness of a document already decoded by decodeText (see checkXml). */
-export function* checkText(text: string, checkpoint: () => void, seen?: (scan: Scan) => void): Generator<void, XmlCheck, void> {
+/**
+ * The well-formedness of a document already decoded by decodeText (see checkXml). `encodings`: the encoding names an
+ * XML declaration may give, in lower case (those of the bytes the text was decoded from).
+ */
+export function* checkText(text: string, checkpoint: () => void, seen?: (scan: Scan) => void, encodings: readonly string[] = UTF8): Generator<void, XmlCheck, void> {
   const scan = new Scan(text, checkpoint);
   seen?.(scan);
   try {
-    return yield* check(scan);
+    return yield* check(scan, encodings);
   } catch (error) {
     if (error instanceof OverBudget) return notWellFormed();
     throw error;
   }
 }
 
-function* check(scan: Scan): Generator<void, XmlCheck, void> {
+function* check(scan: Scan, encodings: readonly string[]): Generator<void, XmlCheck, void> {
   const n = scan.text.length;
   for (let k = 0; k < n; ) {
     yield;
@@ -212,7 +233,7 @@ function* check(scan: Scan): Generator<void, XmlCheck, void> {
     const m = end < 0 ? null : scan.match(DECLARATION, scan.take(0, end + 2), MAX_DECLARATION);
     if (!m || m[0].length !== end + 2) return notWellFormed();
     const encoding = (m[1] ?? m[2])?.toLowerCase();
-    if (encoding !== undefined && encoding !== 'utf-8') return notWellFormed();
+    if (encoding !== undefined && !encodings.includes(encoding)) return notWellFormed();
     i = end + 2;
   }
 
