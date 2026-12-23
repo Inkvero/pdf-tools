@@ -9,7 +9,7 @@
 // many `q` as the original's `Q` run below its `q`, plus one, so that nothing the original does can pop it; `close`
 // ends an open text object and closes every `q` still open, so the stamp is drawn in the page's initial graphics state.
 // /Resources becomes a new direct dictionary: the resources in force copied shallowly, with /Font copied shallowly
-// plus the stamp's font, and for a calibrated colour /ColorSpace the same way plus the stamp's colour space.
+// plus the stamp's font, and for the stamp's own colour space /ColorSpace the same way plus that space.
 // Inherited /MediaBox, /CropBox and /Rotate are written on the version.
 
 import { readPages, type PageNode } from './document.ts';
@@ -344,6 +344,20 @@ function subResource(reader: Reader, resDict: PdfDict | undefined, resHolder: De
 /** The name the stamp's font takes in the page's new /Font. */
 export function* fontNameOf(reader: Reader, page: StampPage): Generator<void, string, void> {
   return yield* fontNameFor(resourcesOf(reader, page).fonts);
+}
+
+const DEFAULT_KEY = { gray: 'DefaultGray', rgb: 'DefaultRGB', cmyk: 'DefaultCMYK' } as const;
+
+/**
+ * Whether the page's resources in force give a default colour space (/DefaultGray, /DefaultRGB, /DefaultCMYK) for the
+ * device space `space`: one that a reader would draw the stamp's device colour in. A key whose value is null (or a
+ * reference to nothing) gives none.
+ */
+export function defaultCatches(reader: Reader, page: StampPage, space: 'gray' | 'rgb' | 'cmyk'): boolean {
+  const { resDict, resHolder } = resourcesOf(reader, page);
+  const spaces = subResource(reader, resDict, resHolder, 'ColorSpace').dict;
+  const value = spaces?.get(DEFAULT_KEY[space]);
+  return value !== undefined && reader.resolve(value) !== null;
 }
 
 /** The name the stamp's colour space takes in the page's new /ColorSpace. */

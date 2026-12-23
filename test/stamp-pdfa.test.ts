@@ -18,7 +18,7 @@ describe.skipIf(!hasVeraPdf())('veraPDF on stamped PDF/A files', () => {
     }
   });
 
-  it('a valid PDF/A-3b file without an output intent stays valid: the stamp is drawn in CalGray, or CalRGB', { timeout: 300_000 }, async () => {
+  it('a valid PDF/A-3b file without an output intent stays valid: the stamp is drawn in its own ICC-based grey, or RGB', { timeout: 300_000 }, async () => {
     const input = pdfaInvoice({ title: 'Receipt no intent', pages: 2, part: '3', space: 'calibrated' });
     const before = await veraPdf(input, '3b');
     expect(before.passed, `before\n${before.output}`).toBe(true);
