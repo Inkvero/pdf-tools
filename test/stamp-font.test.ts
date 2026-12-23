@@ -175,11 +175,12 @@ test('font objects: Type0 Identity-H, CIDFontType2, CIDToGIDMap Identity, ToUnic
   const cmap = inflateSync((unicode as StreamBody).data).toString('latin1');
   expect(cmap).toContain(`<${A.toString(16).toUpperCase().padStart(4, '0')}> <0041>`);
   expect(cmap).toContain('2 beginbfchar');
-  // CIDSet: bit 0 (the .notdef glyph) and the bits of A and B, up to the highest CID kept.
+  // CIDSet: a bit for every glyph id of the font file (all of the bundled font's), and none past them.
   const bits = (cidSet as StreamBody).data;
+  const n = bundledFont().numGlyphs;
   const has = (g: number): boolean => (bits[g >> 3]! & (0x80 >> (g & 7))) !== 0;
-  expect(has(0) && has(A) && has(B)).toBe(true);
-  expect(bits.length).toBe((Math.max(A, B) >> 3) + 1);
+  expect(bits.length).toBe(((n - 1) >> 3) + 1);
+  for (let g = 0; g < bits.length * 8; g += 1) expect(has(g), String(g)).toBe(g < n);
 });
 
 test('font objects for the same glyphs are the same bytes', () => {

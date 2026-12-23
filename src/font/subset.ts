@@ -255,11 +255,11 @@ export function fontObjects(font: FontData, used: ReadonlyMap<number, number>, f
     i = j + 1;
   }
 
-  // CIDSet: one bit per CID from 0 to the highest in the font file, set for each glyph it has an outline slot for.
-  const kept = glyphClosure(font, gids);
-  const highest = Math.max(...kept);
-  const set = new Uint8Array((highest >> 3) + 1);
-  for (const g of kept) set[g >> 3] |= 0x80 >> (g & 7);
+  // CIDSet: one bit per CID, set for every glyph id the font file has. The subset keeps every glyph id of the bundled
+  // font (those not drawn with an empty outline), and PDF/A validators count each of them as present in the font
+  // program: a CIDSet of only the glyphs drawn fails PDF/A-2 and PDF/A-3 validation.
+  const set = new Uint8Array(((font.numGlyphs - 1) >> 3) + 1);
+  for (let g = 0; g < font.numGlyphs; g += 1) set[g >> 3] |= 0x80 >> (g & 7);
 
   const objects: NewObject[] = [
     {
