@@ -170,19 +170,21 @@ The text is drawn in a font that ships with the package (a subset of Inter, unde
 embedded with the glyphs used, so it can be selected and extracted; a character the font lacks is refused with
 `MISSING_GLYPH`, or drawn as `?` with `missingGlyph: 'replace'`. A long text is broken at spaces into up to three
 lines, 1.2 times the font size apart, that grow away from the edge; when it still does not fit, the size goes down
-to 4 points, and below that the text is cut with `…`. Each page's own content is wrapped so that nothing it leaves
+to 4 points, then words are broken, and only when even that does not fit is the text cut with `…`. Each page's own content is wrapped so that nothing it leaves
 behind changes the stamp, and the stamp reads upright for every page rotation. Repaired and encrypted files (those
 that open without a password) are stamped too. A signed file keeps its signed revision untouched, but readers will
 say that it was changed after signing: `report.signed` and `report.certifiedNoChanges` tell you before you keep the
-result. A file that claims PDF/A gets the stamp in its output intent's colour space, or in an ICC-based space of its
-own when it has no output intent (or a page's default colour space would change the stamp's colour). Options, limits
+result. A file with a grey or CMYK PDF/A output intent gets the stamp in that colour space, and a file that claims
+PDF/A without a PDF/A output intent gets it in an ICC-based space of its own (as does a page whose default colour
+space would change the stamp's colour). A page tree that readers read differently in a way no single stamped page
+could serve is refused as `DAMAGED`. Options, limits
 and the exact placement are in [docs/api.md](docs/api.md#stampbytes-options-promisestampresult).
 
 ## An image as a page
 
 `imageToPdf(bytes, options?)` lays a JPEG or PNG image on one page (A4 portrait by default), upright as its EXIF
 orientation says, at one point per pixel, scaled down to fit inside 36-point margins (never up), centred across the
-page and at its top:
+page and at its top (twice the margin must be less than the page's width and height):
 
 ```ts
 import { imageToPdf, stamp } from '@inkvero/pdf-tools';
@@ -457,7 +459,7 @@ Every failure is a `PdfToolsError` with a `code` and bounded `details` (numbers 
 | Code | Meaning |
 | --- | --- |
 | `NOT_PDF` | no `%PDF-x.y` header in the first 1024 bytes |
-| `DAMAGED` | the file cannot be read where something could hide: an object stream or cross-reference stream that cannot be decoded, a compressed-object entry that leads to nothing, an object header that is not a valid object number, an object found only by the header scan that cannot be parsed, no catalog. `details.truncated: true` when the file does not end with `%%EOF` (it was likely cut off: a hint, not a proof) |
+| `DAMAGED` | the file cannot be read where something could hide: an object stream or cross-reference stream that cannot be decoded, a compressed-object entry that leads to nothing, an object header that is not a valid object number, an object found only by the header scan that cannot be parsed, no catalog; for `stamp` also page contents the wrapping cannot hold and page trees readers read differently (see [docs/api.md](docs/api.md#errors-of-stamp)). `details.truncated: true` when the file does not end with `%%EOF` (it was likely cut off: a hint, not a proof) |
 | `ENCRYPTED`, `WRONG_PASSWORD`, `UNSUPPORTED_SECURITY` | see above |
 | `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED` | a limit, the time limit or the abort signal |
 | `INVALID_ARGUMENT` | the input is not a `Uint8Array`, or an option is wrong (`details.path` names it) |

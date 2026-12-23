@@ -1,7 +1,7 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// stamp(): one line of text on every page, added as an incremental update after the file's own bytes (written again
+// stamp(): a short text (one to three lines) on every page, added as an incremental update after the file's own bytes (written again
 // whole after them when the reading had to repair the file).
 
 import { objectCrypt } from './crypt.ts';

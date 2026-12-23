@@ -132,7 +132,7 @@ export async function readPageImage(bytes: Uint8Array, options?: PageImageOption
 }
 
 /**
- * Draws one line of text on every page and returns the file with an incremental update after its own bytes: each page
+ * Draws a short text (one to three lines) on every page and returns the file with an incremental update after its own bytes: each page
  * gets a new version whose contents are the original's, wrapped, followed by the stamp. A file the reading had to
  * repair is written again whole after its own bytes. Rejects with `PdfToolsError` as `open` does, and with
  * `MISSING_GLYPH` for a character the bundled font cannot draw (unless `missingGlyph: 'replace'`).

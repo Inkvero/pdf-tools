@@ -588,7 +588,10 @@ export interface StampLimits {
 }
 
 export interface StampOptions {
-  /** The text: 1 to 500 characters after NFC, not only white space. */
+  /**
+   * The text: 1 to 500 characters after NFC with soft hyphens (U+00AD) removed, not only white space; DŽ (U+01C4)
+   * counts as two (it is drawn as D and Ž). Broken at spaces only; a control character (tab, line break) has no glyph.
+   */
   text: string;
   position?: StampPosition;
   /** Points, 4 to 24. Default 7. */
@@ -606,7 +609,7 @@ export interface StampOptions {
 }
 
 export interface StampReport {
-  /** The pages, as `open()` counts them (`pageCount`); a page object reached through two `/Kids` counts twice. */
+  /** The pages, as `open()` counts them (`pageCount`); a page object reached through two `/Kids` counts twice, and a stream listed among `/Kids` (no page, not stamped) counts too. */
   pages: number;
   /** The lines the text was broken into (at most 3). */
   lines: number;
@@ -647,7 +650,7 @@ export interface ImageLimits {
 export interface ImageToPdfOptions {
   /** The page: `'A4'` (595.28 by 841.89 points, portrait), or `[width, height]` in points, each 72 to 14 400. Default `'A4'`. */
   page?: 'A4' | [number, number];
-  /** Points left free at each edge of the page, 0 to 144. Default 36. */
+  /** Points left free at each edge of the page, 0 to 144; twice it must be less than the page's width and height. Default 36. */
   margin?: number;
   limits?: Partial<ImageLimits>;
   signal?: AbortSignal;
