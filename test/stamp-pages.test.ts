@@ -16,6 +16,16 @@ const T = 'Beleg · Ayşe Yılmaz · durch Đorđe Čolić · 2026-12-22';
 /** Cases whose contents cannot be ended cleanly: the stamp refuses them as DAMAGED. */
 const REFUSED: ReadonlySet<StampCaseName> = new Set(['open-inline-image', 'extra-Q-1025']);
 
+/**
+ * Readers that read the input's page tree otherwise than the reading does, so that their view of the stamped file
+ * says nothing about the stamp: a kid that is no dictionary is refused by pdf.js and shown as a blank page by MuPDF;
+ * Poppler leaves out a page written directly in /Kids.
+ */
+const READ_OTHERWISE: Partial<Record<StampCaseName, readonly string[]>> = {
+  'page-kid-not-dict': ['pdfjs', 'mutool'],
+  'direct-page-in-kids': ['poppler'],
+};
+
 /** `bytes` as the reading sees them: the reader, and each page (the version in force) in page order. */
 async function readBack(bytes: Uint8Array): Promise<{ reading: Reading; pages: PageNode[] }> {
   const snapshot = readArguments(bytes, undefined);
@@ -78,6 +88,7 @@ test('every page carries the text, in every reader, for every generated case', {
     const { bytes, report } = await stamp(input, { text: T });
     expect(report.pages, name).toBe(opened!.pageCount);
     for (const tool of availableReaders()) {
+      if (READ_OTHERWISE[name]?.includes(tool)) continue;
       const pages = await extractText(tool, bytes);
       expect(pages.length, `${name} ${tool}`).toBe(report.pages);
       for (const p of pages) expect(p.replace(/\s+/g, ' '), `${name} ${tool}`).toContain(T);
@@ -129,16 +140,17 @@ test('every stream the stamp writes starts and ends with an end of line', async 
 });
 
 test('missing /Contents gives [stamp]; a reference to an array is inlined; an array is kept', async () => {
-  const cases: [StampCaseName, string[]][] = [
-    ['no-contents', ['stamp']],
-    ['contents-indirect-array', ['open', '4 0 R', '8 0 R', 'close', 'stamp']],
-    ['contents-array', ['open', '4 0 R', '8 0 R', 'close', 'stamp']],
+  // The page of each case: in 'no-contents' it is the second page that has no /Contents.
+  const cases: [StampCaseName, number, string[]][] = [
+    ['no-contents', 1, ['stamp']],
+    ['contents-indirect-array', 0, ['open', '4 0 R', '8 0 R', 'close', 'stamp']],
+    ['contents-array', 0, ['open', '4 0 R', '8 0 R', 'close', 'stamp']],
   ];
-  for (const [name, expected] of cases) {
+  for (const [name, index, expected] of cases) {
     const input = stampCase(name);
     const firstNew = await firstNewOf(input);
     const { reading, pages } = await readBack((await stamp(input, { text: 'x' })).bytes);
-    expect(contentsOf(reading, pages[0].node, firstNew), name).toEqual(expected);
+    expect(contentsOf(reading, pages[index].node, firstNew), name).toEqual(expected);
   }
   // An empty array is kept: the wrap is written around nothing.
   const empty = buildPdf({
