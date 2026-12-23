@@ -597,7 +597,10 @@ it).
   own rules), so a page is stamped only when its contents are of a form they all read alike; any other page is
   `DAMAGED`, with the reason `'page contents that readers read differently'`. The accepted form:
   - each word outside arrays and dictionaries is one word to every reader: a number of the plain form (digits with
-    at most one point, after at most one sign), or a word of at most 128 bytes that pdf.js does not split. pdf.js
+    at most one point, after at most one sign; not one with an exponent, such as `1e5`), or a word of at most 128
+    bytes that pdf.js does not split. Words are separated by white space as PDF defines it (space, tab, line feed,
+    form feed, carriage return, NUL) or by a delimiter; a vertical tab is none of these, so a word with one in it,
+    such as `q` vertical tab `Q`, is a word readers split differently. pdf.js
     ends a word where the text so far is an operator and the next byte would make none, so `qq` is `q` and `q` to
     it and one unknown word to the others; a number written against letters (`1q`) is split by pdf.js and poppler
     and not by MuPDF;
@@ -690,9 +693,10 @@ a page with a `/UserUnit`.
 - **Files that readers already show differently.** Such a file is stamped, and each reader shows the stamp on the
   page as that reader shows the original page, but the readers may then differ from each other as they did before.
   This is a closed list of kinds:
-  - page content with an operator some readers stop at: an unknown operator, an operator with the wrong number of
-    operands, a number written with an exponent, a vertical tab between tokens. A reader that stops there does not
-    reach the stamp, as above;
+  - page content with an operator some readers stop at: an unknown operator (one that every reader reads as one
+    word, see **What is written**), an operator with the wrong number of operands. A reader that stops there does
+    not reach the stamp, as above. A number written with an exponent and a vertical tab between words are not on
+    this list: they are of a form readers read differently, and refused as such (`DAMAGED`);
   - a page tree of an irregular shape: a kid that is not a dictionary, a page written directly in `/Kids`, a
     `/Count` larger than the pages found, a root of the tree typed `/Page`, a node typed neither `/Pages` nor
     `/Page`, a second page written inside `/Kids`;
