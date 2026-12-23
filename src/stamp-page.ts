@@ -70,8 +70,12 @@ export function* collectPages(reader: Reader, catalog: PdfDict, work: Work): Gen
 }
 
 /** The value of `key` on the page or the nearest node above it that has it, with the node it was found on. */
-function inherited(page: PageNode, key: string): { value: PdfValue; on: PageNode } | undefined {
-  for (let n: PageNode | undefined = page; n; n = n.up) if (n.node.has(key)) return { value: n.node.get(key)!, on: n };
+/** The value of `key` on the page or the nearest node above it; a null value (or a reference to none) counts as absent. */
+function inherited(reader: Reader, page: PageNode, key: string): { value: PdfValue; on: PageNode } | undefined {
+  for (let n: PageNode | undefined = page; n; n = n.up) {
+    const value = n.node.get(key);
+    if (value !== undefined && reader.resolve(value) !== null) return { value, on: n };
+  }
   return undefined;
 }
 
@@ -86,10 +90,10 @@ function boxOf(reader: Reader, v: PdfValue | undefined): [number, number, number
 
 /** The page's boxes, rotation and user unit as in force; undefined when it has no usable media box. */
 export function geometryOf(reader: Reader, page: StampPage): PageGeometry | undefined {
-  const media = boxOf(reader, inherited(page.node, 'MediaBox')?.value);
+  const media = boxOf(reader, inherited(reader, page.node, 'MediaBox')?.value);
   if (!media) return undefined;
-  const crop = boxOf(reader, inherited(page.node, 'CropBox')?.value);
-  const r = reader.resolve(inherited(page.node, 'Rotate')?.value);
+  const crop = boxOf(reader, inherited(reader, page.node, 'CropBox')?.value);
+  const r = reader.resolve(inherited(reader, page.node, 'Rotate')?.value);
   const rotate = typeof r === 'number' && Number.isInteger(r) && r % 90 === 0 ? ((r % 360) + 360) % 360 : 0;
   const u = reader.resolve(page.node.node.get('UserUnit'));
   const userUnit = typeof u === 'number' && Number.isFinite(u) && u > 0 ? u : 1;
@@ -317,7 +321,7 @@ export const hasContents = (page: StampPage): boolean => {
 
 /** The resources in force for a page and their /Font, each with the definition that holds its direct strings. */
 function resourcesOf(reader: Reader, page: StampPage): { resDict: PdfDict | undefined; resHolder: Definition | undefined; fonts: PdfDict | undefined; fontHolder: Definition | undefined } {
-  const resIn = inherited(page.node, 'Resources');
+  const resIn = inherited(reader, page.node, 'Resources');
   const res = resIn ? reader.resolveWithDefinition(resIn.value) : undefined;
   const resHolder = res?.definition ?? holderOf(reader, resIn?.on);
   const resDict = res?.value instanceof PdfDict ? res.value : undefined;
@@ -345,7 +349,7 @@ export function* pageVersion(reader: Reader, page: StampPage, parts: { open: Pdf
   const entries = yield* plainEntries(reader, kept, ownHolder, due);
   for (const key of ['MediaBox', 'CropBox', 'Rotate'] as const) {
     if (own.has(key) || (key === 'MediaBox' && !geometry)) continue;
-    const found = inherited(node, key);
+    const found = inherited(reader, node, key);
     if (found) entries.push([key, yield* plain(reader, found.value, holderOf(reader, found.on), due)]);
   }
   if (!geometry) entries.push(['MediaBox', [...DEFAULT_MEDIA_BOX]]);

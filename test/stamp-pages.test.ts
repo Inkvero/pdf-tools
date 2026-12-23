@@ -186,6 +186,27 @@ test('the font name is unused in the copied /Font and the copied /Resources are 
   expect(streamText(reading, stampRef)).toContain('/IvStamp1 ');
 });
 
+test('a null /Resources on the page counts as absent: the resources of the node above are copied', async () => {
+  const input = buildPdf({
+    objects: [
+      { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+      { num: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] /Resources << /Font << /F1 5 0 R >> >> >>' },
+      { num: 3, body: '<< /Type /Page /Parent 2 0 R /Resources null /Contents 4 0 R >>' },
+      { num: 4, dict: '', stream: 'BT /F1 12 Tf 20 200 Td (Inherited) Tj ET\n' },
+      { num: 5, body: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>' },
+    ],
+  });
+  const { bytes } = await stamp(input, { text: T });
+  const { pages } = await readBack(bytes);
+  const fonts = (pages[0].node.get('Resources') as PdfDict).get('Font') as PdfDict;
+  expect(refText(fonts.get('F1'))).toBe('5 0 R');
+  expect(fonts.get('IvStamp')).toBeInstanceOf(PdfRef);
+  for (const tool of availableReaders()) {
+    const [text] = await extractText(tool, bytes);
+    expect(text.replace(/\s+/g, ' '), tool).toContain('Inherited');
+  }
+});
+
 test('a shared resource dictionary is not changed for other pages or objects', async () => {
   const input = stampCase('shared-resources');
   const { reading, pages } = await readBack((await stamp(input, { text: 'x' })).bytes);
