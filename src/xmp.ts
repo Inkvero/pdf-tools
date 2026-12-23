@@ -7,8 +7,11 @@
 // The packet must be well-formed XML (the check of xml.ts, which reads no DTD). It is then read with a small
 // tokenizer: start tags and their attributes, end tags, and the text between them; a CDATA section in it
 // gives no declaration. Namespaces are resolved in scope (bindings on the element and its ancestors), and only
-// the properties of an rdf:Description about the document (rdf:about absent or empty, no rdf:ID or
-// rdf:nodeID) directly under rdf:RDF count, as its attributes or as its child elements with a plain value.
+// the properties of a node element with rdf:about (no rdf:ID or rdf:nodeID) count, as its attributes or as its
+// child elements with a plain value. The e-invoice declaration takes only rdf:about="" and one rdf:RDF; the
+// identification takes any rdf:about and any number of rdf:RDF, its values gathered over the whole packet.
+//
+// The well-formedness check is made once for a packet (XmpPacket), however many declarations are read from it.
 
 import type { EInvoiceClaim } from './types.ts';
 import { OverBudget, Scan } from './scan.ts';
@@ -42,7 +45,49 @@ const INVOICE: ReadonlyMap<string, ReadonlySet<string>> = new Map([...SCHEMAS.ke
 /** For each namespace read, each property read: its values as decoded, each with its xml:lang. */
 type Values = Map<string, Map<string, Map<string, string>>>;
 
+/**
+ * An XMP packet's bytes, with their text and their well-formedness worked out once, for every declaration read
+ * from them (the e-invoice and the identification of one file share one check).
+ */
+export class XmpPacket {
+  readonly bytes: Uint8Array;
+  #text: string | null | undefined;
+  #wellFormed: boolean | undefined;
 
+  constructor(bytes: Uint8Array) {
+    this.bytes = bytes;
+  }
+
+  /** The packet's text in the subset of XML the check of xml.ts reads, or null when it does not decode. */
+  text(): string | null {
+    if (this.#text === undefined) this.#text = decodeText(this.bytes);
+    return this.#text;
+  }
+
+  /** Whether the text is well-formed by the check of xml.ts: worked out on the first call, kept for the next. */
+  *wellFormed(checkpoint: () => void): Generator<void, boolean, void> {
+    if (this.#wellFormed === undefined) {
+      const text = this.text();
+      // A check ended by the time limit or the abort throws, and leaves nothing kept.
+      this.#wellFormed = text !== null && (yield* checkText(text, checkpoint)).wellFormed;
+    }
+    return this.#wellFormed;
+  }
+}
+
+/** The packet as given to a reader: its bytes, or the shared handle. */
+export type PacketInput = Uint8Array | XmpPacket | null;
+
+const packetOf = (packet: PacketInput): XmpPacket | null => (packet === null || packet instanceof XmpPacket ? packet : new XmpPacket(packet));
+
+/** What a walk of the packet gives: the values, and how many rdf:RDF elements it has. */
+interface Walked {
+  values: Values;
+  roots: number;
+}
+
+/** Which node elements are about the document: only rdf:about="" (the e-invoice), or any rdf:about. */
+type About = 'empty' | 'any';
 
 interface Tag {
   name: string;
@@ -93,10 +138,14 @@ function startTag(scan: Scan, at: number): Tag | null {
  * attributes other than xml:lang, a reference to anything but a predefined entity or a character), or more
  * than one rdf:RDF. Values are exactly the text, references decoded and white space kept.
  */
-export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void, seen?: (scan: Scan) => void): Generator<void, EInvoiceClaim | null, void> {
-  const values = yield* statements(packet, INVOICE, checkpoint, seen);
+export function* eInvoiceClaim(packet: PacketInput, checkpoint: () => void, seen?: (scan: Scan) => void): Generator<void, EInvoiceClaim | null, void> {
+  const walked = yield* statements(packetOf(packet), INVOICE, 'empty', checkpoint, seen);
+  // More than one rdf:RDF gives no declaration: readers that take only the first one would not see a declaration
+  // written in a later one, and a declaration could be put together from two.
+  if (walked === null || walked.roots > 1) return null;
+  const { values } = walked;
   // More than one schema gives no declaration.
-  if (values === null || values.size !== 1) return null;
+  if (values.size !== 1) return null;
   const [[uri, props]] = values;
   const claim: EInvoiceClaim = { schema: SCHEMAS.get(uri)!, documentType: null, documentFileName: null, version: null, conformanceLevel: null };
   const fields: [Property, 'documentType' | 'documentFileName' | 'version' | 'conformanceLevel'][] = [
@@ -121,23 +170,24 @@ function single(props: Map<string, Map<string, string>> | undefined, prop: strin
 }
 
 /**
- * The properties `wanted` (namespace to property names) an XMP packet states about the document, each with one
- * value, by the rules of the e-invoice declaration; a property with two different values is undefined. Null when it
- * is not certain what the packet states (see eInvoiceClaim), or when it states none of them.
+ * The properties of one namespace an XMP packet states, each with one value over the whole packet; a property with
+ * two different values is undefined. By the rules of the e-invoice declaration, except that a node element with any
+ * rdf:about counts and the packet may have any number of rdf:RDF. Null when it is not certain what the packet
+ * states (see eInvoiceClaim), or when it states none of them.
  */
-export function* identification(packet: Uint8Array | null, namespace: string, properties: readonly string[], checkpoint: () => void): Generator<void, Map<string, string | undefined> | null, void> {
-  const values = yield* statements(packet, new Map([[namespace, new Set(properties)]]), checkpoint);
-  const props = values?.get(namespace);
+export function* identification(packet: PacketInput, namespace: string, properties: readonly string[], checkpoint: () => void): Generator<void, Map<string, string | undefined> | null, void> {
+  const walked = yield* statements(packetOf(packet), new Map([[namespace, new Set(properties)]]), 'any', checkpoint);
+  const props = walked?.values.get(namespace);
   if (!props) return null;
   return new Map(properties.map((p) => [p, single(props, p)] as const).filter(([, v]) => v !== null) as [string, string | undefined][]);
 }
 
 /** The values of the properties `wanted` an XMP packet states about the document; null when it is not certain what it states. */
-function* statements(packet: Uint8Array | null, wanted: ReadonlyMap<string, ReadonlySet<string>>, checkpoint: () => void, seen?: (scan: Scan) => void): Generator<void, Values | null, void> {
+function* statements(packet: XmpPacket | null, wanted: ReadonlyMap<string, ReadonlySet<string>>, about: About, checkpoint: () => void, seen?: (scan: Scan) => void): Generator<void, Walked | null, void> {
   if (packet === null) return null;
   // The packet's own bytes, in the subset of XML the check of xml.ts reads: UTF-8, names in ASCII, namespaces
   // checked on every element, within its limits.
-  const xmp = decodeText(packet);
+  const xmp = packet.text();
   if (xmp === null) return null;
   // All reading of the packet's text goes through one Scan (see scan.ts): charged, yielding as the work is done,
   // and ending with no declaration past the work budget.
@@ -148,17 +198,16 @@ function* statements(packet: Uint8Array | null, wanted: ReadonlyMap<string, Read
     // character reference gives none either: a conservative null.)
     const n = xmp.length;
     if (![...wanted.keys()].some((uri) => scan.find(uri, 0, n) >= 0)) return null;
-    // (The packet's text is decoded once, for the check and for the reading.)
-    const xml = yield* checkText(xmp, checkpoint);
-    if (!xml.wellFormed) return null;
-    return yield* walk(scan, wanted);
+    // (The packet's text is decoded once, for the check and for the reading; the check is made once a packet.)
+    if (!(yield* packet.wellFormed(checkpoint))) return null;
+    return yield* walk(scan, wanted, about);
   } catch (error) {
     if (error instanceof OverBudget) return null;
     throw error;
   }
 }
 
-function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>): Generator<void, Values | null, void> {
+function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, aboutRule: About): Generator<void, Walked | null, void> {
   const xmp = scan.text;
   const n = xmp.length;
   // The tags, one at a time with the text after each, read one ahead: nothing is kept per tag.
@@ -382,11 +431,13 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>): Ge
       }
     }
     // A node about the document: an rdf:Description or a typed node, wherever it stands, with rdf:about="" (RDF/XML
-    // still reads the unqualified about and ID of older writers as rdf:about and rdf:ID). Without an about it is
-    // a blank node, not the document.
+    // still reads the unqualified about and ID of older writers as rdf:about and rdf:ID), or with any rdf:about
+    // for the identification. Without an about it is a blank node, not the document.
     const about =
       role === 'node' &&
-      attrs.every((a) => !((a.uri === RDF || (a.uri === null && (a.local === 'about' || a.local === 'ID'))) && (a.local === 'ID' || a.local === 'nodeID' || (a.local === 'about' && a.value !== '')))) &&
+      attrs.every(
+        (a) => !((a.uri === RDF || (a.uri === null && (a.local === 'about' || a.local === 'ID'))) && (a.local === 'ID' || a.local === 'nodeID' || (aboutRule === 'empty' && a.local === 'about' && a.value !== ''))),
+      ) &&
       attrs.some((a) => (a.uri === RDF || a.uri === null) && a.local === 'about');
     if (about) {
       for (const a of attrs) {
@@ -416,7 +467,5 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>): Ge
       if (!content(text)) return null;
     }
   }
-  // More than one rdf:RDF gives no declaration: readers that take only the first one would not see a declaration
-  // written in a later one, and a declaration could be put together from two.
-  return rdfRoots > 1 ? null : values;
+  return { values, roots: rdfRoots };
 }

@@ -2,14 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The PDF/A and PDF/UA claims read from the structure of the XMP packet, case by case. A claim is read only when
-// the packet is well-formed UTF-8 XML with no CDATA section, has one rdf:RDF, and states `part` (and for PDF/A
-// `conformance`) in the identification namespace, by the binding in scope, as an attribute of an rdf:Description
-// about the document or as its child element with a plain value; each property with one value in the packet. A
+// the packet is well-formed UTF-8 XML with no CDATA section and states `part` (and for PDF/A `conformance`) in the
+// identification namespace, by the binding in scope, as an attribute of an rdf:Description with rdf:about or as its
+// child element with a plain value, in any of its rdf:RDF elements; each property with one value in the packet. A
 // declaration in a comment, a processing instruction, CDATA or text, or under a prefix bound to another namespace,
 // is no claim; anything uncertain is no claim.
 
 import { inspect, merge } from '../src/index.ts';
-import { pdfuaClaim } from '../src/pdfa.ts';
+import { pdfaClaim, pdfuaClaim } from '../src/pdfa.ts';
+import { eInvoiceClaim, XmpPacket } from '../src/xmp.ts';
 import { claimFileOf, PDFAID } from './support/claim-packets.ts';
 import { pdfaInvoice } from './support/pdfa.ts';
 
@@ -31,12 +32,11 @@ const desc = (attrs: string, inner = '', about = 'rdf:about=""'): string =>
 /** One description about the document: a packet. */
 const one = (attrs: string, inner = ''): string => packet(desc(attrs, inner));
 const claim = (part: 1 | 2 | 3 | 4, conformance: 'A' | 'B' | 'U' | 'F' | 'E' | null = null): Claim => ({ part, conformance });
-
-/**
- * Whether a description whose rdf:about is not empty (`uuid:…`) states the claim. The e-invoice reader takes only
- * rdf:about=""; the decision for the PDF/A and PDF/UA claims follows the corpus measurement.
- */
-const ANY_ABOUT = false;
+/** Two rdf:RDF elements in one x:xmpmeta, with the contents `first` and `second`. */
+const twoRoots = (first: string, second: string): string =>
+  `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="${RDF}">${first}</rdf:RDF><rdf:RDF xmlns:rdf="${RDF}">${second}</rdf:RDF></x:xmpmeta>`;
+/** The four properties of a Factur-X declaration, as child elements. */
+const INVOICE = '<fx:DocumentType>INVOICE</fx:DocumentType><fx:DocumentFileName>factur-x.xml</fx:DocumentFileName><fx:Version>1.0</fx:Version><fx:ConformanceLevel>EN 16931</fx:ConformanceLevel>';
 
 interface Case {
   name: string;
@@ -139,13 +139,20 @@ const CASES: Case[] = [
   { name: 'gives no claim for one value in two languages', text: packet(desc(A, '<pdfaid:part xml:lang="en">2</pdfaid:part>') + desc(A, '<pdfaid:part xml:lang="de">2</pdfaid:part>')), expected: null },
 
   // ---- which descriptions count
-  { name: 'reads a description about another resource only by the rdf:about decision', text: packet(desc(`${A} pdfaid:part="2"`, '', 'rdf:about="uuid:6f0c1a2e-0000-4000-8000-000000000001"')), expected: ANY_ABOUT ? claim(2) : null },
+  { name: 'reads a description with a non-empty rdf:about', text: packet(desc(`${A} pdfaid:part="2"`, '', 'rdf:about="uuid:6f0c1a2e-0000-4000-8000-000000000001"')), expected: claim(2) },
+  { name: 'gives no claim for two different values in descriptions with different rdf:about', text: packet(desc(`${A} pdfaid:part="2"`) + desc(`${A} pdfaid:part="3"`, '', 'rdf:about="uuid:6f0c1a2e-0000-4000-8000-000000000001"')), expected: null },
+  { name: 'gives no claim from a description whose rdf:about is a relative reference other than empty', text: packet(desc(`${A} pdfaid:part="2"`, '', 'rdf:about="doc"')), expected: null },
   { name: 'gives no claim from a description without rdf:about', text: packet(desc(`${A} pdfaid:part="2"`, '', '')), expected: null },
   { name: 'gives no claim from a description with rdf:ID', text: packet(desc(`${A} pdfaid:part="2"`, '', 'rdf:ID="d1"')), expected: null },
   { name: 'gives no claim from a description with rdf:nodeID', text: packet(desc(`${A} pdfaid:part="2"`, '', 'rdf:nodeID="n1"')), expected: null },
   { name: 'gives no claim from a description nested as the value of another property', text: one(`xmlns:dc="${DC}"`, `<dc:source><rdf:Description ${A} pdfaid:part="2"/></dc:source>`), expected: null },
-  { name: 'gives no claim for two rdf:RDF elements, the claim in the first', text: `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="${RDF}">${desc(`${A} pdfaid:part="2"`)}</rdf:RDF><rdf:RDF xmlns:rdf="${RDF}"></rdf:RDF></x:xmpmeta>`, expected: null },
-  { name: 'gives no claim for two rdf:RDF elements, the claim in the second', text: `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="${RDF}"></rdf:RDF><rdf:RDF xmlns:rdf="${RDF}">${desc(`${A} pdfaid:part="2"`)}</rdf:RDF></x:xmpmeta>`, expected: null },
+  { name: 'reads the claim in the first of two rdf:RDF elements', text: twoRoots(desc(`${A} pdfaid:part="2"`), ''), expected: claim(2) },
+  { name: 'reads the claim in the second of two rdf:RDF elements', text: twoRoots('', desc(`${A} pdfaid:part="2"`)), expected: claim(2) },
+  { name: 'reads the claim stated with equal values in two rdf:RDF elements', text: twoRoots(desc(`${A} pdfaid:part="2" pdfaid:conformance="B"`), desc(`${A} pdfaid:part="2" pdfaid:conformance="B"`)), expected: claim(2, 'B') },
+  { name: 'gives no claim for different values in two rdf:RDF elements', text: twoRoots(desc(`${A} pdfaid:part="2" pdfaid:conformance="B"`), desc(`${A} pdfaid:part="3" pdfaid:conformance="B"`)), expected: null },
+  { name: 'reads part and conformance from two rdf:RDF elements, one property in each', text: twoRoots(desc(`${A} pdfaid:part="2"`), desc(`${A} pdfaid:conformance="U"`)), expected: claim(2, 'U') },
+  { name: 'reads the claim in the first rdf:RDF and the e-invoice in the second', text: twoRoots(desc(`${A} pdfaid:part="3" pdfaid:conformance="B"`), desc(`xmlns:fx="${FX}"`, INVOICE)), expected: claim(3, 'B') },
+  { name: 'gives no claim when the second rdf:RDF is not read as RDF (a comment inside it)', text: twoRoots(desc(`${A} pdfaid:part="2"`), '<!-- note -->'), expected: null },
   { name: 'gives no claim from properties outside rdf:RDF', text: `<x:xmpmeta xmlns:x="adobe:ns:meta/" ${A}><pdfaid:part>2</pdfaid:part><rdf:RDF xmlns:rdf="${RDF}"></rdf:RDF></x:xmpmeta>`, expected: null },
   { name: 'gives no claim from an attribute of rdf:RDF itself', text: packet(desc(''), { rdfAttrs: ` ${A} pdfaid:part="2"` }), expected: null },
   { name: 'gives no claim for a property element holding an element', text: one(A, '<pdfaid:part><rdf:Bag><rdf:li>2</rdf:li></rdf:Bag></pdfaid:part>'), expected: null },
@@ -166,7 +173,7 @@ const CASES: Case[] = [
   { name: 'gives no claim for a packet with an undefined entity', text: one(A, '<pdfaid:part>&two;</pdfaid:part>'), expected: null },
   { name: 'gives no claim for a packet with a repeated attribute', text: one(`${A} pdfaid:part="2" pdfaid:part="2"`), expected: null },
   { name: 'gives no claim in a packet that holds no identification', text: one(`xmlns:dc="${DC}"`, '<dc:format>application/pdf</dc:format>'), expected: null },
-  { name: 'reads the claim beside an e-invoice declaration', text: packet(desc(`${A} pdfaid:part="3" pdfaid:conformance="B"`) + desc(`xmlns:fx="${FX}"`, '<fx:DocumentType>INVOICE</fx:DocumentType><fx:DocumentFileName>factur-x.xml</fx:DocumentFileName><fx:Version>1.0</fx:Version><fx:ConformanceLevel>EN 16931</fx:ConformanceLevel>')), expected: claim(3, 'B') },
+  { name: 'reads the claim beside an e-invoice declaration', text: packet(desc(`${A} pdfaid:part="3" pdfaid:conformance="B"`) + desc(`xmlns:fx="${FX}"`, INVOICE)), expected: claim(3, 'B') },
 ];
 
 const bytesOf = (c: Case): Uint8Array => c.bytes ?? new Uint8Array(Buffer.from(c.text, 'utf8'));
@@ -196,6 +203,9 @@ const UA_CASES: { name: string; text: string; expected: number | null }[] = [
   { name: 'gives no part for two different values', text: packet(desc(`${UA} pdfuaid:part="1"`) + desc(`${UA} pdfuaid:part="2"`)), expected: null },
   { name: 'gives no part for a packet that is not well-formed', text: one(`${UA} pdfuaid:part="1"`).replace('</rdf:RDF>', ''), expected: null },
   { name: 'gives no part from the PDF/A namespace', text: one(`${A} pdfaid:part="1"`), expected: null },
+  { name: 'reads the part from a description with a non-empty rdf:about', text: packet(desc(`${UA} pdfuaid:part="1"`, '', 'rdf:about="uuid:6f0c1a2e-0000-4000-8000-000000000001"')), expected: 1 },
+  { name: 'reads the part in the second of two rdf:RDF elements', text: twoRoots('', desc(`${UA} pdfuaid:part="1"`)), expected: 1 },
+  { name: 'gives no part for different values in two rdf:RDF elements', text: twoRoots(desc(`${UA} pdfuaid:part="1"`), desc(`${UA} pdfuaid:part="2"`)), expected: null },
 ];
 
 describe('the PDF/UA part read from the structure of the XMP packet', () => {
@@ -210,6 +220,61 @@ describe('the PDF/UA part read from the structure of the XMP packet', () => {
       expect(run(pdfuaClaim(new Uint8Array(Buffer.from(c.text, 'utf8')), () => {}))).toBe(c.expected);
     });
   }
+});
+
+const drive = <T>(g: Generator<void, T, void>): T => {
+  for (;;) {
+    const s = g.next();
+    if (s.done) return s.value;
+  }
+};
+const utf8 = (text: string): Uint8Array => new Uint8Array(Buffer.from(text, 'utf8'));
+
+describe('the e-invoice declaration keeps its own rules beside the identification', () => {
+  const fx = desc(`xmlns:fx="${FX}"`, INVOICE);
+  it('reads the declaration in one rdf:RDF about the document', () => {
+    expect(drive(eInvoiceClaim(utf8(packet(fx)), () => {}))?.schema).toBe('factur-x');
+  });
+  it('gives no declaration in a packet with two rdf:RDF elements', () => {
+    expect(drive(eInvoiceClaim(utf8(twoRoots(desc(`${A} pdfaid:part="3" pdfaid:conformance="B"`), fx)), () => {}))).toBeNull();
+  });
+  it('gives no declaration from a description with a non-empty rdf:about', () => {
+    expect(drive(eInvoiceClaim(utf8(packet(desc(`xmlns:fx="${FX}"`, INVOICE, 'rdf:about="uuid:6f0c1a2e-0000-4000-8000-000000000001"'))), () => {}))).toBeNull();
+  });
+});
+
+describe('one well-formedness check for all the claims of a packet', () => {
+  // Large enough for the check to reach its checkpoint (it is called after some thousands of units of work).
+  const both = packet(desc(`${A} pdfaid:part="3" pdfaid:conformance="B"`) + desc(`xmlns:fx="${FX}"`, INVOICE) + desc(`xmlns:dc="${DC}"`, `<dc:format>${'x'.repeat(200_000)}</dc:format>`));
+  const refuse = (): void => {
+    throw new Error('checked again');
+  };
+  it('keeps the result of the first check for the next reader', () => {
+    const shared = new XmpPacket(utf8(both));
+    expect(drive(pdfaClaim(shared, () => {}))).toEqual(claim(3, 'B'));
+    // The check is not made again: a checkpoint that throws is never reached by it.
+    expect(drive(shared.wellFormed(refuse))).toBe(true);
+    expect(drive(eInvoiceClaim(shared, () => {}))?.schema).toBe('factur-x');
+    expect(drive(pdfuaClaim(shared, () => {}))).toBeNull();
+  });
+  it('keeps a packet that is not well-formed as such', () => {
+    const shared = new XmpPacket(utf8(both.replace('</rdf:RDF>', '')));
+    expect(drive(eInvoiceClaim(shared, () => {}))).toBeNull();
+    expect(drive(shared.wellFormed(refuse))).toBe(false);
+    expect(drive(pdfaClaim(shared, () => {}))).toBeNull();
+  });
+  it('keeps nothing when the check is ended by the checkpoint', () => {
+    const shared = new XmpPacket(utf8(both));
+    expect(() => drive(shared.wellFormed(refuse))).toThrow('checked again');
+    expect(drive(shared.wellFormed(() => {}))).toBe(true);
+  });
+  it('gives the same claims from the bytes and from the shared handle', () => {
+    for (const c of CASES) {
+      const bytes = bytesOf(c);
+      const shared = new XmpPacket(bytes);
+      expect([drive(pdfaClaim(shared, () => {})), drive(eInvoiceClaim(shared, () => {}))]).toEqual([drive(pdfaClaim(bytes, () => {})), drive(eInvoiceClaim(bytes, () => {}))]);
+    }
+  });
 });
 
 describe('merge keeps a PDF/A claim only where the packet makes one', () => {

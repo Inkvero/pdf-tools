@@ -2,16 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { Inspection } from './types.ts';
-import { identification } from './xmp.ts';
+import { identification, type PacketInput } from './xmp.ts';
 
 // The PDF/A part and conformance, and the PDF/UA part, an XMP packet declares: the properties of the
-// identification schemas as an RDF reading of the packet gives them to the document (xmp.ts, the reading of the
-// e-invoice declaration). A claim is read only when all hold, and otherwise there is none:
+// identification schemas as an RDF reading of the packet gives them (xmp.ts, the reading of the e-invoice
+// declaration). A claim is read only when all hold, and otherwise there is none:
 //  1. the packet is UTF-8 text (a byte order mark allowed), well-formed XML with no CDATA section and no unbound
 //     prefix;
-//  2. it has one rdf:RDF, and `part` (and `conformance`) are in the identification namespace by the binding in
-//     scope, as an attribute of an rdf:Description about the document or as its child element with a plain value;
-//  3. each property has one value in the packet: two different values give no claim;
+//  2. `part` (and `conformance`) are in the identification namespace by the binding in scope, as an attribute of
+//     an rdf:Description with rdf:about (any value) or as its child element with a plain value, in any of the
+//     packet's rdf:RDF elements;
+//  3. each property has one value in the whole packet: two different values give no claim;
 //  4. the part is one digit from 1 to 4 (PDF/UA: 1 to 9), the conformance empty or one of A, B, U, F, E in either
 //     case, with JavaScript white space around a value dropped;
 //  5. every value is at most 4,096 units as written; the reading is charged and checks the time limit as it goes.
@@ -23,10 +24,10 @@ const NAMESPACE = 'http://www.aiim.org/pdfa/ns/id/';
 const UA_NAMESPACE = 'http://www.aiim.org/pdfua/ns/id/';
 
 /**
- * The PDF/A part and conformance an XMP packet (its bytes) declares, or null. `checkpoint` (the time limit and the
+ * The PDF/A part and conformance an XMP packet (its bytes, or the shared handle) declares, or null. `checkpoint` (the time limit and the
  * abort) is called before every yield.
  */
-export function* pdfaClaim(packet: Uint8Array | null, checkpoint: () => void): Generator<void, Inspection['pdfa'], void> {
+export function* pdfaClaim(packet: PacketInput, checkpoint: () => void): Generator<void, Inspection['pdfa'], void> {
   const props = yield* identification(packet, NAMESPACE, ['part', 'conformance'], checkpoint);
   if (props === null) return null;
   const part = props.get('part')?.trim();
@@ -46,7 +47,7 @@ export function* pdfaClaim(packet: Uint8Array | null, checkpoint: () => void): G
  * The PDF/UA part an XMP packet (its bytes) declares (`pdfuaid:part`), by the rules of `pdfaClaim`: one digit from
  * 1 to 9, or null. `checkpoint` is called before every yield.
  */
-export function* pdfuaClaim(packet: Uint8Array | null, checkpoint: () => void): Generator<void, number | null, void> {
+export function* pdfuaClaim(packet: PacketInput, checkpoint: () => void): Generator<void, number | null, void> {
   const props = yield* identification(packet, UA_NAMESPACE, ['part'], checkpoint);
   const part = props?.get('part')?.trim();
   return part !== undefined && /^[1-9]$/.test(part) ? Number(part) : null;
