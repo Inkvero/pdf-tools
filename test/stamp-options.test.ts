@@ -3,7 +3,7 @@
 
 import { defaultImageLimits, defaultLimits, defaultStampLimits, imageToPdf, open, stamp, type ImageToPdfOptions, type StampOptions } from '../src/index.ts';
 import { buildPdf, type PdfObject } from './support/build.ts';
-import { jpegSkeleton, png } from './support/images.ts';
+import { bigRgbaPng, jpegSkeleton, png } from './support/images.ts';
 import { stampCase } from './support/stamp-cases.ts';
 import { expectCode } from './support/tools.ts';
 
@@ -204,7 +204,7 @@ describe('abort and time limit', () => {
   it('timeoutMs 1 on a large input is TIMEOUT, with the limit', async () => {
     const e = await expectCode(stamp(large, { text: 'x', timeoutMs: 1 }), 'TIMEOUT');
     expect(e.details).toEqual({ limit: 'timeoutMs', value: 1 });
-    const i = await expectCode(imageToPdf(png({ type: 6, depth: 8, w: 1500, h: 1500 }), { timeoutMs: 1 }), 'TIMEOUT');
+    const i = await expectCode(imageToPdf(bigRgbaPng(1500, 1500), { timeoutMs: 1 }), 'TIMEOUT');
     expect(i.details).toEqual({ limit: 'timeoutMs', value: 1 });
   });
 });
