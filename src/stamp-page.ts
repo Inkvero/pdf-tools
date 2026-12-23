@@ -122,13 +122,15 @@ const isDelimiter = (c: number): boolean => c === 0x28 || c === 0x29 || c === 0x
  * inline images. Contents that end inside a string, an array, a dictionary or an inline image cannot be closed by what
  * follows them: `DAMAGED`. Each stream is decoded as the reading decodes it, under its limits.
  */
+type LexMode = 'normal' | 'comment' | 'string' | 'hex' | 'image';
+
 export function* walkContents(reader: Reader, page: StampPage, work: Work): Generator<void, ContentsWrap, void> {
   const streams = contentsOf(reader, page.node.node.get('Contents'));
   let depth = 0;
   let lowest = 0;
   let inText = false;
   // Lexical state carried from one stream to the next.
-  let mode: 'normal' | 'comment' | 'string' | 'hex' | 'image' = 'normal';
+  let mode: LexMode = 'normal';
   let parens = 0;
   let escape = false;
   let nesting = 0; // arrays and dictionaries
@@ -169,7 +171,8 @@ export function* walkContents(reader: Reader, page: StampPage, work: Work): Gene
         yield;
       }
       const c = data[i];
-      switch (mode) {
+      // `mode` is also set in `operator`, which narrowing does not follow.
+      switch (mode as LexMode) {
         case 'comment':
           if (c === 0x0a || c === 0x0d) mode = 'normal';
           continue;
@@ -226,7 +229,7 @@ export function* walkContents(reader: Reader, page: StampPage, work: Work): Gene
     // starts with an end of line in any case.
     endToken();
   }
-  if (mode === 'image' && eiState === 3) mode = 'normal';
+  if ((mode as LexMode) === 'image' && eiState === 3) mode = 'normal';
   if (mode === 'comment') mode = 'normal';
   if (mode !== 'normal' || nesting > 0 || imageDict) throw damaged('page contents that cannot be ended');
   const extra = -lowest;

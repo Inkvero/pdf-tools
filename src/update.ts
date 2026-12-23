@@ -22,7 +22,7 @@ import { deflateSync } from 'node:zlib';
 import { decryptString, type ObjectCrypt } from './crypt.ts';
 import { PdfToolsError } from './errors.ts';
 import type { Reader } from './reader.ts';
-import { ByteWriter, writeStreamDictSteps, writeValueSteps, type RefWriter } from './serialise.ts';
+import { ByteWriter, writeStreamDictSteps, writeValueSteps, type RefSteps } from './serialise.ts';
 import { isName, PdfDict, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
@@ -81,7 +81,10 @@ export function planUpdate(reader: Reader, catalogRef: PdfRef, newObjects: numbe
 }
 
 const deflate = (data: Uint8Array): Uint8Array => new Uint8Array(deflateSync(data));
-const refText: RefWriter = (w, r) => w.text(`${r.num} ${r.gen} R`);
+const refText: RefSteps = (w, r) => {
+  w.text(`${r.num} ${r.gen} R`);
+  return undefined;
+};
 
 /** `v` with every string replaced by `f` of its bytes; dictionaries and arrays copied, everything else as it is. */
 function mapStrings(v: PdfValue, f: (bytes: Uint8Array) => Uint8Array): PdfValue {

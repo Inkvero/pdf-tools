@@ -36,7 +36,7 @@ export function availableReaders(): ReaderTool[] {
 export async function extractText(tool: ReaderTool, pdf: Uint8Array): Promise<string[]> {
   if (tool === 'pdfjs') {
     const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
-    const task = getDocument({ data: pdf.slice(), isEvalSupported: false, useSystemFonts: false, verbosity: 0 });
+    const task = getDocument({ data: pdf.slice(), useSystemFonts: false, verbosity: 0 });
     try {
       const doc = await task.promise;
       const pages: string[] = [];

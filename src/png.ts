@@ -97,7 +97,10 @@ interface Chunks {
 /** Gives the event loop a turn after each slice of work, and checks the time limit and the abort. */
 class Pace {
   private slice = performance.now();
-  constructor(readonly work: Work) {}
+  readonly work: Work;
+  constructor(work: Work) {
+    this.work = work;
+  }
   async tick(): Promise<void> {
     this.work.checkpoint();
     if (performance.now() - this.slice > SLICE_MS) {
@@ -256,10 +259,11 @@ class Rows {
   private prev: Uint8Array;
   private readonly bpp: number;
   private readonly passes: ReturnType<typeof passesOf>;
-  constructor(
-    private readonly header: Header,
-    private readonly row: (data: Uint8Array, pass: ReturnType<typeof passesOf>[number], y: number) => void,
-  ) {
+  private readonly header: Header;
+  private readonly row: (data: Uint8Array, pass: ReturnType<typeof passesOf>[number], y: number) => void;
+  constructor(header: Header, row: (data: Uint8Array, pass: ReturnType<typeof passesOf>[number], y: number) => void) {
+    this.header = header;
+    this.row = row;
     this.passes = passesOf(header);
     this.bpp = Math.max(1, (CHANNELS[header.type] * header.depth) / 8);
     const size = 1 + rowBytesOf(header, this.passes[0].w);
@@ -334,7 +338,9 @@ class FilterCheck {
   private y = 0;
   private at = 0;
   private readonly passes: ReturnType<typeof passesOf>;
-  constructor(private readonly header: Header) {
+  private readonly header: Header;
+  constructor(header: Header) {
+    this.header = header;
     this.passes = passesOf(header);
   }
   take(piece: Uint8Array): void {
