@@ -4,6 +4,10 @@
 // The standard security handler, revision 6 (AES-256), for encrypting test files: ISO 32000-2, 7.6.4.3.3
 // (Algorithm 2.B), 7.6.4.4.7 to 7.6.4.4.9 (Algorithms 8 to 10). Written from the standard for the tests,
 // independently of the library's reader; a test checks it against qpdf where qpdf is installed.
+//
+// Also revision 5, the deprecated AES-256 handler of Adobe's extension level 3 to PDF 1.7, which ISO 32000-2 replaced
+// with revision 6: the same entries and the same file key, but every hash is one SHA-256 of the password, the salt
+// and (for the owner) the 48 bytes of /U, where revision 6 iterates Algorithm 2.B.
 
 import { createCipheriv, createHash, randomBytes } from 'node:crypto';
 
@@ -52,19 +56,25 @@ export function hash2B(password: Uint8Array, salt: Uint8Array, userKey: Uint8Arr
   return k.subarray(0, 32);
 }
 
-export function encryptionFor(user: string, owner: string, objectNumber: number): Encryption {
+/** The hash of revision 5: one SHA-256 of the password, the salt and the user key data (empty for the user). */
+export function hashR5(password: Uint8Array, salt: Uint8Array, userKey: Uint8Array): Uint8Array {
+  return new Uint8Array(createHash('sha256').update(password).update(salt).update(userKey).digest());
+}
+
+export function encryptionFor(user: string, owner: string, objectNumber: number, revision: 5 | 6 = 6): Encryption {
+  const hash = revision === 6 ? hash2B : hashR5;
   const fileKey = new Uint8Array(randomBytes(32));
   const id = new Uint8Array(randomBytes(16));
   const up = new Uint8Array(Buffer.from(user.normalize('NFKC'), 'utf8')).subarray(0, 127);
   const op = new Uint8Array(Buffer.from(owner.normalize('NFKC'), 'utf8')).subarray(0, 127);
   const uValidation = new Uint8Array(randomBytes(8));
   const uKey = new Uint8Array(randomBytes(8));
-  const u = Buffer.concat([hash2B(up, uValidation, new Uint8Array(0)), uValidation, uKey]);
-  const ue = aes256NoPad(hash2B(up, uKey, new Uint8Array(0)), fileKey);
+  const u = Buffer.concat([hash(up, uValidation, new Uint8Array(0)), uValidation, uKey]);
+  const ue = aes256NoPad(hash(up, uKey, new Uint8Array(0)), fileKey);
   const oValidation = new Uint8Array(randomBytes(8));
   const oKey = new Uint8Array(randomBytes(8));
-  const o = Buffer.concat([hash2B(op, oValidation, u), oValidation, oKey]);
-  const oe = aes256NoPad(hash2B(op, oKey, u), fileKey);
+  const o = Buffer.concat([hash(op, oValidation, u), oValidation, oKey]);
+  const oe = aes256NoPad(hash(op, oKey, u), fileKey);
   const p = -4;
   const perms = Buffer.alloc(16);
   perms.writeInt32LE(p, 0);
@@ -82,7 +92,7 @@ export function encryptionFor(user: string, owner: string, objectNumber: number)
   };
   return {
     dictionary:
-      `<< /Filter /Standard /V 5 /R 6 /Length 256 /CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV3 /Length 32 >> >>` +
+      `<< /Filter /Standard /V 5 /R ${revision} /Length 256 /CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV3 /Length 32 >> >>` +
       ` /StmF /StdCF /StrF /StdCF /O <${hex(o)}> /U <${hex(u)}> /OE <${hex(oe)}> /UE <${hex(ue)}> /P ${p} /Perms <${hex(permsEnc)}> >>`,
     ref: `${objectNumber} 0 R`,
     idHex: hex(id),
