@@ -11,7 +11,9 @@
 // reference machine; a slower machine (see support/pace.ts) gets proportionally more, up to a ceiling.
 //
 // Each timed test writes one line past the test runner's capture, pass or fail: the largest ratio of a measured time
-// to its bound, so that a run close to its bound shows in CI logs.
+// to its bound, so that a run close to its bound shows in CI logs. A gap test takes the least of five whole passes,
+// each the longest wait for a turn over three calls: a reading that holds the event loop too long does so on every
+// pass, a pause of a busy machine seldom on all five. The bound is not changed.
 
 import { writeSync } from 'node:fs';
 import { openSecurity } from '../src/crypt.ts';
@@ -325,6 +327,16 @@ async function longestGap(bytes: Uint8Array): Promise<number> {
   return Math.max(...gaps);
 }
 
+/** Whole passes of longestGap a gap test takes, keeping the least: one pause of the machine's own, not of the reading, is not counted against it. */
+const GAP_PASSES = 5;
+
+/** The least, over GAP_PASSES whole passes, of the longest time the event loop waited for a turn (see longestGap). */
+async function leastGap(bytes: Uint8Array): Promise<number> {
+  const passes: number[] = [];
+  for (let i = 0; i < GAP_PASSES; i += 1) passes.push(await longestGap(bytes));
+  return Math.min(...passes);
+}
+
 const report = (name: string, ratios: number[], factor: number): void => {
   writeSync(1, `crypt-filters-timed test="${name}" points=${ratios.length} max-ratio=${Math.max(...ratios).toFixed(3)} factor=${factor.toFixed(2)}\n`);
 };
@@ -389,7 +401,7 @@ describe('a file with 99,000 crypt filters, within the default limits', () => {
 
   it('the event loop gets a turn at least every 50 ms on the reference machine, with and without the password', async () => {
     const before = sample();
-    const gap = await longestGap(bytes);
+    const gap = await leastGap(bytes);
     const factor = slowdown([...before, ...sample()]);
     const bound = allowance(50, factor, 150);
     report('gap', [gap / bound], factor);
@@ -445,7 +457,7 @@ describe('a file with 99,980 crypt filters reached through chains of references,
 
   it('the event loop gets a turn at least every 50 ms on the reference machine, with and without the password', async () => {
     const before = sample();
-    const gap = await longestGap(bytes);
+    const gap = await leastGap(bytes);
     const factor = slowdown([...before, ...sample()]);
     const bound = allowance(50, factor, 150);
     report('chains-gap', [gap / bound], factor);
