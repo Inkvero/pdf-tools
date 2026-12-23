@@ -58,6 +58,8 @@ export interface PdfToolsErrorDetails {
   truncated?: true;
   /** The code point without a glyph (`MISSING_GLYPH`): of the stamp text as given, never of the file. */
   codePoint?: number;
+  /** The page at fault, counted from 1 as `open()` counts the pages (`DAMAGED` from `stamp` for a page tree readers read differently). */
+  page?: number;
 }
 
 /** The error thrown (as a rejection) for every problem this library reports. */

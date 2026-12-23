@@ -14,10 +14,10 @@
 
 import { readPages, type PageNode } from './document.ts';
 import type { PageGeometry } from './stamp-layout.ts';
-import { damaged, limitError } from './errors.ts';
+import { damaged, limitError, PdfToolsError } from './errors.ts';
 import type { Definition, Reader } from './reader.ts';
 import { stringBytes } from './text.ts';
-import { PdfDict, PdfRef, PdfString, type PdfValue } from './values.ts';
+import { PdfDict, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
 export interface StampPage {
@@ -42,18 +42,26 @@ export function* collectPages(reader: Reader, catalog: PdfDict, work: Work): Gen
   const leaves: PageNode[] = [];
   yield* readPages(reader, catalog, undefined, leaves);
   const pages: StampPage[] = [];
-  const seen = new Set<number>();
+  const seen = new Map<number, PageNode>();
   const directSeen = new Set<PdfDict>();
-  for (const leaf of leaves) {
-    if ((pages.length & 1023) === 0) {
+  for (let i = 0; i < leaves.length; i += 1) {
+    const leaf = leaves[i];
+    if ((i & 1023) === 0) {
       work.checkpoint();
       yield;
     }
     // A stream among /Kids (an image, say) is no page to any reader: written again as a page, it would lose its data.
     if (leaf.node.stream) continue;
+    checkResources(reader, leaf, i + 1);
     if (leaf.via instanceof PdfRef) {
-      if (seen.has(leaf.via.num)) continue;
-      seen.add(leaf.via.num);
+      // A page object met again: its paths must agree (the first was checked against its /Parent already).
+      const first = seen.get(leaf.via.num);
+      if (first) {
+        if (!sameInherited(reader, first, leaf)) throw pageTreeDamaged('twoPaths', i + 1);
+        continue;
+      }
+      checkParent(reader, leaf, i + 1);
+      seen.set(leaf.via.num, leaf);
       const holder = reader.inForce(leaf.via.num);
       pages.push({ num: leaf.via.num, gen: holder?.gen ?? leaf.via.gen, node: leaf, holder, direct: undefined });
       continue;
@@ -62,6 +70,7 @@ export function* collectPages(reader: Reader, catalog: PdfDict, work: Work): Gen
     const parent = leaf.up;
     if (!parent || !(parent.via instanceof PdfRef)) throw damaged('a page that is neither an object nor in the /Kids of one');
     if (directSeen.has(leaf.node)) continue;
+    checkParent(reader, leaf, i + 1);
     directSeen.add(leaf.node);
     const kids = reader.resolve(parent.node.get('Kids'));
     const index = Array.isArray(kids) ? kids.findIndex((k) => k === leaf.node) : -1;
@@ -72,7 +81,88 @@ export function* collectPages(reader: Reader, catalog: PdfDict, work: Work): Gen
   return pages;
 }
 
-/** The value of `key` on the page or the nearest node above it that has it, with the node it was found on. */
+// ---- page trees that readers read differently: refused (a closed list, see the errors of `stamp` in docs/api.md) ----
+
+/** The reasons, in `details.reason`, of the page-tree refusals of `stamp`, by kind. */
+export const PAGE_TREE_REASONS = {
+  twoPaths: 'a page reached through two paths that give it different inherited attributes',
+  parent: 'a page whose /Parent leads to other inherited attributes than the nodes that list it',
+  resources: 'a page whose /Resources is not a dictionary while a node above it has one',
+} as const;
+
+const pageTreeDamaged = (kind: keyof typeof PAGE_TREE_REASONS, page: number): PdfToolsError =>
+  new PdfToolsError('DAMAGED', `the file is damaged: ${PAGE_TREE_REASONS[kind]} (page ${page})`, { reason: PAGE_TREE_REASONS[kind], page });
+
+/** The attributes a page inherits; two paths to one page object must give it the same. */
+const INHERITED_KEYS = ['MediaBox', 'CropBox', 'Rotate', 'Resources'] as const;
+
+/** The most /Parent links followed up from a page. */
+const MAX_PARENT_CHAIN = 256;
+
+/**
+ * A page whose /Parent links lead to another inherited /MediaBox, /CropBox, /Rotate or /Resources than the nodes whose
+ * /Kids reach it: readers that inherit through /Parent and those that inherit through /Kids then show the page
+ * differently (a /Parent naming another node, a /Parent written as a dictionary, a root of the tree with a /Parent).
+ * Only a value found through /Parent counts: a page or node without /Parent is not refused.
+ */
+function checkParent(reader: Reader, leaf: PageNode, page: number): void {
+  for (const key of INHERITED_KEYS) {
+    const found = throughParent(reader, leaf.node, key);
+    if (found === undefined) continue;
+    const kids = inherited(reader, leaf, key);
+    if (kids === undefined || !sameValue(reader, found, kids.value, 0)) throw pageTreeDamaged('parent', page);
+  }
+}
+
+/** The value of `key` on `dict` or the nearest dictionary its /Parent links lead to; null counts as absent. */
+function throughParent(reader: Reader, dict: PdfDict, key: string): PdfValue | undefined {
+  const met = new Set<PdfDict>();
+  let d: PdfDict | undefined = dict;
+  for (let n = 0; d && n < MAX_PARENT_CHAIN && !met.has(d); n += 1) {
+    met.add(d);
+    const value = d.get(key);
+    if (value !== undefined && reader.resolve(value) !== null) return value;
+    const up = reader.resolve(d.get('Parent'));
+    d = up instanceof PdfDict ? up : undefined;
+  }
+  return undefined;
+}
+
+/** A page whose /Resources is not a dictionary while a node above has one: readers differ on whether it inherits them. */
+function checkResources(reader: Reader, leaf: PageNode, page: number): void {
+  const own = leaf.node.get('Resources');
+  if (own === undefined || reader.resolve(own) instanceof PdfDict) return;
+  for (let n = leaf.up; n; n = n.up) if (reader.resolve(n.node.get('Resources')) instanceof PdfDict) throw pageTreeDamaged('resources', page);
+}
+
+/** Whether two paths to one page object give it the same inherited /MediaBox, /CropBox, /Rotate and /Resources. */
+function sameInherited(reader: Reader, a: PageNode, b: PageNode): boolean {
+  for (const key of INHERITED_KEYS) {
+    const x = inherited(reader, a, key);
+    const y = inherited(reader, b, key);
+    if (x === undefined || y === undefined) {
+      if (x !== y) return false;
+      continue;
+    }
+    if (!sameValue(reader, x.value, y.value, 0)) return false;
+  }
+  return true;
+}
+
+/** Equal values: one object by reference, or direct values written alike (references within compared by number). */
+function sameValue(reader: Reader, a: PdfValue, b: PdfValue, depth: number): boolean {
+  if (a === b) return true;
+  if (a instanceof PdfRef && b instanceof PdfRef) return a.num === b.num && a.gen === b.gen;
+  if (depth === 0) return sameValue(reader, reader.resolve(a), reader.resolve(b), 1);
+  if (depth > 8 || a instanceof PdfRef || b instanceof PdfRef) return false;
+  if (a instanceof PdfName && b instanceof PdfName) return a.name === b.name;
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => sameValue(reader, v, b[i], depth + 1));
+  if (a instanceof PdfDict && b instanceof PdfDict) {
+    return !a.stream && !b.stream && a.entries.length === b.entries.length && a.entries.every(([k, v], i) => k === b.entries[i][0] && sameValue(reader, v, b.entries[i][1], depth + 1));
+  }
+  return false;
+}
+
 /** The value of `key` on the page or the nearest node above it; a null value (or a reference to none) counts as absent. */
 function inherited(reader: Reader, page: PageNode, key: string): { value: PdfValue; on: PageNode } | undefined {
   for (let n: PageNode | undefined = page; n; n = n.up) {

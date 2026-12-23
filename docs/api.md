@@ -648,6 +648,22 @@ a page with a `/UserUnit`.
 - **Readers that stop early.** The stamp is drawn after the page's own content. A reader that stops reading a page
   at an error in that content (an image it cannot decode, for example) does not reach the stamp on that page, as it
   does not reach the rest of the page's own content.
+- **Files that readers already show differently.** Such a file is stamped, and each reader shows the stamp on the
+  page as that reader shows the original page, but the readers may then differ from each other as they did before.
+  This is a closed list of kinds:
+  - page content with an operator some readers stop at: an unknown operator, an operator with the wrong number of
+    operands, a number written with an exponent, a vertical tab between tokens. A reader that stops there does not
+    reach the stamp, as above;
+  - a page tree of an irregular shape: a kid that is not a dictionary, a page written directly in `/Kids`, a
+    `/Count` larger than the pages found, a root of the tree typed `/Page`, a node typed neither `/Pages` nor
+    `/Page`, a second page written inside `/Kids`;
+  - a `/Rotate` that is not a whole multiple of 90 (45, or a real number), one of the wrong form on the page over a
+    usable one above, or one beyond 32 bits;
+  - a box that readers take differently: a `/MediaBox` of the wrong form on the page over a usable one above, a
+    `/MediaBox` or `/CropBox` without width, numbers beyond 32 bits;
+  - a broken `/Root` that readers repair differently.
+
+  A kind found later that is not on this list is treated as a defect.
 
 ### The result
 
@@ -688,6 +704,20 @@ Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIM
   states unbalanced than can be wrapped'`, for a page the wrapping cannot hold;
 - `DAMAGED` with `details.reason` `'a page tree without pages'` for a file whose page tree holds no page (and
   `'the page tree is missing'`, as for `open`, for one without a page tree): there is nothing to stamp;
+- `DAMAGED` for a page tree that readers read differently, where no one new version of the page would be right for
+  all of them. `details.page` is the page at fault, counted from 1 as `open()` counts the pages, and
+  `details.reason` is one of this closed list:
+  - `'a page reached through two paths that give it different inherited attributes'`: one page object listed in
+    the `/Kids` of two nodes whose inherited `/MediaBox`, `/CropBox`, `/Rotate` or `/Resources` differ. With the
+    same inherited values along both paths, the page is stamped (and counts twice in `report.pages`).
+  - `'a page whose /Parent leads to other inherited attributes than the nodes that list it'`: a `/Parent` that
+    names another node than the one listing the page, is written as a dictionary, or leads on from the root of the
+    tree, where following it gives another inherited `/MediaBox`, `/CropBox`, `/Rotate` or `/Resources` than the
+    nodes whose `/Kids` reach the page. Readers that inherit through `/Parent` and readers that inherit through
+    `/Kids` show such a page differently. A `/Parent` that leads to no such value is not refused.
+  - `'a page whose /Resources is not a dictionary while a node above it has one'`: `/Resources` null, a number or
+    another value that is not a dictionary on the page, with a dictionary on a node above. Some readers take the
+    node's resources and some take none.
 - `LIMIT_EXCEEDED` with `details.limit` `'maxAddedBytes'`;
 - `LIMIT_EXCEEDED` with `details.limit` `'maxObjectValues'` for a page whose merged resources would pass
   `maxObjectValues`: the new version of a page holds its resources and `/Font` copied into one object, so resources
@@ -1335,7 +1365,7 @@ class PdfToolsError extends Error {
 | `code` | `details` |
 | --- | --- |
 | `NOT_PDF` | |
-| `DAMAGED` | `reason` (fixed words), sometimes `offset`; from `open` and `inspect`, `truncated: true` when the file does not end where a PDF ends (as `structure.truncated`): it was likely cut off. A hint, not a proof. The key is absent otherwise, never `false` |
+| `DAMAGED` | `reason` (fixed words), sometimes `offset`; from `open` and `inspect`, `truncated: true` when the file does not end where a PDF ends (as `structure.truncated`): it was likely cut off. A hint, not a proof. The key is absent otherwise, never `false`; from `stamp`, for a page tree readers read differently, `page` |
 | `ENCRYPTED` | `revision` |
 | `WRONG_PASSWORD` | `revision` |
 | `UNSUPPORTED_SECURITY` | `reason`: `'certificate'`, `'handler'`, `'revision'` or `'method'`; `revision` when known |

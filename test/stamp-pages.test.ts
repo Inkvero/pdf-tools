@@ -4,6 +4,7 @@
 import { analyse, readPages, type PageNode, type Reading } from '../src/document.ts';
 import { open, PdfToolsError, stamp } from '../src/index.ts';
 import { readArguments } from '../src/options.ts';
+import { PAGE_TREE_REASONS } from '../src/stamp-page.ts';
 import { PdfDict, PdfName, PdfRef, type PdfValue } from '../src/values.ts';
 import { drive, Work } from '../src/work.ts';
 import { buildPdf } from './support/build.ts';
@@ -14,7 +15,7 @@ import { expectCode } from './support/tools.ts';
 const T = 'Beleg · Ayşe Yılmaz · durch Đorđe Čolić · 2026-12-22';
 
 /** Cases whose contents cannot be ended cleanly: the stamp refuses them as DAMAGED. */
-const REFUSED: ReadonlySet<StampCaseName> = new Set(['open-inline-image', 'extra-Q-1025']);
+const REFUSED: ReadonlySet<StampCaseName> = new Set(['open-inline-image', 'extra-Q-1025', 'page-in-two-kids-inherited']);
 
 /**
  * Readers that read the input's page tree otherwise than the reading does, so that their view of the stamped file
@@ -186,25 +187,88 @@ test('the font name is unused in the copied /Font and the copied /Resources are 
   expect(streamText(reading, stampRef)).toContain('/IvStamp1 ');
 });
 
-test('a null /Resources on the page counts as absent: the resources of the node above are copied', async () => {
-  const input = buildPdf({
-    objects: [
-      { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
-      { num: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] /Resources << /Font << /F1 5 0 R >> >> >>' },
-      { num: 3, body: '<< /Type /Page /Parent 2 0 R /Resources null /Contents 4 0 R >>' },
-      { num: 4, dict: '', stream: 'BT /F1 12 Tf 20 200 Td (Inherited) Tj ET\n' },
-      { num: 5, body: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>' },
-    ],
+describe('page trees that readers read differently are refused as DAMAGED, naming the kind and the page', () => {
+  const page = (extra: string): string => `<< /Type /Page ${extra} /Contents 4 0 R >>`;
+  const content = { num: 4, dict: '', stream: 'BT /F1 12 Tf 20 200 Td (Page) Tj ET\n' };
+  const font = { num: 5, body: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>' };
+  const RES = '/Resources << /Font << /F1 5 0 R >> >>';
+  const refused = async (input: Uint8Array, kind: keyof typeof PAGE_TREE_REASONS, at: number): Promise<void> => {
+    const e = await expectCode(stamp(input, { text: T }), 'DAMAGED');
+    expect(e.details).toEqual({ reason: PAGE_TREE_REASONS[kind], page: at });
+  };
+
+  it('a page object two paths reach with different inherited values; with equal ones it is stamped, counted twice', async () => {
+    await refused(stampCase('page-in-two-kids-inherited'), 'twoPaths', 2);
+    for (const [key, a, b] of [
+      ['MediaBox', '[0 0 300 300]', '[0 0 400 300]'],
+      ['CropBox', '[0 0 200 200]', '[0 0 250 200]'],
+      ['Rotate', '90', '180'],
+      ['Resources', '<< /Font << /F1 5 0 R >> >>', '<< /Font << /F2 5 0 R >> >>'],
+    ] as const) {
+      const two = (x: string, y: string): Uint8Array =>
+        buildPdf({
+          objects: [
+            { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+            { num: 2, body: `<< /Type /Pages /Kids [10 0 R 11 0 R] /Count 2 /MediaBox [0 0 300 300] ${RES} >>` },
+            { num: 3, body: page('/Parent 10 0 R') },
+            content,
+            font,
+            { num: 10, body: `<< /Type /Pages /Parent 2 0 R /Kids [3 0 R] /Count 1 /${key} ${x} >>` },
+            { num: 11, body: `<< /Type /Pages /Parent 2 0 R /Kids [3 0 R] /Count 1 /${key} ${y} >>` },
+          ],
+        });
+      await refused(two(a, b), 'twoPaths', 2);
+      const { report } = await stamp(two(a, a), { text: T });
+      expect(report.pages, key).toBe(2);
+    }
   });
-  const { bytes } = await stamp(input, { text: T });
-  const { pages } = await readBack(bytes);
-  const fonts = (pages[0].node.get('Resources') as PdfDict).get('Font') as PdfDict;
-  expect(refText(fonts.get('F1'))).toBe('5 0 R');
-  expect(fonts.get('IvStamp')).toBeInstanceOf(PdfRef);
-  for (const tool of availableReaders()) {
-    const [text] = await extractText(tool, bytes);
-    expect(text.replace(/\s+/g, ' '), tool).toContain('Inherited');
-  }
+
+  it('a page whose /Parent leads to other inherited values than the node listing it, or a root with a /Parent', async () => {
+    const tree = (pageParent: string, extra: { num: number; body: string }[] = [], root = ''): Uint8Array =>
+      buildPdf({
+        objects: [
+          { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+          { num: 2, body: `<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] ${RES} ${root} >>` },
+          { num: 3, body: page(pageParent) },
+          content,
+          font,
+          ...extra,
+        ],
+      });
+    const other = { num: 9, body: '<< /Type /Pages /Kids [] /Count 0 /Rotate 90 >>' };
+    await refused(tree('/Parent 9 0 R', [other]), 'parent', 1);
+    await refused(tree('/Parent << /Type /Pages /Rotate 90 >>'), 'parent', 1);
+    await refused(tree('/Parent 2 0 R', [other], '/Parent 9 0 R'), 'parent', 1);
+    // A /Parent that leads to the same values, or none, is stamped.
+    for (const input of [tree('/Parent 2 0 R'), tree(''), tree('/Parent 9 0 R', [{ num: 9, body: '<< /Type /Pages /Kids [] /Count 0 >>' }])]) {
+      expect((await stamp(input, { text: T })).report.pages).toBe(1);
+    }
+  });
+
+  it('/Resources null or not a dictionary on the page while a node above has usable ones', async () => {
+    for (const value of ['null', '7', '[ ]', '99 0 R']) {
+      const input = buildPdf({
+        objects: [
+          { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+          { num: 2, body: `<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] ${RES} >>` },
+          { num: 3, body: page(`/Parent 2 0 R /Resources ${value}`) },
+          content,
+          font,
+        ],
+      });
+      await refused(input, 'resources', 1);
+    }
+    // Without resources above, such a page is stamped.
+    const alone = buildPdf({
+      objects: [
+        { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+        { num: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>' },
+        { num: 3, body: page('/Parent 2 0 R /Resources null') },
+        content,
+      ],
+    });
+    expect((await stamp(alone, { text: T })).report.pages).toBe(1);
+  });
 });
 
 test('a shared resource dictionary is not changed for other pages or objects', async () => {
@@ -234,20 +298,6 @@ test('a direct page in /Kids and one page in two /Kids are each stamped once', a
   expect(contentsOf(reading, pages[1].node, firstNew)).toEqual(['open', '7 0 R', 'close', 'stamp']);
   // The page held by reference is stamped by its own number.
   expect(reading.reader.definitionsOf(3)).toHaveLength(2);
-});
-
-test('a page in two /Kids keeps the values inherited along the first path that reaches it', async () => {
-  const input = stampCase('page-in-two-kids-inherited');
-  const { bytes } = await stamp(input, { text: 'Once' });
-  const { reading } = await readBack(bytes);
-  // One new version of page 3, with the first path's /Rotate and /CropBox written on it.
-  expect(reading.reader.definitionsOf(3)).toHaveLength(2);
-  const page = reading.reader.resolve(new PdfRef(3, 0));
-  expect(page).toBeInstanceOf(PdfDict);
-  expect((page as PdfDict).get('Rotate')).toBe(90);
-  expect((page as PdfDict).get('CropBox')).toEqual([10, 10, 585, 832]);
-  // However often a reader shows the page, each showing carries the stamp once.
-  for (const tool of availableReaders()) for (const p of await extractText(tool, bytes)) expect(p.match(/Once/g), tool).toHaveLength(1);
 });
 
 test('a page without a usable media box gets the box every reader uses, and the stamp', async () => {
