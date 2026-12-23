@@ -117,7 +117,8 @@ describe('metadata', () => {
 
   it('reads PDF/A claims written as elements, in lowercase, and PDF/A-4 without conformance', async () => {
     const element = '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"><pdfaid:part>3</pdfaid:part><pdfaid:conformance>u</pdfaid:conformance></rdf:Description></rdf:RDF></x:xmpmeta>';
-    const meta = (packet: string) => doc({ catalog: '/Metadata 9 0 R', objects: [{ num: 9, dict: '/Type /Metadata /Subtype /XML', stream: latin1(packet) }] });
+    // The packets as UTF-8 (their xpacket begin="" holds U+FEFF, which is no Latin-1 character).
+    const meta = (packet: string) => doc({ catalog: '/Metadata 9 0 R', objects: [{ num: 9, dict: '/Type /Metadata /Subtype /XML', stream: new Uint8Array(Buffer.from(packet, 'utf8')) }] });
     expect((await inspect(meta(element))).pdfa).toEqual({ part: 3, conformance: 'U' });
     expect((await inspect(meta(xmp('4')))).pdfa).toEqual({ part: 4, conformance: null });
     expect((await inspect(meta(xmp('9', 'B')))).pdfa).toBeNull();

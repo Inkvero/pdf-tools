@@ -2216,14 +2216,16 @@ describe('the e-invoice declaration is read only from the subset of XML the chec
 });
 
 describe('the e-invoice declaration of a packet that is not well-formed by its encoding', () => {
-  it('a byte that is not UTF-8 in the packet: no e-invoice, though the metadata reads as before', async () => {
+  it('a byte that is not UTF-8 in the packet: no e-invoice and no PDF/A claim, though the metadata reads as before', async () => {
     const xmp = invoiceXmp({ props: { DocumentType: 'INVOICE', DocumentFileName: 'facture\u00e9.xml', Version: '1.0', ConformanceLevel: 'EN 16931' } });
     const utf8 = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], xmp }));
     expect(utf8.eInvoice?.documentFileName).toBe('facture\u00e9.xml');
     const latin = await report(attachmentDoc({ attachments: [{ name: 'factur-x.xml' }], xmp: new Uint8Array(Buffer.from(xmp, 'latin1')) }));
     expect(latin.eInvoice).toBeNull();
     expect(latin.inspection.metadata.xmp).toBe(true);
-    expect(latin.inspection.pdfa).toEqual(utf8.inspection.pdfa);
+    // The PDF/A claim is read from the structure of the packet too, which a packet that does not decode has not.
+    expect(utf8.inspection.pdfa).not.toBeNull();
+    expect(latin.inspection.pdfa).toBeNull();
   });
 });
 
