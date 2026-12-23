@@ -63,7 +63,7 @@ function streamEntries(tail: string): Map<number, [number, number, number]> {
   const head = /\/W\[1 (\d) 2\]\/Index\[([\d ]+)\]/.exec(tail)!;
   const wide = Number(head[1]);
   const index = head[2].split(' ').map(Number);
-  const start = tail.lastIndexOf('stream\n') + 7;
+  const start = tail.lastIndexOf('>>\nstream\n') + 10;
   const end = tail.lastIndexOf('\nendstream');
   const rows = inflateSync(Buffer.from(tail.slice(start, end), 'latin1'));
   const out = new Map<number, [number, number, number]>();
@@ -160,10 +160,11 @@ test('the full form writes a stream with the data the reading took and its true 
   const { out, plan } = await appendWith(input, [one]);
   expect(plan.form).toBe('full');
   const tail = appended(out, input);
-  const m = /\n4 0 obj\n<<\/Length (\d+)>>\nstream\n/.exec(tail)!;
+  const m = /(?:^|\n)4 0 obj\n<<\/Length (\d+)>>\nstream\n/.exec(tail)!;
   const data = tail.slice(m.index + m[0].length, tail.indexOf('\nendstream', m.index));
   expect(Number(m[1])).toBe(data.length);
-  expect(data).toMatch(/re f\n$/);
+  // With a wrong /Length the reading keeps the end of line before `endstream` as data.
+  expect(data).toMatch(/re f\n\n$/);
 });
 
 test('the full form writes the members of object streams as objects of their own, and no object or cross-reference stream', async () => {
@@ -172,7 +173,7 @@ test('the full form writes the members of object streams as objects of their own
   const plan: UpdatePlan = { ...planUpdate(reading.reader, findCatalogRef(reading.reader), 1, true) };
   const out = await drive(writeUpdate(reading.reader, plan, [one(plan.firstNew)], undefined, reading.reader.work), reading.reader.work);
   const tail = appended(out, input);
-  expect(tail).toMatch(/\n1 0 obj\n<<\/Type\/Catalog/);
+  expect(tail).toMatch(/(?:^|\n)1 0 obj\n<<\/Type\/Catalog/);
   expect(tail).not.toContain('/ObjStm');
   expect(tail.match(/\/Type\/XRef/g)).toHaveLength(1); // the section's own stream only
   expect((await open(out)).pageCount).toBe(2);
@@ -193,7 +194,7 @@ test('new objects keep their generation; strings are written as hex; references 
   const page: Maker = () => ({ num: 3, gen: 0, value: new PdfDict([['Type', new PdfName('Page')], ['Parent', new PdfRef(2, 0)], ['T', new PdfString(() => new Uint8Array([0x41, 0x28]), undefined, 2)]]) });
   const { out } = await appendWith(input, [page, one]);
   const tail = appended(out, input);
-  expect(tail).toMatch(/\n3 0 obj\n<<\/Type\/Page\/Parent 2 0 R\/T<4128>>>/);
+  expect(tail).toMatch(/(?:^|\n)3 0 obj\n<<\/Type\/Page\/Parent 2 0 R\/T<4128>>>/);
   expect(listedNumbers(tail)[0]).toBe(3);
 });
 
