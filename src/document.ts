@@ -13,7 +13,7 @@ import { pdfaClaim } from './pdfa.ts';
 import { Reader, type Definition } from './reader.ts';
 import type { EmbeddedFiles, InfoField, Inspection, Metadata, PageSize } from './types.ts';
 import { isName, PdfDict, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
-import { stringBytesSteps, textOf } from './text.ts';
+import { pdfDocText, stringBytesSteps, textOf } from './text.ts';
 import type { Work } from './work.ts';
 import { eInvoiceClaim } from './xmp.ts';
 
@@ -151,7 +151,7 @@ export function* readPages(
 
 // ---- metadata ----
 
-/** The document information dictionary's fields; each string's bytes are decoded and decrypted in steps. */
+/** The document information dictionary's fields; each string's bytes are decoded, decrypted and turned into text in steps. */
 function* readInfo(reader: Reader): Generator<void, { fields: InfoField[]; custom: number; values: Metadata['info'] }, void> {
   const { value: info, definition } = reader.resolveWithDefinition(reader.trailer.Info);
   const out: { fields: InfoField[]; custom: number; values: Metadata['info'] } = { fields: [], custom: 0, values: {} };
@@ -164,7 +164,7 @@ function* readInfo(reader: Reader): Generator<void, { fields: InfoField[]; custo
     out.fields.push(field);
     if (value instanceof PdfName) out.values[field] = value.name;
     else if (value instanceof PdfString) {
-      out.values[field] = textOf(yield* stringBytesSteps(reader, value, own ?? definition));
+      out.values[field] = yield* textOfSteps(yield* stringBytesSteps(reader, value, own ?? definition), reader.work);
     }
   }
   for (const k of keys) if (!(INFO_FIELDS as string[]).includes(k)) out.custom += 1;
@@ -188,8 +188,29 @@ function* readXmp(reader: Reader, catalog: PdfDict): Generator<void, { text: str
   return { text: yield* xmpText(bytes, reader.work), bytes };
 }
 
-/** Bytes of an XMP packet turned into text between two steps. */
+/** Bytes of an XMP packet, or of a document information string, turned into text between two steps. */
 const XMP_STEP = 1 << 20;
+
+/**
+ * `textOf(b)`, in steps: a string longer than XMP_STEP bytes is turned into text in parts of XMP_STEP bytes, with a
+ * checkpoint and a step between two (UTF-8 and UTF-16BE as an XMP packet is; PDFDocEncoding gives one character for
+ * each byte, so each part is mapped on its own). The text is the same as `textOf` gives at once.
+ */
+export function* textOfSteps(b: Uint8Array, work: Work): Generator<void, string, void> {
+  if (b.length <= XMP_STEP) return textOf(b);
+  if (b[0] === 0xfe && b[1] === 0xff) return yield* utf16beSteps(b, work);
+  // (The decoder drops a second byte order mark at the start, as textOf's does.)
+  if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) return yield* decodeSteps('utf-8', b.subarray(3), work);
+  const parts: string[] = [];
+  for (let at = 0; at < b.length; at += XMP_STEP) {
+    if (at > 0) {
+      work.checkpoint();
+      yield;
+    }
+    parts.push(pdfDocText(b.subarray(at, Math.min(b.length, at + XMP_STEP))));
+  }
+  return parts.join('');
+}
 
 /**
  * An XMP packet's bytes as text, as 0.1.0 decoded them: UTF-16BE or UTF-16LE after its byte order mark, else UTF-8
