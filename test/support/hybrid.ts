@@ -3,7 +3,8 @@
 
 // Hybrid-reference files (ISO 32000-1, 7.5.8.4): a cross-reference table for readers of PDF 1.4, whose trailer names
 // a cross-reference stream (/XRefStm) that lists the objects stored in object streams. A reader that knows
-// /XRefStm reads those objects from the stream; one that does not finds them free in the table, or not listed.
+// /XRefStm reads those objects from the stream when the table does not list them; one that does not finds them
+// missing. A free entry for them in the table wins over the stream (in the library, qpdf and pdf.js alike).
 //
 // The document: 1 catalog (an open action and one attachment in the name tree), 2 page tree, 3 page, 12 the
 // attached file's stream; 9 the document information, 10 a JavaScript action, 11 the file specification, all three
@@ -15,7 +16,7 @@ export const HYBRID_TITLE = 'HYBRID-TITLE';
 export const HYBRID_FILE = { name: 'note.txt', content: 'HYBRID-ATTACHMENT' };
 
 export interface HybridOptions {
-  /** How the table lists the objects stored in the object stream: as free entries (as Acrobat writes), or not at all. */
+  /** How the table lists the objects stored in the object stream: not at all, or as free entries (which readers take over the stream). */
   compressed: 'free' | 'absent';
   /** Also list the stored objects in the table, as in use at the offset of the object stream (a table that contradicts the stream). */
   contradict?: boolean;

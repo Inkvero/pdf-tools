@@ -6,7 +6,7 @@
 // by the test encryptor (support/encrypt.ts) and, where qpdf is installed, by qpdf; what the library reads is
 // compared with what qpdf and pdf.js read from the same bytes.
 
-import { inspect, open, readEmbeddedFiles } from '../src/index.ts';
+import { inspect, open } from '../src/index.ts';
 import { doc } from './support/build.ts';
 import { expectActive } from './support/kinds.ts';
 import { expectCode, hasTool, qpdfTransform, runOn } from './support/tools.ts';
@@ -83,7 +83,7 @@ describe.skipIf(!hasTool('qpdf'))('revision 5 against qpdf', () => {
     const pdf = await open(plain);
     expect(pdf.inspect().encrypted).toBeNull();
     expect(pdf.readMetadata().info.Title).toBe('SECRET-TITLE');
-    expect((await readEmbeddedFiles(plain)).files.map((f) => [f.name, f.size])).toEqual([['note.txt', CONTENT.length]]);
+    expect(pdf.readEmbeddedFiles().files.map((f) => [f.name, f.size])).toEqual([['note.txt', CONTENT.length]]);
   });
 
   it('opens files qpdf encrypts with revision 5', async () => {
@@ -114,8 +114,11 @@ describe('revision 5 against pdf.js (legacy build, in Node)', () => {
         const d = await task.promise;
         const { info } = (await d.getMetadata()) as { info: { Title?: string } };
         expect(info.Title).toBe('SECRET-TITLE');
-        const found = (await d.getAttachments()) as Map<string, { filename: string; content: Uint8Array }> | null;
-        const entries = [...(found?.values() ?? [])].map((a) => [a.filename, Buffer.from(a.content).toString('latin1')]);
+        const entries: [string, string][] = [];
+        for (const [id, a] of (await d.getAttachments()) ?? []) {
+          const content = a.content ?? (await d.getAttachmentContent(id));
+          entries.push([a.filename, Buffer.from(content ?? []).toString('latin1')]);
+        }
         expect(entries).toEqual([['note.txt', CONTENT]]);
       } finally {
         await task.destroy();
