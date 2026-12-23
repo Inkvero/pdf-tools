@@ -1,61 +1,55 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Packets for the claim reader's turns: for each loop of the reader that gives the event loop a turn, a packet
-// in which that loop passes over a long stretch of text, and the fewest turns the reading gives for it.
+// Packets for the claim reader's checkpoints: well-formed packets that state a claim, each with one long stretch
+// that one loop of the reading passes (the XML check of xml.ts, or the walk over the tags of xmp.ts), and the fewest
+// checkpoints the reading calls for it.
 
 import { PDFAID } from './claim-packets.ts';
 
 const N = 200_000;
-const BIND = (p: string): string => `xmlns:${p}="${PDFAID}"`;
-const SPACES = ' '.repeat(N);
+const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
+const DC = 'http://purl.org/dc/elements/1.1/';
+/** A packet with `body` in rdf:RDF, `head` before the root. */
+const packet = (body: string, head = ''): string => `${head}<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="${RDF}">${body}</rdf:RDF></x:xmpmeta>`;
+const CLAIM = `<rdf:Description rdf:about="" xmlns:pdfaid="${PDFAID}" pdfaid:part="2"/>`;
+/** A description about the document with `attrs` and `inner`, before the claim. */
+const beside = (attrs: string, inner: string): string => packet(`<rdf:Description rdf:about="" xmlns:dc="${DC}"${attrs}>${inner}</rdf:Description>${CLAIM}`);
+/** `unit` repeated to fill about N characters. */
+const fill = (unit: string): string => unit.repeat(Math.floor(N / unit.length));
 
 export interface Shape {
   name: string;
   text: string;
-  /** The fewest turns the reading gives: nine tenths of what it gives with every turn in place (a place left out gives fewer, by a stretch of the text each time the loop passes it). */
-  turns: number;
+  /** The fewest checkpoints the reading calls for the shape. */
+  checks: number;
 }
 
-/** A chain of prefixes `a`, `aa`, ... one inside the next, so that the walk back from a colon passes a node at every character. */
-const chain = (length: number): string => Array.from({ length }, (_, i) => BIND('a'.repeat(i + 1))).join(' ');
-const LONG = 'q'.repeat(N);
-
-// Each floor is derived from the size of the packet (N = 200 000 characters) and the stretch the reading gives a turn
-// after (1 024 characters), not copied from a run. A loop that passes L characters gives about floor(L / 1 024) turns
-// (floor(199 999 / 1 024) = 195), and one more where the search for the end of the stretch reaches the end of the text.
-// The floor is nine tenths of the turns the reading gives, rounded down (a loop whose turn is left out gives a stretch
-// of the text fewer for each pass, which is far below nine tenths); where nine tenths would not separate a left-out
-// turn from the reading as it stands (the first case), the floor is the count itself.
+// Each floor is derived from the work the reading charges (src/scan.ts) and where it asks for a checkpoint, not
+// copied from a run. A checkpoint comes once STEP = 16 384 units have been charged since the last one, and only
+// where a loop asks for it; the stretch is N = 200 000 characters (199 950 to 200 000 where a unit is repeated).
+//  - BASE = 3, every packet: the XML check first passes the text in chunks of 65 536 characters, asking for a
+//    checkpoint before each and charging two units a character; the packets are longer than three chunks, so the
+//    four asks after the first each find more than STEP charged: 4 - 1 = 3.
+//  - A stretch one search or one run passes in a single charge (a comment, a processing instruction, white space
+//    outside the root) gives no more than these, whatever its length: BASE.
+//  - A long text or attribute value: the check passes it in runs of at most 16 384 characters (PLAIN_RUN in
+//    xml.ts), each charging one unit a character and more, with an ask between two runs: floor(N / 16 384) - 1 = 11
+//    more checkpoints, the first ask finding perhaps less than STEP. The walk takes the value in one step. So
+//    BASE + 11 = 14. The same for a text of references, each read with an ask before it.
+//  - Many elements: the check and the walk each ask for a checkpoint at every tag and charge at least one unit for
+//    every character, so each calls at least floor(N / 16 384) - 2 = 10 checkpoints over the stretch (one STEP lost
+//    at each end); BASE + 2 * 10 = 23.
+const BASE = 3;
+const RUNS = Math.floor(N / 16_384) - 1;
+const TAGS = 2 * (Math.floor(N / 16_384) - 2);
 export const SHAPES: Shape[] = [
-  // The reading gives 2 turns (the two loops that pass the 200 000 characters after the binding give one at the end
-  // each; the stretch itself is skipped in one step), 0.9 * 2 rounds down to 1, which a deleted turn would still meet:
-  // the floor is 2.
-  { name: 'text without a colon after a binding', text: `${BIND('id')} ${'z'.repeat(N)}`, turns: 2 },
-  // 196 = 195 (the name of 199 999 characters, one turn per 1 024) + 1 (the search to the end of the text);
-  // floor(0.9 * 196) = 176. This case, not the chain below, catches a deleted turn in the loop over the name.
-  { name: 'a binding whose name is long', text: `xmlns:${'a'.repeat(N)}`, turns: 176 },
-  // 196 = 195 + 1 as above; floor(0.9 * 196) = 176.
-  { name: 'a binding with white space before the equals sign', text: `xmlns:a${SPACES}`, turns: 176 },
-  // 196 = 195 + 1 as above; floor(0.9 * 196) = 176.
-  { name: 'a binding with white space after the equals sign', text: `xmlns:a=${SPACES}`, turns: 176 },
-  // 394 = 2 * 197: the name of 200 000 characters is passed twice (in the binding, then in the property), each pass
-  // 195 turns + 2 for the ends; floor(0.9 * 394) = 354.
-  { name: 'a long prefix, and a property of it', text: `xmlns:${LONG}="${PDFAID}" ${LONG}:part="1"`, turns: 354 },
-  // 4 821 = 2 232 (the passes over the 1 200 bindings) + 2 589 (the passes over the 1 000 properties); the name loop
-  // is no longer the one this case relies on: a deleted turn in it takes about 20 turns here, below the margin of a
-  // tenth, so the case of the long name above carries that turn. floor(0.9 * 4 821) = 4 338.
-  { name: 'many prefixes, one inside the next, and many properties of the longest', text: `${chain(1_200)} ${`${'a'.repeat(1_200)}:part="1" `.repeat(1_000)}`, turns: 4338 },
-  // 197 = 1 + 196: one turn at the property, then 195 + 1 for the white space of 200 000 characters;
-  // floor(0.9 * 197) = 177.
-  { name: 'a property with white space before the equals sign', text: `${BIND('id')} id:part${SPACES}="1"`, turns: 177 },
-  // 197 = 1 + 196 as above; floor(0.9 * 197) = 177.
-  { name: 'a property with white space after the equals sign', text: `${BIND('id')} id:part=${SPACES}"1"`, turns: 177 },
-  // 197 = 1 + 196 as above, for the value of 200 000 characters; floor(0.9 * 197) = 177.
-  { name: 'a property whose value is long', text: `${BIND('id')} id:part="${'1'.repeat(N)}"`, turns: 177 },
-  // 197 = 1 + 196 as above, for the text of the element; floor(0.9 * 197) = 177.
-  { name: 'an element whose value is long', text: `${BIND('id')}<id:part>${'1'.repeat(N)}</id:part>`, turns: 177 },
-  // 390 = 2 * 195: the run of 200 000 colons is passed by the loop for the bindings, then by the loop for the
-  // properties, 195 turns each; floor(0.9 * 390) = 351. With either loop's turn left out the reading gives 195.
-  { name: 'a run of colons after a binding', text: `${BIND('id')} ${':'.repeat(N)}`, turns: 351 },
+  { name: 'a long comment before the root', text: packet(CLAIM, `<!--${'c'.repeat(N)}-->`), checks: BASE },
+  { name: 'a long processing instruction before the root', text: packet(CLAIM, `<?p ${'c'.repeat(N)}?>`), checks: BASE },
+  { name: 'white space before the root', text: packet(CLAIM, ' '.repeat(N)), checks: BASE },
+  { name: 'a property whose text is long', text: beside('', `<dc:source>${'v'.repeat(N)}</dc:source>`), checks: BASE + RUNS },
+  { name: 'a property whose text is references', text: beside('', `<dc:source>${fill('&amp;')}</dc:source>`), checks: BASE + RUNS },
+  { name: 'a property attribute whose value is long', text: beside(` dc:source="${'v'.repeat(N)}"`, ''), checks: BASE + RUNS },
+  { name: 'many property elements', text: beside('', fill('<dc:source>v</dc:source>')), checks: BASE + TAGS },
+  { name: 'many descriptions that state the claim', text: packet(fill(CLAIM)), checks: BASE + TAGS },
 ];
