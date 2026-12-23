@@ -612,7 +612,7 @@ a page with a `/UserUnit`.
   bottom the last line's baseline sits on the margin and further lines go up the page; at the top the first line's
   ascent touches the margin and further lines go down. So a stamp of `n` lines at size `s` takes
   `s × (A + D) + 1.2 × s × (n − 1)` points, where `A` and `D` are the font's ascent and descent per point of size
-  (A = {{INTER_ASCENT}}, D = {{INTER_DESCENT}}): a two-line stamp at the default 7 points takes {{TWO_LINE_HEIGHT}}
+  (A = 0.969, D = 0.241): a two-line stamp at the default 7 points takes 16.87
   points. At the bottom the last line's descent may reach below the margin, but never below the page.
 - **Shrinking.** When the text does not fit in 3 lines at `size`, the size is lowered in steps of 0.25 point down to
   4 points, to the largest size at which the whole text fits. When it does not fit even at 4 points, words are broken
