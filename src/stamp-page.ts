@@ -55,7 +55,9 @@ export function* collectPages(reader: Reader, catalog: PdfDict, work: Work): Gen
     }
     // A stream among /Kids (an image, say) is no page to any reader: written again as a page, it would lose its data.
     if (leaf.node.stream) continue;
-    checkResources(reader, leaf, i + 1);
+    // What the page inherits, found here in steps: a deep tree is walked up once per key, and later look-ups are kept.
+    for (const key of INHERITED_KEYS) yield* checks.inherit(leaf, key);
+    yield* checks.checkResources(leaf, i + 1);
     if (leaf.via instanceof PdfRef) {
       // A page object met again: its paths must agree (the first was checked against its /Parent already).
       const first = seen.get(leaf.via.num);
@@ -200,10 +202,76 @@ class TreeChecks {
       d = up instanceof PdfDict ? up : undefined;
     }
     for (let i = path.length - 1; i >= 0; i -= 1) {
+      if (this.due()) {
+        this.work.checkpoint();
+        yield;
+      }
       memo.set(path[i], end.value === undefined ? NOT_FOUND : { links: end.links + (path.length - i), value: end.value });
     }
     const found = memo.get(dict)!;
     return found.links < MAX_PARENT_CHAIN ? found.value : undefined;
+  }
+
+  /** A page whose /Resources is not a dictionary while a node above has one: readers differ on whether it inherits them. */
+  *checkResources(leaf: PageNode, page: number): Generator<void, void, void> {
+    const own = leaf.node.get('Resources');
+    if (own === undefined || this.reader.resolve(own) instanceof PdfDict) return;
+    const path: PageNode[] = [];
+    let above = false;
+    for (let n = leaf.up; n; n = n.up) {
+      if (this.due()) {
+        this.work.checkpoint();
+        yield;
+      }
+      const known = resourcesAbove.get(n);
+      if (known !== undefined) {
+        above = known;
+        break;
+      }
+      path.push(n);
+      if (this.reader.resolve(n.node.get('Resources')) instanceof PdfDict) {
+        above = true;
+        break;
+      }
+    }
+    for (let i = 0; i < path.length; i += 1) {
+      if (this.due()) {
+        this.work.checkpoint();
+        yield;
+      }
+      resourcesAbove.set(path[i], above);
+    }
+    if (above) throw pageTreeDamaged('resources', page);
+  }
+
+  /** `inherited` in steps: what it finds for the page and each node on the way is kept for later look-ups. */
+  *inherit(page: PageNode, key: string): Generator<void, void, void> {
+    const path: PageNode[] = [];
+    let found: Inherited | null = null;
+    for (let n: PageNode | undefined = page; n; n = n.up) {
+      if (this.due()) {
+        this.work.checkpoint();
+        yield;
+      }
+      const known = inheritedMemo.get(n)?.get(key);
+      if (known !== undefined) {
+        found = known;
+        break;
+      }
+      path.push(n);
+      const value = n.node.get(key);
+      if (value !== undefined && this.reader.resolve(value) !== null) {
+        found = { value, on: n };
+        break;
+      }
+    }
+    for (let i = 0; i < path.length; i += 1) {
+      if (this.due()) {
+        this.work.checkpoint();
+        yield;
+      }
+      keep(path[i], key, found);
+    }
   }
 
   /** Whether two paths to one page object give it the same inherited /MediaBox, /CropBox, /Rotate and /Resources. */
@@ -270,28 +338,6 @@ class TreeChecks {
 /** For each node: whether it or a node above it has a /Resources dictionary. */
 const resourcesAbove = new WeakMap<PageNode, boolean>();
 
-/** A page whose /Resources is not a dictionary while a node above has one: readers differ on whether it inherits them. */
-function checkResources(reader: Reader, leaf: PageNode, page: number): void {
-  const own = leaf.node.get('Resources');
-  if (own === undefined || reader.resolve(own) instanceof PdfDict) return;
-  const path: PageNode[] = [];
-  let above = false;
-  for (let n = leaf.up; n; n = n.up) {
-    const known = resourcesAbove.get(n);
-    if (known !== undefined) {
-      above = known;
-      break;
-    }
-    path.push(n);
-    if (reader.resolve(n.node.get('Resources')) instanceof PdfDict) {
-      above = true;
-      break;
-    }
-  }
-  for (const n of path) resourcesAbove.set(n, above);
-  if (above) throw pageTreeDamaged('resources', page);
-}
-
 interface Inherited {
   value: PdfValue;
   on: PageNode;
@@ -320,15 +366,18 @@ function inherited(reader: Reader, page: PageNode, key: string): Inherited | und
       break;
     }
   }
-  for (const n of path) {
-    let memo = inheritedMemo.get(n);
-    if (!memo) {
-      memo = new Map();
-      inheritedMemo.set(n, memo);
-    }
-    memo.set(key, found);
-  }
+  for (const n of path) keep(n, key, found);
   return found ?? undefined;
+}
+
+/** Keeps what `inherited` found for `key` for a node. */
+function keep(n: PageNode, key: string, found: Inherited | null): void {
+  let memo = inheritedMemo.get(n);
+  if (!memo) {
+    memo = new Map();
+    inheritedMemo.set(n, memo);
+  }
+  memo.set(key, found);
 }
 
 function boxOf(reader: Reader, v: PdfValue | undefined): [number, number, number, number] | undefined {

@@ -6,7 +6,7 @@
 // page reached through many nodes with equal (not shared) large /Resources, pages whose /Parent names another node
 // with an equal large /Resources, pages with /Resources null at the bottom of a deep tree or of a comb, pages written
 // directly after a long run of other /Kids entries, a page with tens of thousands of empty content streams, and a
-// JPEG of many fill bytes. Each would repeat a walk, a comparison or a scan for every page (or run one long scan) if
+// JPEG of 50 MB of fill bytes (the default maxBytes). Each would repeat a walk, a comparison or a scan for every page (or run one long scan) if
 // nothing were kept or counted. Every step is timed on its own; the inputs are made in code.
 
 import { analyse } from '../src/document.ts';
@@ -158,22 +158,28 @@ describe('the page-tree and contents checks of a stamp', () => {
       ['10,000 pages with /Resources null under a chain of 20,000 nodes', deepNullResources(20_000, 10_000)],
       ['a comb of 5,000 pages with /Resources null', combNullResources(5_000)],
       ['10,000 direct pages after 60,000 other /Kids entries', directPagesLongKids(60_000, 10_000)],
-      ['one page with 50,000 empty content streams', manyEmptyStreams(50_000)],
+      ['one page with 95,000 empty content streams', manyEmptyStreams(95_000)],
     ];
     const before = sample();
     const longest = inputs.map(([, input]) => longestSteps(input));
     const factor = slowdown([...before, ...sample()]);
     for (let i = 0; i < inputs.length; i += 1) {
-      expect(longest[i].stamp, `${inputs[i][0]}: the stamp's own steps`).toBeLessThan(allowance(15, factor, 50));
-      expect(longest[i].reading, `${inputs[i][0]}: the reading's steps`).toBeLessThan(50);
+      expect.soft(longest[i].stamp, `${inputs[i][0]}: the stamp's own steps`).toBeLessThan(allowance(15, factor, 50));
+      expect.soft(longest[i].reading, `${inputs[i][0]}: the reading's steps`).toBeLessThan(50);
     }
-    // The shapes that readers read alike are stamped; the page reached through a node with an equal /Resources by
-    // /Parent is too (equal values, not the same object). The /Resources null under no /Resources is stamped.
-    for (const l of longest) expect(l.error).toBeUndefined();
+    // The shapes that readers read alike are stamped, up to the limits on what the stamp writes, which are met after
+    // the checks have run: the pages whose /Parent names a node with an equal /Resources (equal values, not the same
+    // object) each get their own copy of that large /Resources, past maxAddedBytes; the node holding 10,000 direct
+    // pages, each stamped, would have more values than maxObjectValues.
+    const limits: Record<number, string> = { 2: 'maxAddedBytes', 5: 'maxObjectValues' };
+    longest.forEach((l, i) => {
+      if (limits[i]) expect(l.error, inputs[i][0]).toMatchObject({ code: 'LIMIT_EXCEEDED', details: { limit: limits[i] } });
+      else expect(l.error, inputs[i][0]).toBeUndefined();
+    });
   });
 
   it('keeps the steps of reading a JPEG short over a long run of fill bytes', { timeout: 120_000 }, () => {
-    const bytes = new Uint8Array(20_000_000).fill(0xff);
+    const bytes = new Uint8Array(50_000_000).fill(0xff);
     bytes[1] = 0xd8;
     const before = sample();
     const { longestRest, error } = timed(readJpeg(bytes, DEFAULT_IMAGE_LIMITS, new Work({ ...DEFAULT_LIMITS, timeoutMs: DEFAULT_IMAGE_LIMITS.timeoutMs }, undefined)), 0);
