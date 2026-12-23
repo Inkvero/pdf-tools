@@ -111,6 +111,19 @@ test('imageToPdf: each argument out of range is INVALID_ARGUMENT with the path a
     [[], 'options'],
   ];
   for (const [o, path] of cases) expect((await expectCode(imageToPdf(image, o as ImageToPdfOptions), 'INVALID_ARGUMENT')).details.path, JSON.stringify(o)).toBe(path);
+  // A margin that leaves no room on the page: twice the margin at or above the width or the height.
+  for (const o of [
+    { page: [72, 72] },
+    { page: [72, 72], margin: 100 },
+    { page: [72, 500], margin: 36 },
+    { page: [500, 72], margin: 36 },
+    { page: [200, 300], margin: 100 },
+    { page: [300, 200], margin: 100 },
+    { page: [287, 1000], margin: 144 },
+  ] as ImageToPdfOptions[]) {
+    expect((await expectCode(imageToPdf(image, o), 'INVALID_ARGUMENT')).details, JSON.stringify(o)).toEqual({ path: 'options.margin' });
+  }
+  for (const o of [{ page: [73, 73] }, { page: [201, 300], margin: 100 }, { page: [289, 1000], margin: 144 }] as ImageToPdfOptions[]) expect((await imageToPdf(image, o)).length, JSON.stringify(o)).toBeGreaterThan(0);
   expect((await expectCode(imageToPdf([1, 2] as unknown as Uint8Array), 'INVALID_ARGUMENT')).details.path).toBe('bytes');
   const big = await expectCode(imageToPdf(image, { limits: { maxBytes: image.length - 1 } }), 'LIMIT_EXCEEDED');
   expect(big.details).toEqual({ limit: 'maxBytes', value: image.length - 1 });

@@ -410,6 +410,8 @@ export function readImageArguments(bytes: unknown, options: unknown): ImageSnaps
   }
   const marginIn = read('options.margin', () => o.margin);
   const margin = marginIn === undefined ? DEFAULT_IMAGE_MARGIN : numberIn('options.margin', marginIn, 0, 144);
+  // The margins must leave room on the page: twice the margin below both the width and the height.
+  if (2 * margin >= Math.min(page[0], page[1])) throw invalid('options.margin', 'must leave room on the page: twice the margin must be less than its width and its height');
   const limits: ImageLimits = { ...DEFAULT_IMAGE_LIMITS };
   readLimitValues(read('options.limits', () => o.limits), [DEFAULT_IMAGE_LIMITS], (key, limit) => {
     limits[key as keyof ImageLimits] = limit;
