@@ -644,7 +644,9 @@ a page with a `/UserUnit`.
 - **Active content.** Scripts, forms, links and layers are kept as they are. `report.activeContent` lists the kinds
   found, as `inspect` counts them.
 - **No background.** The stamp is drawn without a box behind it, over whatever is at that place on the page, and an
-  annotation drawn over that place (a form field, for example) can cover it.
+  annotation drawn over that place (a form field, for example) can cover it. Where the page's own text lies under the stamp (a page
+  number near the edge, for example), a reader that orders the extracted text by position may interleave the two
+  or set part of the stamp on another line.
 - **Readers that stop early.** The stamp is drawn after the page's own content. A reader that stops reading a page
   at an error in that content (an image it cannot decode, for example) does not reach the stamp on that page, as it
   does not reach the rest of the page's own content.
@@ -710,11 +712,12 @@ Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIM
   - `'a page reached through two paths that give it different inherited attributes'`: one page object listed in
     the `/Kids` of two nodes whose inherited `/MediaBox`, `/CropBox`, `/Rotate` or `/Resources` differ. With the
     same inherited values along both paths, the page is stamped (and counts twice in `report.pages`).
-  - `'a page whose /Parent leads to other inherited attributes than the nodes that list it'`: a `/Parent` that
-    names another node than the one listing the page, is written as a dictionary, or leads on from the root of the
-    tree, where following it gives another inherited `/MediaBox`, `/CropBox`, `/Rotate` or `/Resources` than the
-    nodes whose `/Kids` reach the page. Readers that inherit through `/Parent` and readers that inherit through
-    `/Kids` show such a page differently. A `/Parent` that leads to no such value is not refused.
+  - `'a page whose /Parent leads to other inherited attributes than the nodes that list it'`: following the
+    `/Parent` links up from the page finds a `/MediaBox`, `/CropBox`, `/Rotate` or `/Resources` that differs from
+    the one inherited through the nodes whose `/Kids` reach the page (a `/Parent` that names another node, one
+    written as a dictionary, a root of the tree with a `/Parent`). Readers that inherit through `/Parent` and
+    readers that inherit through `/Kids` show such a page differently. A `/Parent` that is not the listing node but
+    leads to no such value, or to the same values, is not refused.
   - `'a page whose /Resources is not a dictionary while a node above it has one'`: `/Resources` null, a number or
     another value that is not a dictionary on the page, with a dictionary on a node above. Some readers take the
     node's resources and some take none.
