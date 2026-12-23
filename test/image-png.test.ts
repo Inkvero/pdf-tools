@@ -66,7 +66,9 @@ test('every colour type and depth, interlaced or not, is drawn as the image deco
     for (const depth of depths) {
       for (const interlace of [false, true]) {
         for (const trns of type === 4 || type === 6 ? [false] : [false, true]) {
-          const o: PngOptions = { type, depth, interlace, trns, w: 37, h: 23 };
+          // Large enough that Poppler's drawing of an image one device pixel wider than it lands (which moves a
+          // 37-pixel image's mean by up to 3.7 levels) stays well under the bar.
+          const o: PngOptions = { type, depth, interlace, trns, w: 111, h: 69 };
           expect(await worstDifference(png(o), o.w, o.h), JSON.stringify(o)).toBeLessThanOrEqual(2);
         }
       }
