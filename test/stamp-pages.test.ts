@@ -338,7 +338,7 @@ test('the contents walk: the q opened before, what closes after', async () => {
   expect(e.message).toMatch(/cannot be ended/);
 });
 
-describe('the contents walk reads words as every reader does', () => {
+describe('the contents walk reads words and marked content as every reader does', () => {
   /** One page with `content`, and `catalog` and `resources` added to its catalog and its resources. */
   const page = (content: string, catalog = '', resources = '', extra: { num: number; body: string }[] = []): Uint8Array =>
     buildPdf({
@@ -363,6 +363,28 @@ describe('the contents walk reads words as every reader does', () => {
     expect(await wrapOf(page('q .5BT /F1 1 Tf ET 1.5Q\n'))).toEqual(['\nq\n', '\nQ\n']);
     // A word that only starts like a number, or a name, is no operator.
     expect(await wrapOf(page('q /1q 10 10 50 50 re f Q\n'))).toEqual(['\nq\n', '\nQ\n']);
+  });
+
+  test('marked content left open is closed before the stamp, so optional content cannot hide it', async () => {
+    expect(await wrapOf(page('/Span BMC /P << /MCID 0 >> BDC 1 0 0 rg 10 10 50 50 re f EMC\n'))).toEqual(['\nq\n', '\nEMC\nQ\n']);
+    expect(await wrapOf(page('q BT /Span BMC\n'))).toEqual(['\nq\n', '\nET\nEMC\nQ Q\n']);
+    // An EMC with nothing open is ignored by readers, and closes nothing here.
+    expect(await wrapOf(page('EMC /Span BMC EMC EMC\n'))).toEqual(['\nq\n', '\nQ\n']);
+    // Inside an array or an inline image's dictionary, BMC is no operator.
+    expect(await wrapOf(page('[ /Span BMC ] pop\n'))).toEqual(['\nq\n', '\nQ\n']);
+
+    // A page whose content leaves a sequence of an optional content group open, the group off: the stamp is drawn.
+    const input = page(
+      '/OC /oc1 BDC 0 0 1 rg 300 300 50 50 re f\n',
+      '/OCProperties << /OCGs [5 0 R] /D << /OFF [5 0 R] >> >>',
+      '/Properties << /oc1 5 0 R >>',
+      [{ num: 5, body: '<< /Type /OCG /Name (Hidden) >>' }],
+    );
+    const { bytes } = await stamp(input, { text: 'MMMMMMMMMM', size: 12 });
+    for (const tool of availableReaders().filter((t) => t !== 'pdfjs')) {
+      // The stamp's line: 24 points from the left, its baseline 12 points above the bottom of the 842-point page.
+      expect(darkPixels(await render(tool, bytes, 0), 24, 842 - 12 - 10, 24 + 90, 842 - 12), tool).toBeGreaterThan(50);
+    }
   });
 });
 

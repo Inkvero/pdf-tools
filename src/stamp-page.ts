@@ -411,6 +411,8 @@ export interface ContentsWrap {
   open: number;
   /** Whether the contents end inside a text object (BT without ET). */
   inText: boolean;
+  /** The marked-content sequences (BMC, BDC) still open at the end: closed before the stamp, so none can hide it. */
+  marked: number;
 }
 
 /** The most `q` opened before a page's contents, and the most left open after them; contents that need more are `DAMAGED`. */
@@ -434,6 +436,7 @@ export function* walkContents(reader: Reader, page: StampPage, work: Work): Gene
   let depth = 0;
   let lowest = 0;
   let inText = false;
+  let marked = 0;
   // Lexical state carried from one stream to the next.
   let mode: LexMode = 'normal';
   let parens = 0;
@@ -466,6 +469,8 @@ export function* walkContents(reader: Reader, page: StampPage, work: Work): Gene
       if (depth < lowest) lowest = depth;
     } else if (word === 'BT') inText = true;
     else if (word === 'ET') inText = false;
+    else if (word === 'BMC' || word === 'BDC') marked += 1;
+    else if (word === 'EMC' && marked > 0) marked -= 1; // an EMC with nothing open: readers ignore it
     else if (word === 'BI') imageDict = true;
   };
   const endToken = (): void => {
@@ -587,7 +592,8 @@ export function* walkContents(reader: Reader, page: StampPage, work: Work): Gene
   if (mode !== 'normal' || nesting > 0 || imageDict) throw damaged('page contents that cannot be ended');
   const extra = -lowest;
   if (extra > MAX_WRAP || depth > MAX_WRAP) throw damaged('page contents that leave more graphics states unbalanced than can be wrapped');
-  return { extra, open: depth, inText };
+  if (marked > MAX_WRAP) throw damaged('page contents that leave more graphics states unbalanced than can be wrapped');
+  return { extra, open: depth, inText, marked };
 }
 
 // ---- where an inline image ends ------------------------------------------------------------------------------
@@ -776,7 +782,7 @@ export const openStream = (wrap: ContentsWrap): string => `\n${Array.from({ leng
 
 /** The text of the stream after a page's contents: ends an open text object, closes every `q` still open. */
 export const closeStream = (wrap: ContentsWrap): string =>
-  `\n${wrap.inText ? 'ET\n' : ''}${Array.from({ length: 1 + wrap.extra + wrap.open }, () => 'Q').join(' ')}\n`;
+  `\n${wrap.inText ? 'ET\n' : ''}${wrap.marked > 0 ? `${Array.from({ length: wrap.marked }, () => 'EMC').join(' ')}\n` : ''}${Array.from({ length: 1 + wrap.extra + wrap.open }, () => 'Q').join(' ')}\n`;
 
 // ---- the new version of a page ----------------------------------------------------------------------------------
 
