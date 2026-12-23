@@ -588,8 +588,9 @@ it).
   `/Contents` (absent, or `null`) gets the stamp alone; a page whose `/Contents` is an empty array, or names no
   stream, keeps it and is wrapped as any other. The wrapping keeps the stamp independent of the state the page's own
   content leaves behind: a page whose content ends with more `Q` than it has `q` before them gets that many more `q`
-  before it, and a page whose content leaves `q` open gets that many more `Q` after it, up to 1,024 either way. A page
-  that needs more, and a page whose content ends inside a string, an array, a dictionary or an inline image, is
+  before it, and a page whose content leaves `q` open gets that many more `Q` after it, up to 1,024 either way. A
+  number written against an operator (`1q`) counts as the number and the operator, as readers read it. A page that
+  needs more, and a page whose content ends inside a string, an array, a dictionary or an inline image, is
   `DAMAGED`. So is a page with an inline image whose end the readers find in different places, since they then
   count the `q` and `Q` after it differently: pdf.js ends the data at the filter's end mark (`/ASCIIHexDecode`,
   `/ASCII85Decode`) or else at the first `EI` followed by white space and an operator, poppler and MuPDF after the

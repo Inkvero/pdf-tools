@@ -475,7 +475,11 @@ export function* walkContents(reader: Reader, page: StampPage, work: Work): Gene
       if (longWord || !(/^[+\-.\d/]/.test(token) || token === 'true' || token === 'false' || token === 'null' || OPERATORS.has(token))) throw damaged(INLINE_IMAGE_END);
     }
     if (imageDict) imageWords.push(token);
-    if (!/^[+\-.\d]/.test(token)) operator(token);
+    // A number ends at its first byte that cannot continue it, as every reader reads it: "1q" is 1 and q.
+    const n = /^[+\-.\d]/.test(token) ? numberLength(token) : 0;
+    if (n > 0 && n < token.length) {
+      if (!/^[+\-.\d]/.test(token.slice(n))) operator(token.slice(n));
+    } else if (n === 0 && !/^[+\-.\d]/.test(token)) operator(token);
     token = '';
     longWord = false;
   };
@@ -738,6 +742,25 @@ function resourceComponents(reader: Reader, space: PdfValue): number | undefined
     return n === 1 || n === 3 || n === 4 ? n : undefined;
   }
   return DEVICE_COMPONENTS[family.name];
+}
+
+/**
+ * The length of the number a word starts with, as readers read it: an optional sign (pdf.js also takes a second
+ * minus), digits and points; 0 when no digit follows, which is no number (and not split).
+ */
+function numberLength(word: string): number {
+  let i = 0;
+  if (word[i] === '-') {
+    i += 1;
+    if (word[i] === '-') i += 1;
+  } else if (word[i] === '+') i += 1;
+  let digits = 0;
+  for (; i < word.length; i += 1) {
+    const c = word.charCodeAt(i);
+    if (c >= 0x30 && c <= 0x39) digits += 1;
+    else if (c !== 0x2e) break;
+  }
+  return digits > 0 ? i : 0;
 }
 
 /** The content streams of /Contents, in order: a reference that resolves to an array is replaced by its elements. */
