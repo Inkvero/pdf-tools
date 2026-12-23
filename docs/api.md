@@ -23,7 +23,7 @@ problem.
   - `signal?: AbortSignal`: stops the call with `ABORTED`. An already aborted signal rejects at once. After `abort()`
     runs, the call rejects with `ABORTED` and never resolves with data. The library gives the event loop a turn at
     least every few milliseconds of work and once more before it resolves. A few single steps run to their end between
-    two turns (the first reading of the input, zlib's native inflation, turning a large metadata packet into text); `SECURITY.md`
+    two turns (the first reading of the input, zlib's native inflation, the scan of a long string, name or number); `SECURITY.md`
     lists them with their measured lengths. An abort sent by a timer or an event during
     the call takes effect within one step of being due; an abort sent after that last turn comes after the call has
     resolved. Not promised: honouring an abort the host meant earlier by its own clock but whose `abort()` has not run.
@@ -232,9 +232,11 @@ input itself too. That copy can be larger than the input (its strings are writte
 back is within the limit. The default limits (inputs of at most 20 MB, a merged file of 500 MB) cannot reach this.
 
 **Time.** Each input is read and copied in short steps, with the event loop given a turn at least every few
-milliseconds; each loop over an input's objects and over the merged file checks the time limit and the abort
-signal. An input that fails or is stopped part way leaves nothing behind. After `abort()` runs, the call rejects
-with `ABORTED` and never resolves with data.
+milliseconds, but for the single steps `SECURITY.md` lists (zlib's inflation of one stream, such as a PDF/A profile,
+among them) and for taking in an input once it is copied, which runs at once after the add's last check (at most
+38 ms at the default limits); each loop over an input's objects and over the merged file checks the time limit
+and the abort signal. An input that fails or is stopped part way leaves nothing behind. After `abort()` runs, the call
+rejects with `ABORTED` and never resolves with data.
 
 ### The accepted form
 
@@ -528,7 +530,9 @@ interface Merger {
 - **Limits.** Those of `MergeLimits` count the inputs present: `maxInputs` the inputs the merger holds at once, the
   others the file as it would be with the input being added. Taking an input out makes room again.
 - **Time.** Each add and the finish work in short steps, as `merge` does. `remove` runs at once; its work is bounded
-  by the objects of the input and of a few others, not by the whole file.
+  by the objects of the input and of a few others, and a short look at each input present (inputs that have the same
+  `/Lang` or output condition hold one string for it, so these compare at once however long they are), not by the
+  whole file.
 
 `merge(inputs, options)` with two inputs or more gives the bytes, the claim and the report of a merger given the same
 inputs in order and finished.

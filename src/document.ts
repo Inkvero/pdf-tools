@@ -13,7 +13,7 @@ import { pdfaClaim } from './pdfa.ts';
 import { Reader, type Definition } from './reader.ts';
 import type { EmbeddedFiles, InfoField, Inspection, Metadata, PageSize } from './types.ts';
 import { isName, PdfDict, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
-import { stringBytes, textOf } from './text.ts';
+import { pdfDocText, stringBytesSteps, textOf } from './text.ts';
 import type { Work } from './work.ts';
 import { eInvoiceClaim } from './xmp.ts';
 
@@ -151,7 +151,8 @@ export function* readPages(
 
 // ---- metadata ----
 
-function readInfo(reader: Reader): { fields: InfoField[]; custom: number; values: Metadata['info'] } {
+/** The document information dictionary's fields; each string's bytes are decoded, decrypted and turned into text in steps. */
+function* readInfo(reader: Reader): Generator<void, { fields: InfoField[]; custom: number; values: Metadata['info'] }, void> {
   const { value: info, definition } = reader.resolveWithDefinition(reader.trailer.Info);
   const out: { fields: InfoField[]; custom: number; values: Metadata['info'] } = { fields: [], custom: 0, values: {} };
   if (!(info instanceof PdfDict)) return out;
@@ -163,7 +164,7 @@ function readInfo(reader: Reader): { fields: InfoField[]; custom: number; values
     out.fields.push(field);
     if (value instanceof PdfName) out.values[field] = value.name;
     else if (value instanceof PdfString) {
-      out.values[field] = textOf(stringBytes(reader, value, own ?? definition));
+      out.values[field] = yield* textOfSteps(yield* stringBytesSteps(reader, value, own ?? definition), reader.work);
     }
   }
   for (const k of keys) if (!(INFO_FIELDS as string[]).includes(k)) out.custom += 1;
@@ -184,9 +185,80 @@ function* readXmp(reader: Reader, catalog: PdfDict): Generator<void, { text: str
     reader.repaired = true;
     return null;
   }
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) return { text: textOf(bytes), bytes };
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return { text: new TextDecoder('utf-16le').decode(bytes.subarray(2)), bytes };
-  return { text: new TextDecoder('utf-8').decode(bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? bytes.subarray(3) : bytes), bytes };
+  return { text: yield* xmpText(bytes, reader.work), bytes };
+}
+
+/** Bytes of an XMP packet, or of a document information string, turned into text between two steps. */
+const XMP_STEP = 1 << 20;
+
+/**
+ * `textOf(b)`, in steps: a string longer than XMP_STEP bytes is turned into text in parts of XMP_STEP bytes, with a
+ * checkpoint and a step between two (UTF-8 and UTF-16BE as an XMP packet is; PDFDocEncoding gives one character for
+ * each byte, so each part is mapped on its own). The text is the same as `textOf` gives at once.
+ */
+export function* textOfSteps(b: Uint8Array, work: Work): Generator<void, string, void> {
+  if (b.length <= XMP_STEP) return textOf(b);
+  if (b[0] === 0xfe && b[1] === 0xff) return yield* utf16beSteps(b, work);
+  // (The decoder drops a second byte order mark at the start, as textOf's does.)
+  if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) return yield* decodeSteps('utf-8', b.subarray(3), work);
+  const parts: string[] = [];
+  for (let at = 0; at < b.length; at += XMP_STEP) {
+    if (at > 0) {
+      work.checkpoint();
+      yield;
+    }
+    parts.push(pdfDocText(b.subarray(at, Math.min(b.length, at + XMP_STEP))));
+  }
+  return parts.join('');
+}
+
+/**
+ * An XMP packet's bytes as text, as 0.1.0 decoded them: UTF-16BE or UTF-16LE after its byte order mark, else UTF-8
+ * (after a UTF-8 byte order mark, if there is one). A packet longer than XMP_STEP bytes is decoded in parts of
+ * XMP_STEP bytes, with a checkpoint and a step between two; the text is the same as decoded at once.
+ */
+export function* xmpText(bytes: Uint8Array, work: Work): Generator<void, string, void> {
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return yield* utf16beSteps(bytes, work);
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return yield* decodeSteps('utf-16le', bytes.subarray(2), work);
+  return yield* decodeSteps('utf-8', bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? bytes.subarray(3) : bytes, work);
+}
+
+/**
+ * `new TextDecoder(label).decode(b)`, in steps: the decoder's stream mode keeps a character cut at the edge of a part
+ * for the next, and the last call ends the stream, so the text is the same.
+ */
+function* decodeSteps(label: 'utf-8' | 'utf-16le', b: Uint8Array, work: Work): Generator<void, string, void> {
+  if (b.length <= XMP_STEP) return new TextDecoder(label).decode(b);
+  const decoder = new TextDecoder(label);
+  const parts: string[] = [];
+  for (let at = 0; at < b.length; at += XMP_STEP) {
+    if (at > 0) {
+      work.checkpoint();
+      yield;
+    }
+    parts.push(decoder.decode(b.subarray(at, Math.min(b.length, at + XMP_STEP)), { stream: true }));
+  }
+  parts.push(decoder.decode());
+  return parts.join('');
+}
+
+/** `textOf(b)` of UTF-16BE bytes after their byte order mark, in steps of whole code units (XMP_STEP is even). */
+function* utf16beSteps(b: Uint8Array, work: Work): Generator<void, string, void> {
+  if (b.length <= XMP_STEP) return textOf(b);
+  // (An odd last byte is dropped, as textOf drops it.)
+  const units = (b.length - 2) & ~1;
+  const parts: string[] = [];
+  for (let at = 0; at < units; at += XMP_STEP) {
+    if (at > 0) {
+      work.checkpoint();
+      yield;
+    }
+    const n = Math.min(units - at, XMP_STEP);
+    const le = Buffer.allocUnsafe(n);
+    le.set(b.subarray(2 + at, 2 + at + n));
+    parts.push(le.swap16().toString('utf16le'));
+  }
+  return parts.join('');
 }
 
 // ---- the whole analysis ----
@@ -275,13 +347,13 @@ export interface Reading {
 export function* analyse(snapshot: OptionsSnapshot, work: Work, reading?: Partial<Reading>): Generator<void, Analysis, void> {
   const { reader, version: headerVersion } = yield* readStructure(snapshot.bytes, work);
   // Encryption, before any object stream is read.
-  const encrypted = reader.openEncryption(snapshot.password);
+  const encrypted = yield* reader.openEncryption(snapshot.password);
   // 3. Object streams.
   yield* reader.readObjectStreams();
 
   const catalog = findCatalog(reader);
   const { sizes: pageSizes } = yield* readPages(reader, catalog);
-  const info = readInfo(reader);
+  const info = yield* readInfo(reader);
   const packet = yield* readXmp(reader, catalog);
   const xmp = packet?.text ?? null;
   const counted = new Set<string>();

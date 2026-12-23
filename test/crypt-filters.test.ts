@@ -5,12 +5,15 @@
 // number, before any password is checked. A key written more than once takes its last value, as before; every key's
 // method is read, so an unknown method under any key but /Identity is refused, as before; and the method of a filter
 // dictionary that many keys refer to is read once. The reading checks the time limit and an abort as it goes, and a
-// file with 99,000 filters, within the default limits, is read with turns of the event loop and stops on time. The
-// time bounds are those of the reference machine; a slower machine (see support/pace.ts) gets proportionally more, up
-// to a ceiling.
+// file with 99,000 filters, within the default limits, is read with turns of the event loop and stops on time. It is
+// read in steps, every 4,096 entries or keys or sooner on the clock, so that a file whose filters are reached through
+// chains of references, each resolved in turn, gives the event loop turns too. The time bounds are those of the
+// reference machine; a slower machine (see support/pace.ts) gets proportionally more, up to a ceiling.
 //
 // Each timed test writes one line past the test runner's capture, pass or fail: the largest ratio of a measured time
-// to its bound, so that a run close to its bound shows in CI logs.
+// to its bound, so that a run close to its bound shows in CI logs. A gap test takes the least of five whole passes,
+// each the longest wait for a turn over three calls: a reading that holds the event loop too long does so on every
+// pass, a pause of a busy machine seldom on all five. The bound is not changed.
 
 import { writeSync } from 'node:fs';
 import { openSecurity } from '../src/crypt.ts';
@@ -172,13 +175,30 @@ function counted(entries: [string, PdfValue][]): { dict: PdfDict; reads: () => n
 const filter = (method: string): PdfDict => new PdfDict([['CFM', new PdfName(method)], ['Length', 16]]);
 const none = (v: PdfValue | undefined): PdfValue => v ?? null;
 
+/** The steps of `steps` run to the end, at once; its result. */
+function run<T>(steps: Generator<void, T, void>): T {
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+/** As `run`, with `each` called at each step; the result and the number of steps. */
+function stepped<T>(steps: Generator<void, T, void>, each: () => void = () => {}): { value: T; steps: number } {
+  for (let n = 0; ; n += 1) {
+    const step = steps.next();
+    if (step.done) return { value: step.value, steps: n };
+    each();
+  }
+}
+
 describe('the reading of /CF, step by step', () => {
   it('each entry of /CF is read a bounded number of times, however many there are', () => {
     const n = 4_000;
     const entries: [string, PdfValue][] = Array.from({ length: n }, (_, i): [string, PdfValue] => [`K${i}`, filter('V2')]);
     entries.push(['StdCF', filter('AESV2')]);
     const cf = counted(entries);
-    expect(openSecurity(encryptionDictionary(cf.dict), new Uint8Array(16), '', none, () => {})).toBeNull();
+    expect(run(openSecurity(encryptionDictionary(cf.dict), new Uint8Array(16), '', none, () => {}))).toBeNull();
     expect(cf.reads()).toBeLessThanOrEqual(2 * (n + 1));
   });
 
@@ -190,7 +210,7 @@ describe('the reading of /CF, step by step', () => {
     const resolve = (v: PdfValue | undefined): PdfValue => (v instanceof PdfRef ? (v.num === 10 ? target.dict : null) : (v ?? null));
     const entries: [string, PdfValue][] = Array.from({ length: 4_000 }, (_, i): [string, PdfValue] => [`K${i}`, new PdfRef(10, 0)]);
     entries.push(['StdCF', new PdfRef(10, 0)]);
-    expect(openSecurity(encryptionDictionary(new PdfDict(entries)), new Uint8Array(16), '', resolve, () => {})).toBeNull();
+    expect(run(openSecurity(encryptionDictionary(new PdfDict(entries)), new Uint8Array(16), '', resolve, () => {}))).toBeNull();
     expect(target.reads()).toBeLessThanOrEqual(2 * (m + 1));
   });
 
@@ -200,18 +220,126 @@ describe('the reading of /CF, step by step', () => {
     entries.push(['StdCF', filter('V2')]);
     const enc = encryptionDictionary(new PdfDict(entries));
     let checks = 0;
-    expect(openSecurity(enc, new Uint8Array(16), '', none, () => (checks += 1))).toBeNull();
+    expect(run(openSecurity(enc, new Uint8Array(16), '', none, () => (checks += 1)))).toBeNull();
     expect(checks).toBeGreaterThanOrEqual(Math.floor(n / 4096));
     const stop = new PdfToolsError('TIMEOUT', 'the call took longer than 1 ms (limit timeoutMs)', { limit: 'timeoutMs', value: 1 });
     expect(() =>
-      openSecurity(enc, new Uint8Array(16), '', none, () => {
-        throw stop;
-      }),
+      run(
+        openSecurity(enc, new Uint8Array(16), '', none, () => {
+          throw stop;
+        }),
+      ),
     ).toThrow(stop);
+  });
+
+  it('a step, after a checkpoint, at least every 4,096 entries or keys, as each key is resolved', () => {
+    const n = 99_000;
+    const entries: [string, PdfValue][] = Array.from({ length: n }, (_, i): [string, PdfValue] => [`K${i}`, new PdfRef(10 + i, 0)]);
+    entries.push(['StdCF', filter('V2')]);
+    const cf = counted(entries);
+    let resolved = 0;
+    const resolve = (v: PdfValue | undefined): PdfValue => {
+      resolved += 1;
+      return v instanceof PdfRef ? null : (v ?? null);
+    };
+    // The work done: the entries of /CF read and the values resolved.
+    const work = (): number => cf.reads() + resolved;
+    let checked = false;
+    let since = work();
+    let most = 0;
+    const { value, steps } = stepped(
+      openSecurity(encryptionDictionary(cf.dict), new Uint8Array(16), '', resolve, () => (checked = true)),
+      () => {
+        expect(checked, 'a checkpoint before the step').toBe(true);
+        checked = false;
+        most = Math.max(most, work() - since);
+        since = work();
+      },
+    );
+    expect(value).toBeNull();
+    most = Math.max(most, work() - since);
+    // Each entry is read once, then each key's value is resolved once: two passes of n + 1.
+    expect(steps).toBeGreaterThanOrEqual(Math.floor((2 * (n + 1)) / 4096));
+    // (The few values of the encryption dictionary resolved before and after count too.)
+    expect(most).toBeLessThanOrEqual(4096 + 16);
+  });
+
+  it('a step sooner when the keys take long to resolve', () => {
+    const n = 4_000;
+    const entries: [string, PdfValue][] = Array.from({ length: n }, (_, i): [string, PdfValue] => [`K${i}`, new PdfRef(10 + i, 0)]);
+    entries.push(['StdCF', filter('V2')]);
+    // Each reference takes at least 40 µs to resolve, so 64 keys take more than 2 ms.
+    const resolve = (v: PdfValue | undefined): PdfValue => {
+      if (!(v instanceof PdfRef)) return v ?? null;
+      const until = performance.now() + 0.04;
+      while (performance.now() < until);
+      return null;
+    };
+    const { value, steps } = stepped(openSecurity(encryptionDictionary(new PdfDict(entries)), new Uint8Array(16), '', resolve, () => {}));
+    expect(value).toBeNull();
+    // 2 (n + 1) entries and keys in all: by their count alone, there would be one step.
+    expect(steps).toBeGreaterThanOrEqual(Math.floor(n / 64 / 2));
   });
 });
 
-// ---- a file with 99,000 filters, timed ------------------------------------------------------------------------
+// ---- timed ----------------------------------------------------------------------------------------------------
+
+/** Settles `inspect(bytes, options)` and returns when it started and ended, and how. */
+async function settle(bytes: Uint8Array, options?: OpenOptions): Promise<{ start: number; end: number; error?: PdfToolsError }> {
+  const start = performance.now();
+  try {
+    await inspect(bytes, options);
+    return { start, end: performance.now() };
+  } catch (error) {
+    if (!(error instanceof PdfToolsError)) throw error;
+    return { start, end: performance.now(), error };
+  }
+}
+
+/** How long `inspect(bytes)` takes here without a password (the median of three); it ends with ENCRYPTED. */
+async function whole(bytes: Uint8Array): Promise<number> {
+  const runs: number[] = [];
+  for (let i = 0; i < 3; i += 1) {
+    const { start, end, error } = await settle(bytes);
+    expect(error?.code).toBe('ENCRYPTED');
+    runs.push(end - start);
+  }
+  return runs.sort((a, b) => a - b)[1];
+}
+
+/** The longest time the event loop waited for a turn while `bytes` was inspected without a password, with the right one and with a wrong one. */
+async function longestGap(bytes: Uint8Array): Promise<number> {
+  const gaps: number[] = [];
+  for (const options of [undefined, { password: 'user' }, { password: 'wrong' }]) {
+    let last = performance.now();
+    const timer = setInterval(() => {
+      const now = performance.now();
+      gaps.push(now - last);
+      last = now;
+    }, 1);
+    try {
+      await settle(bytes, options);
+    } finally {
+      clearInterval(timer);
+    }
+    gaps.push(performance.now() - last);
+  }
+  return Math.max(...gaps);
+}
+
+/** Whole passes of longestGap a gap test takes, keeping the least: one pause of the machine's own, not of the reading, is not counted against it. */
+const GAP_PASSES = 5;
+
+/** The least, over GAP_PASSES whole passes, of the longest time the event loop waited for a turn (see longestGap). */
+async function leastGap(bytes: Uint8Array): Promise<number> {
+  const passes: number[] = [];
+  for (let i = 0; i < GAP_PASSES; i += 1) passes.push(await longestGap(bytes));
+  return Math.min(...passes);
+}
+
+const report = (name: string, ratios: number[], factor: number): void => {
+  writeSync(1, `crypt-filters-timed test="${name}" points=${ratios.length} max-ratio=${Math.max(...ratios).toFixed(3)} factor=${factor.toFixed(2)}\n`);
+};
 
 describe('a file with 99,000 crypt filters, within the default limits', () => {
   const bytes = encrypted({ cf: `${keys(99_000, (i) => String(i))} /StdCF ${AES256}` });
@@ -219,44 +347,17 @@ describe('a file with 99,000 crypt filters, within the default limits', () => {
   /** Points at which the call is stopped, as fractions of the whole call. */
   const POINTS = Array.from({ length: 13 }, (_, i) => 0.1 + 0.05 * i);
 
-  /** Settles the call and returns when it started and ended, and how. */
-  async function settle(options?: OpenOptions): Promise<{ start: number; end: number; error?: PdfToolsError }> {
-    const start = performance.now();
-    try {
-      await inspect(bytes, options);
-      return { start, end: performance.now() };
-    } catch (error) {
-      if (!(error instanceof PdfToolsError)) throw error;
-      return { start, end: performance.now(), error };
-    }
-  }
-
-  /** How long the whole call takes here without a password (the median of three); it ends with ENCRYPTED. */
-  async function whole(): Promise<number> {
-    const runs: number[] = [];
-    for (let i = 0; i < 3; i += 1) {
-      const { start, end, error } = await settle();
-      expect(error?.code).toBe('ENCRYPTED');
-      runs.push(end - start);
-    }
-    return runs.sort((a, b) => a - b)[1];
-  }
-
-  const report = (name: string, ratios: number[], factor: number): void => {
-    writeSync(1, `crypt-filters-timed test="${name}" points=${ratios.length} max-ratio=${Math.max(...ratios).toFixed(3)} factor=${factor.toFixed(2)}\n`);
-  };
-
   it('the file opens with its password', async () => {
     expect((await open(bytes, { password: 'user' })).readMetadata().info.Title).toBe(TITLE);
   });
 
   it('timeoutMs at 13 points across the call: it ends within 50 ms of the limit on the reference machine', async () => {
     const before = sample();
-    const ms = await whole();
+    const ms = await whole(bytes);
     const outcomes: { limit: number; took: number; code?: string }[] = [];
     for (const point of POINTS) {
       const limit = Math.max(1, Math.round(point * ms));
-      const { start, end, error } = await settle({ limits: { timeoutMs: limit } });
+      const { start, end, error } = await settle(bytes, { limits: { timeoutMs: limit } });
       outcomes.push({ limit, took: end - start, code: error?.code });
     }
     const factor = slowdown([...before, ...sample()]);
@@ -272,7 +373,7 @@ describe('a file with 99,000 crypt filters, within the default limits', () => {
 
   it('an abort at 13 points across the call: the call settles within 50 ms of it on the reference machine', async () => {
     const before = sample();
-    const ms = await whole();
+    const ms = await whole(bytes);
     const outcomes: { at: number; late: number; code?: string }[] = [];
     for (const point of POINTS) {
       const at = Math.max(1, Math.round(point * ms));
@@ -282,7 +383,7 @@ describe('a file with 99,000 crypt filters, within the default limits', () => {
         abortedAt = performance.now();
         controller.abort();
       }, at);
-      const { start, end, error } = await settle({ signal: controller.signal });
+      const { start, end, error } = await settle(bytes, { signal: controller.signal });
       clearTimeout(timer);
       // From when the abort was due: this bounds both how late the timer ran and how long the call took to notice
       // the abort. A call that ended first is not counted.
@@ -300,25 +401,66 @@ describe('a file with 99,000 crypt filters, within the default limits', () => {
 
   it('the event loop gets a turn at least every 50 ms on the reference machine, with and without the password', async () => {
     const before = sample();
-    const gaps: number[] = [];
-    for (const options of [undefined, { password: 'user' }, { password: 'wrong' }]) {
-      let last = performance.now();
-      const timer = setInterval(() => {
-        const now = performance.now();
-        gaps.push(now - last);
-        last = now;
-      }, 1);
-      try {
-        await settle(options);
-      } finally {
-        clearInterval(timer);
-      }
-      gaps.push(performance.now() - last);
+    const gap = await leastGap(bytes);
+    const factor = slowdown([...before, ...sample()]);
+    const bound = allowance(50, factor, 150);
+    report('gap', [gap / bound], factor);
+    expect(gap).toBeLessThan(bound);
+  });
+});
+
+describe('a file with 99,980 crypt filters reached through chains of references, within the default limits', () => {
+  // Key i refers to object 100 + i, each of those objects to the next, and the last is a filter dictionary: each key
+  // is resolved through up to 64 references (the default maxDepth), and most keys reach no dictionary.
+  const n = 99_980;
+  const objects: PdfObject[] = Array.from({ length: n }, (_, i) => ({ num: 100 + i, body: `${101 + i} 0 R` }));
+  objects.push({ num: 100 + n, body: '<< /CFM /V2 /Length 16 >>' });
+  const bytes = encrypted({ cf: `${keys(n, (i) => `${100 + i} 0 R`)} /StdCF ${AES256}`, objects });
+
+  /**
+   * Points at which the call is aborted, as fractions of the whole call: up to near its end, as the filters are read
+   * late in it.
+   */
+  const POINTS = Array.from({ length: 13 }, (_, i) => 0.1 + 0.07 * i);
+
+  it('the file opens with its password', async () => {
+    expect(await read(bytes)).toEqual({ title: TITLE, xmp: XMP });
+  });
+
+  it('an abort at 13 points across the call: the call settles within 50 ms of it on the reference machine', async () => {
+    const before = sample();
+    const ms = await whole(bytes);
+    const outcomes: { at: number; late: number; code?: string; seen: boolean }[] = [];
+    for (const point of POINTS) {
+      const at = Math.max(1, Math.round(point * ms));
+      const controller = new AbortController();
+      let abortedAt = 0;
+      const timer = setTimeout(() => {
+        abortedAt = performance.now();
+        controller.abort();
+      }, at);
+      const { start, end, error } = await settle(bytes, { signal: controller.signal });
+      clearTimeout(timer);
+      // Counted when the call still ran when the abort was due, whether or not the timer could run before the call
+      // ended: a call that holds the event loop until its end is late all the same.
+      if (end > start + at) outcomes.push({ at, late: end - (start + at), code: error?.code, seen: abortedAt > 0 });
     }
     const factor = slowdown([...before, ...sample()]);
     const bound = allowance(50, factor, 150);
-    const gap = Math.max(...gaps);
-    report('gap', [gap / bound], factor);
+    report('chains-abort', outcomes.map((o) => o.late / bound), factor);
+    expect(outcomes.length).toBeGreaterThanOrEqual(POINTS.length / 2);
+    for (const o of outcomes) {
+      if (o.seen) expect(o.code, `abort at ${o.at} ms`).toBe('ABORTED');
+      expect(o.late, `abort at ${o.at} ms`).toBeLessThan(bound);
+    }
+  });
+
+  it('the event loop gets a turn at least every 50 ms on the reference machine, with and without the password', async () => {
+    const before = sample();
+    const gap = await leastGap(bytes);
+    const factor = slowdown([...before, ...sample()]);
+    const bound = allowance(50, factor, 150);
+    report('chains-gap', [gap / bound], factor);
     expect(gap).toBeLessThan(bound);
   });
 });

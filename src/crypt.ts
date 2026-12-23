@@ -25,14 +25,48 @@ export interface SecurityHandler {
 const concat = (...parts: Uint8Array[]): Uint8Array => new Uint8Array(Buffer.concat(parts));
 const equal = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
 const md5 = (data: Uint8Array): Uint8Array => new Uint8Array(createHash('md5').update(data).digest());
-const sha = (alg: 'sha256' | 'sha384' | 'sha512', ...parts: Uint8Array[]): Uint8Array => {
+
+/** Bytes hashed between two steps of `md5Steps`. */
+const HASH_STEP = 1 << 20;
+
+/**
+ * The MD5 of `parts` one after another, as `md5` of them joined gives it, in steps: HASH_STEP bytes at a time, with a
+ * checkpoint and a step between two. (For the trailer's /ID, whose length the file decides.)
+ */
+export function* md5Steps(parts: Uint8Array[], checkpoint: () => void): Generator<void, Uint8Array, void> {
+  const h = createHash('md5');
+  let fed = 0;
+  for (const part of parts) {
+    for (let at = 0; at < part.length; ) {
+      if (fed === HASH_STEP) {
+        checkpoint();
+        yield;
+        fed = 0;
+      }
+      const n = Math.min(part.length - at, HASH_STEP - fed);
+      h.update(part.subarray(at, at + n));
+      at += n;
+      fed += n;
+    }
+  }
+  return new Uint8Array(h.digest());
+}
+
+const sha =(alg: 'sha256' | 'sha384' | 'sha512', ...parts: Uint8Array[]): Uint8Array => {
   const h = createHash(alg);
   for (const p of parts) h.update(p);
   return new Uint8Array(h.digest());
 };
 
-/** RC4 (encryption and decryption are the same). OpenSSL 3 no longer offers it by default. */
-function rc4(key: Uint8Array, data: Uint8Array): Uint8Array {
+/** The state of an RC4 cipher: its permutation and its two indices. */
+interface Rc4 {
+  s: Uint8Array;
+  i: number;
+  j: number;
+}
+
+/** The RC4 state after the key schedule of `key`. */
+function rc4Start(key: Uint8Array): Rc4 {
   const s = new Uint8Array(256);
   for (let i = 0; i < 256; i += 1) s[i] = i;
   for (let i = 0, j = 0; i < 256; i += 1) {
@@ -41,14 +75,51 @@ function rc4(key: Uint8Array, data: Uint8Array): Uint8Array {
     s[i] = s[j];
     s[j] = t;
   }
-  const out = new Uint8Array(data.length);
-  for (let k = 0, i = 0, j = 0; k < data.length; k += 1) {
+  return { s, i: 0, j: 0 };
+}
+
+/**
+ * RC4 of `data` from `from` to `to`, written to `out` at the same places, from the state `st`, which it leaves as the
+ * next byte needs it. (A plain function, so that its loop runs as fast as in one call over all the data.)
+ */
+function rc4Part(st: Rc4, data: Uint8Array, out: Uint8Array, from: number, to: number): void {
+  const { s } = st;
+  let { i, j } = st;
+  for (let k = from; k < to; k += 1) {
     i = (i + 1) & 255;
     j = (j + s[i]) & 255;
     const t = s[i];
     s[i] = s[j];
     s[j] = t;
     out[k] = data[k] ^ s[(s[i] + s[j]) & 255];
+  }
+  st.i = i;
+  st.j = j;
+}
+
+/** RC4 (encryption and decryption are the same). OpenSSL 3 no longer offers it by default. */
+function rc4(key: Uint8Array, data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(data.length);
+  rc4Part(rc4Start(key), data, out, 0, data.length);
+  return out;
+}
+
+/** Bytes RC4 decrypts between two steps. */
+const RC4_STEP = 1 << 20;
+
+/**
+ * `rc4(key, data)` in steps: RC4_STEP bytes at a time, the cipher's state carried from one to the next, with a
+ * checkpoint and a step between two.
+ */
+function* rc4Steps(key: Uint8Array, data: Uint8Array, checkpoint: () => void): Generator<void, Uint8Array, void> {
+  const st = rc4Start(key);
+  const out = new Uint8Array(data.length);
+  for (let at = 0; at < data.length; at += RC4_STEP) {
+    if (at > 0) {
+      checkpoint();
+      yield;
+    }
+    rc4Part(st, data, out, at, Math.min(data.length, at + RC4_STEP));
   }
   return out;
 }
@@ -93,19 +164,22 @@ function passwordBytes(pw: string, revision: number): Uint8Array {
   return Uint8Array.from([...pw.slice(0, 64)].slice(0, 32), (c) => PDFDOC[c] ?? (c.charCodeAt(0) < 256 ? c.charCodeAt(0) : 0x3f));
 }
 
-/** Algorithm 2: the file key from a user password (R2 to R4). `n` is the key length in bytes. */
-function legacyFileKey(pw: Uint8Array, o: Uint8Array, p: number, id0: Uint8Array, r: number, n: number, encryptMetadata: boolean): Uint8Array {
+/**
+ * Algorithm 2: the file key from a user password (R2 to R4). `n` is the key length in bytes. A step of the reading:
+ * the hash over the trailer's /ID is made in steps (see `md5Steps`), with `checkpoint` called between two.
+ */
+function* legacyFileKey(pw: Uint8Array, o: Uint8Array, p: number, id0: Uint8Array, r: number, n: number, encryptMetadata: boolean, checkpoint: () => void): Generator<void, Uint8Array, void> {
   const pb = new Uint8Array(4);
   new DataView(pb.buffer).setInt32(0, p, true);
-  let h = md5(concat(padPassword(pw), o.subarray(0, 32), pb, id0, r >= 4 && !encryptMetadata ? new Uint8Array([255, 255, 255, 255]) : new Uint8Array(0)));
+  let h = yield* md5Steps([padPassword(pw), o.subarray(0, 32), pb, id0, r >= 4 && !encryptMetadata ? new Uint8Array([255, 255, 255, 255]) : new Uint8Array(0)], checkpoint);
   if (r >= 3) for (let i = 0; i < 50; i += 1) h = md5(h.subarray(0, n));
   return h.slice(0, r === 2 ? 5 : n);
 }
 
-/** Algorithms 4 and 5: the /U value for a file key (R2: 32 bytes; R3 and later: the 16 bytes compared). */
-function legacyU(key: Uint8Array, r: number, id0: Uint8Array): Uint8Array {
+/** Algorithms 4 and 5: the /U value for a file key (R2: 32 bytes; R3 and later: the 16 bytes compared). In steps, as `legacyFileKey`. */
+function* legacyU(key: Uint8Array, r: number, id0: Uint8Array, checkpoint: () => void): Generator<void, Uint8Array, void> {
   if (r === 2) return rc4(key, PASSWORD_PAD);
-  let x = rc4(key, md5(concat(PASSWORD_PAD, id0)));
+  let x = rc4(key, yield* md5Steps([PASSWORD_PAD, id0], checkpoint));
   for (let i = 1; i <= 19; i += 1) x = rc4(xorKey(key, i), x);
   return x;
 }
@@ -168,15 +242,25 @@ function methodOf(d: PdfDict, resolve: (v: PdfValue | undefined) => PdfValue): M
   throw unsupported('method');
 }
 
+/**
+ * Entries and keys of /CF read by `openSecurity` between two steps, or fewer when CF_STEP_MS have passed since the
+ * last step (the clock looked at every CF_LOOK of them): the value of each key is resolved, through up to maxDepth
+ * references.
+ */
+const CF_STEP = 4096;
+const CF_LOOK = 64;
+const CF_STEP_MS = 2;
+
 /** The revision a file's encryption dictionary declares, for reports. */
 export const revisionOf = (enc: PdfDict, resolve: (v: PdfValue | undefined) => PdfValue): number => numOf(resolve(enc.get('R'))) ?? 0;
 
 /**
  * Opens the standard security handler with `password`; null when the password does not fit. Throws
- * `UNSUPPORTED_SECURITY` for certificate security and for revisions or methods it does not read. `checkpoint` is
- * called as the crypt filters are read (see `Work.checkpoint`).
+ * `UNSUPPORTED_SECURITY` for certificate security and for revisions or methods it does not read. A step of the
+ * reading: the hashes over the trailer's /ID (`id0`) are made in steps, with `checkpoint` called between two.
+ * The crypt filters are read in steps too (see CF_STEP), with `checkpoint` called before each.
  */
-export function openSecurity(enc: PdfDict, id0: Uint8Array, password: string, resolve: (v: PdfValue | undefined) => PdfValue, checkpoint: () => void): SecurityHandler | null {
+export function* openSecurity(enc: PdfDict, id0: Uint8Array, password: string, resolve: (v: PdfValue | undefined) => PdfValue, checkpoint: () => void): Generator<void, SecurityHandler | null, void> {
   const filter = nameOf(resolve(enc.get('Filter')));
   const r = numOf(resolve(enc.get('R'))) ?? 0;
   if (filter !== 'Standard') {
@@ -199,11 +283,26 @@ export function openSecurity(enc: PdfDict, id0: Uint8Array, password: string, re
   if (v >= 4) {
     // The crypt filters in time linear in /CF: one pass keeps the last value of each key, as `get` gives it, and the
     // method of a filter dictionary is read once, however many keys lead to it (a lookup of each key with `get`
-    // would scan all the entries again). Every 4,096 entries or keys, the time limit and an abort are checked.
+    // would scan all the entries again). A step, after a checkpoint, every CF_STEP entries or keys, or sooner on the
+    // clock.
     const last = new Map<string, PdfValue>();
     let looked = 0;
+    let stepped = 0;
+    let steppedAt = performance.now();
+    /** After an entry or a key: whether a step is due (see CF_STEP). */
+    const due = (): boolean => {
+      if ((++looked & (CF_LOOK - 1)) !== 0) return false;
+      const now = performance.now();
+      if (looked - stepped < CF_STEP && now - steppedAt < CF_STEP_MS) return false;
+      stepped = looked;
+      steppedAt = now;
+      return true;
+    };
     for (const [k, value] of cf?.entries ?? []) {
-      if ((++looked & 4095) === 0) checkpoint();
+      if (due()) {
+        checkpoint();
+        yield;
+      }
       last.set(k, value);
     }
     const methods = new Map<PdfDict, Method>();
@@ -219,7 +318,10 @@ export function openSecurity(enc: PdfDict, id0: Uint8Array, password: string, re
       return method;
     };
     for (const k of last.keys()) {
-      if ((++looked & 4095) === 0) checkpoint();
+      if (due()) {
+        checkpoint();
+        yield;
+      }
       filters.set(k, methodNamed(k));
     }
     strings = methodNamed(nameOf(resolve(enc.get('StrF'))));
@@ -251,12 +353,12 @@ export function openSecurity(enc: PdfDict, id0: Uint8Array, password: string, re
     }
     if (strings === 'aes128' || streams === 'aes128') bits = 128;
     const n = Math.max(5, Math.min(16, Math.floor(bits / 8)));
-    const tryUser = (upw: Uint8Array): Uint8Array | null => {
-      const k = legacyFileKey(upw, o, p, id0, r, n, encryptMetadata);
-      const check = legacyU(k, r, id0);
+    const tryUser = function* (upw: Uint8Array): Generator<void, Uint8Array | null, void> {
+      const k = yield* legacyFileKey(upw, o, p, id0, r, n, encryptMetadata, checkpoint);
+      const check = yield* legacyU(k, r, id0, checkpoint);
       return equal(check, u.subarray(0, check.length === 32 ? 32 : 16)) ? k : null;
     };
-    key = tryUser(pw) ?? tryUser(userFromOwner(pw, o, r, n));
+    key = (yield* tryUser(pw)) ?? (yield* tryUser(userFromOwner(pw, o, r, n)));
   }
   return key && { revision: r, key, strings, streams, embeddedFiles, filters, encryptMetadata };
 }
@@ -277,11 +379,17 @@ function crypt(h: SecurityHandler, method: Method, num: number, gen: number, dat
 /** A string of object `num gen`, decrypted. */
 export const decryptString = (h: SecurityHandler, num: number, gen: number, data: Uint8Array): Uint8Array => crypt(h, h.strings, num, gen, data);
 
+/** As `decryptString`, in steps: RC4 decrypts as `rc4Steps` does, with `checkpoint` called between two steps. */
+export function* decryptStringSteps(h: SecurityHandler, num: number, gen: number, data: Uint8Array, checkpoint: () => void): Generator<void, Uint8Array, void> {
+  return h.strings === 'rc4' ? yield* rc4Steps(objectKey(h.key, num, gen, false), data, checkpoint) : crypt(h, h.strings, num, gen, data);
+}
+
 /**
  * The data of stream object `num gen`, decrypted, and the filters still to apply: a leading /Crypt filter
- * chooses the crypt filter and is removed.
+ * chooses the crypt filter and is removed. A step of the reading: RC4 decrypts in steps (see `rc4Steps`), with
+ * `checkpoint` called between two.
  */
-export function decryptStream(
+export function* decryptStream(
   h: SecurityHandler,
   num: number,
   gen: number,
@@ -290,7 +398,8 @@ export function decryptStream(
   names: string[],
   parms: (PdfDict | undefined)[],
   resolve: (v: PdfValue | undefined) => PdfValue,
-): { data: Uint8Array; names: string[]; parms: (PdfDict | undefined)[] } {
+  checkpoint: () => void,
+): Generator<void, { data: Uint8Array; names: string[]; parms: (PdfDict | undefined)[] }, void> {
   const type = nameOf(resolve(dict.get('Type')));
   let method = type === 'EmbeddedFile' ? h.embeddedFiles : h.streams;
   if (type === 'Metadata' && !h.encryptMetadata) method = 'none';
@@ -300,5 +409,6 @@ export function decryptStream(
     names = names.slice(1);
     parms = parms.slice(1);
   }
-  return { data: crypt(h, method, num, gen, data), names, parms };
+  const out = method === 'rc4' ? yield* rc4Steps(objectKey(h.key, num, gen, false), data, checkpoint) : crypt(h, method, num, gen, data);
+  return { data: out, names, parms };
 }
