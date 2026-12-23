@@ -1582,6 +1582,16 @@ export class Reader {
     return n;
   }
 
+  /**
+   * Every object number with a definition read or a cross-reference entry, ascending: the numbers `inForce` can give
+   * a definition for. Bounded by the file, unlike the trailer's /Size.
+   */
+  definedNumbers(): number[] {
+    const nums = new Set<number>(this.byNum.keys());
+    for (const num of this.entries.keys()) nums.add(num);
+    return [...nums].sort((a, b) => a - b);
+  }
+
   /** Follows the last `startxref` and every /Prev, and settles the trailer and the entries in force. */
   *buildChain(): Generator<void, void, void> {
     const chain: Section[] = [];

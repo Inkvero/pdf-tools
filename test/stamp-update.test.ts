@@ -6,14 +6,14 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { analyse, findCatalogRef, type Reading } from '../src/document.ts';
-import { open } from '../src/index.ts';
+import { open, stamp } from '../src/index.ts';
 import { readArguments } from '../src/options.ts';
 import { planUpdate, writeUpdate, type NewObject, type UpdatePlan } from '../src/update.ts';
 import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString } from '../src/values.ts';
 import { drive, Work } from '../src/work.ts';
 import { lastStartxref, text } from './support/build.ts';
 import { STAMP_CASES, stampCase } from './support/stamp-cases.ts';
-import { hasTool, withTempDir } from './support/tools.ts';
+import { expectCode, hasTool, withTempDir } from './support/tools.ts';
 
 type Maker = (num: number) => NewObject;
 const one: Maker = (n) => ({ num: n, gen: 0, value: new PdfDict([['Marker', new PdfName('Added')]]) });
@@ -266,3 +266,15 @@ test('the full form leaves out the objects the reading could not parse, lists th
 });
 
 // The full form of an encrypted file: see stamp-encrypted.test.ts.
+
+test('a repaired file whose trailer /Size is past 2^31 is refused by the output cap, without a walk over the numbers', async () => {
+  const input = stampCase('stream-length');
+  const t = text(input);
+  const at = t.lastIndexOf('/Size ');
+  const patched = new Uint8Array(Buffer.from(t.slice(0, at) + t.slice(at).replace(/\/Size \d+/, '/Size 2147483648'), 'latin1'));
+  const { plan } = await appendWith(stampCase('stream-length'), [one]);
+  expect(plan.form).toBe('full');
+  const started = performance.now();
+  await expectCode(stamp(patched, { text: 'x' }), 'LIMIT_EXCEEDED');
+  expect(performance.now() - started).toBeLessThan(5_000);
+});

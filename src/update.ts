@@ -75,7 +75,7 @@ export function planUpdate(reader: Reader, catalogRef: PdfRef, newObjects: numbe
   }
   const omitted: number[] = [];
   if (form === 'full') {
-    for (let num = 1; num < firstNew; num += 1) if (reader.inForce(num)?.undecodable) omitted.push(num);
+    for (const num of reader.definedNumbers()) if (num >= 1 && num < firstNew && reader.inForce(num)?.undecodable) omitted.push(num);
   }
   return { form, kind, prev: form === 'update' ? reader.chainStart() : undefined, firstNew, size, trailer, omitted };
 }
@@ -150,10 +150,11 @@ export function* writeUpdate(reader: Reader, plan: UpdatePlan, objects: readonly
   const changed = new Set(objects.map((o) => o.num));
   if (plan.form === 'full') {
     const security = reader.security;
-    const highest = reader.highestObjectNumber();
-    for (let num = 1; num <= highest; num += 1) {
-      if ((num & 1023) === 0) yield* step();
-      if (changed.has(num)) continue;
+    // The numbers with a definition, not 1 to /Size - 1: a trailer's /Size is not bounded by the file.
+    let n = 0;
+    for (const num of reader.definedNumbers()) {
+      if ((++n & 1023) === 0) yield* step();
+      if (num < 1 || changed.has(num)) continue;
       const d = reader.inForce(num);
       // An object the reading could not parse is not written again (plan.omitted): listed free, read as null.
       if (!d || d.undecodable) continue;
@@ -196,6 +197,8 @@ export function* writeUpdate(reader: Reader, plan: UpdatePlan, objects: readonly
   };
 
   if (plan.kind === 'table') {
+    // The full form lists every number below /Size, 20 bytes each: past the cap the writing stops before building it.
+    if (plan.form === 'full' && cap && w.length + plan.size * 20 > cap.bytes) throw cap.error();
     const nums = plan.form === 'full' ? Array.from({ length: plan.size }, (_, i) => i) : [...offsets.keys()].sort((a, b) => a - b);
     // Free entries (full form): a list from entry 0 through every unused number back to 0.
     const free = plan.form === 'full' ? nums.filter((n) => n !== 0 && !offsets.has(n)) : [];
