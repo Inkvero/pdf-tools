@@ -336,3 +336,20 @@ test('the report says what was done and what the file holds', async () => {
   });
   expect((await stamp(stampCase('stream-length'), { text: 'x' })).report.repaired).toBe(true);
 });
+
+test('a stream listed among /Kids is no page: it is left as it is, and the page beside it is stamped', async () => {
+  const input = buildPdf({
+    objects: [
+      { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+      { num: 2, body: '<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 1 /MediaBox [0 0 300 300] >>' },
+      { num: 3, body: '<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>' },
+      { num: 4, dict: '', stream: 'q 100 0 0 100 0 0 cm /Im0 Do Q\n' },
+      { num: 5, dict: '/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8', stream: '\x80' },
+    ],
+  });
+  const { bytes } = await stamp(input, { text: 'Kids' });
+  const { reading } = await readBack(bytes);
+  expect(reading.reader.definitionsOf(5)).toHaveLength(1);
+  expect(reading.reader.definitionsOf(3)).toHaveLength(2);
+  for (const tool of availableReaders()) for (const p of await extractText(tool, bytes)) expect(p).toContain('Kids');
+});

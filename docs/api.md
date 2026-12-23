@@ -590,6 +590,7 @@ is given the 612 by 792 point box readers use for it).
   a name the page does not use; for the stamp's own colour space (see **Colour** below) it is added to
   `/ColorSpace` the same way.
 - An inherited `/MediaBox`, `/CropBox` or `/Rotate` is written on the page itself.
+- A stream listed among a node's `/Kids` (an image, say) is not a page to any reader: it is left as it is.
 
 Nothing else in the file is changed. The update's cross-reference section is of the kind of the file's last one
 (table or stream). A file the reading had to repair is written again whole, after its own bytes: every object in

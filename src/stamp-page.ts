@@ -49,6 +49,8 @@ export function* collectPages(reader: Reader, catalog: PdfDict, work: Work): Gen
       work.checkpoint();
       yield;
     }
+    // A stream among /Kids (an image, say) is no page to any reader: written again as a page, it would lose its data.
+    if (leaf.node.stream) continue;
     if (leaf.via instanceof PdfRef) {
       if (seen.has(leaf.via.num)) continue;
       seen.add(leaf.via.num);
