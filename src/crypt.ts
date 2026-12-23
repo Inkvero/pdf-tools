@@ -232,16 +232,24 @@ const nameOf = (v: PdfValue | undefined): string | undefined => (v instanceof Pd
 const numOf = (v: PdfValue | undefined): number | undefined => (typeof v === 'number' ? v : undefined);
 const bytesOf = (v: PdfValue | undefined): Uint8Array | undefined => (v instanceof PdfString ? v.bytes() : undefined);
 
-function methodOf(cf: PdfDict | undefined, name: string | undefined, resolve: (v: PdfValue | undefined) => PdfValue): Method {
-  if (!name || name === 'Identity') return 'none';
-  const d = resolve(cf?.get(name));
-  const cfm = d instanceof PdfDict ? nameOf(resolve(d.get('CFM'))) ?? 'None' : 'None';
+/** The method of crypt filter dictionary `d`. */
+function methodOf(d: PdfDict, resolve: (v: PdfValue | undefined) => PdfValue): Method {
+  const cfm = nameOf(resolve(d.get('CFM'))) ?? 'None';
   if (cfm === 'V2') return 'rc4';
   if (cfm === 'AESV2') return 'aes128';
   if (cfm === 'AESV3') return 'aes256';
   if (cfm === 'None') return 'none';
   throw unsupported('method');
 }
+
+/**
+ * Entries and keys of /CF read by `openSecurity` between two steps, or fewer when CF_STEP_MS have passed since the
+ * last step (the clock looked at every CF_LOOK of them): the value of each key is resolved, through up to maxDepth
+ * references.
+ */
+const CF_STEP = 4096;
+const CF_LOOK = 64;
+const CF_STEP_MS = 2;
 
 /** The revision a file's encryption dictionary declares, for reports. */
 export const revisionOf = (enc: PdfDict, resolve: (v: PdfValue | undefined) => PdfValue): number => numOf(resolve(enc.get('R'))) ?? 0;
@@ -250,6 +258,7 @@ export const revisionOf = (enc: PdfDict, resolve: (v: PdfValue | undefined) => P
  * Opens the standard security handler with `password`; null when the password does not fit. Throws
  * `UNSUPPORTED_SECURITY` for certificate security and for revisions or methods it does not read. A step of the
  * reading: the hashes over the trailer's /ID (`id0`) are made in steps, with `checkpoint` called between two.
+ * The crypt filters are read in steps too (see CF_STEP), with `checkpoint` called before each.
  */
 export function* openSecurity(enc: PdfDict, id0: Uint8Array, password: string, resolve: (v: PdfValue | undefined) => PdfValue, checkpoint: () => void): Generator<void, SecurityHandler | null, void> {
   const filter = nameOf(resolve(enc.get('Filter')));
@@ -272,11 +281,53 @@ export function* openSecurity(enc: PdfDict, id0: Uint8Array, password: string, r
   let embeddedFiles: Method;
   const filters = new Map<string, Method>();
   if (v >= 4) {
-    for (const [k] of cf?.entries ?? []) filters.set(k, methodOf(cf, k, resolve));
-    strings = methodOf(cf, nameOf(resolve(enc.get('StrF'))), resolve);
-    streams = methodOf(cf, nameOf(resolve(enc.get('StmF'))), resolve);
+    // The crypt filters in time linear in /CF: one pass keeps the last value of each key, as `get` gives it, and the
+    // method of a filter dictionary is read once, however many keys lead to it (a lookup of each key with `get`
+    // would scan all the entries again). A step, after a checkpoint, every CF_STEP entries or keys, or sooner on the
+    // clock.
+    const last = new Map<string, PdfValue>();
+    let looked = 0;
+    let stepped = 0;
+    let steppedAt = performance.now();
+    /** After an entry or a key: whether a step is due (see CF_STEP). */
+    const due = (): boolean => {
+      if ((++looked & (CF_LOOK - 1)) !== 0) return false;
+      const now = performance.now();
+      if (looked - stepped < CF_STEP && now - steppedAt < CF_STEP_MS) return false;
+      stepped = looked;
+      steppedAt = now;
+      return true;
+    };
+    for (const [k, value] of cf?.entries ?? []) {
+      if (due()) {
+        checkpoint();
+        yield;
+      }
+      last.set(k, value);
+    }
+    const methods = new Map<PdfDict, Method>();
+    const methodNamed = (name: string | undefined): Method => {
+      if (!name || name === 'Identity') return 'none';
+      const d = resolve(last.get(name));
+      if (!(d instanceof PdfDict)) return 'none';
+      let method = methods.get(d);
+      if (method === undefined) {
+        method = methodOf(d, resolve);
+        methods.set(d, method);
+      }
+      return method;
+    };
+    for (const k of last.keys()) {
+      if (due()) {
+        checkpoint();
+        yield;
+      }
+      filters.set(k, methodNamed(k));
+    }
+    strings = methodNamed(nameOf(resolve(enc.get('StrF'))));
+    streams = methodNamed(nameOf(resolve(enc.get('StmF'))));
     const eff = nameOf(resolve(enc.get('EFF')));
-    embeddedFiles = eff ? methodOf(cf, eff, resolve) : streams;
+    embeddedFiles = eff ? methodNamed(eff) : streams;
   } else {
     strings = streams = embeddedFiles = 'rc4';
   }
