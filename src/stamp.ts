@@ -145,6 +145,7 @@ export function* stampSteps(snapshot: StampSnapshot, work: Work): Generator<void
 
   return {
     bytes,
-    report: { pages: pages.length, lines, truncated, replaced: shaped.replaced, ...facts },
+    // The pages as open() counts them: a page object reached through two /Kids counts twice (and is stamped once).
+    report: { pages: analysis.inspection.pages, lines, truncated, replaced: shaped.replaced, ...facts },
   };
 }

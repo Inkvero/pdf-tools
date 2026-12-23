@@ -606,6 +606,7 @@ export interface StampOptions {
 }
 
 export interface StampReport {
+  /** The pages, as `open()` counts them (`pageCount`); a page object reached through two `/Kids` counts twice. */
   pages: number;
   /** The lines the text was broken into (at most 3). */
   lines: number;

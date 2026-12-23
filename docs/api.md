@@ -648,7 +648,7 @@ a page with a `/UserUnit`.
 
 | Field | |
 | --- | --- |
-| `pages` | the pages stamped |
+| `pages` | the pages, as `open()` counts them (`pageCount`): every page carries the stamp; a page object that the page tree reaches through two `/Kids` counts twice and is stamped once, so it shows the stamp once wherever it is shown |
 | `lines` | the lines of the stamp, 1 to 3 (the most on any page, when pages of different sizes needed different breaks) |
 | `truncated` | whether the text was cut with `…` on some page |
 | `replaced` | the characters drawn as `?` (with `missingGlyph: 'replace'`), each once, in the order they first appear |
