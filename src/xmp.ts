@@ -69,7 +69,7 @@ export class XmpPacket {
   decoded(utf16: boolean): Decoded | null {
     if (this.#utf8 === undefined) {
       const text = decodeText(this.bytes);
-      this.#utf8 = text === null ? null : { text, encodings: ['utf-8'] };
+      this.#utf8 = text === null ? null : { text, encodings: UTF8_ONLY };
     }
     if (this.#utf8 !== null || !utf16) return this.#utf8;
     if (this.#utf16 === undefined) this.#utf16 = decodeUtf16(this.bytes);
@@ -87,10 +87,12 @@ export class XmpPacket {
   }
 }
 
+const UTF8_ONLY: ReadonlySet<string> = new Set(['utf-8']);
+
 /** A packet's text, and the encoding names its XML declaration may give. */
 interface Decoded {
   text: string;
-  encodings: readonly string[];
+  encodings: ReadonlySet<string>;
 }
 
 /** The packet as given to a reader: its bytes, or the shared handle. */
@@ -211,6 +213,14 @@ export function* identification(packet: PacketInput, namespace: string, properti
 /** The values of the properties `wanted` an XMP packet states about the document; null when it is not certain what it states. */
 function* statements(packet: XmpPacket | null, wanted: ReadonlyMap<string, ReadonlySet<string>>, rule: Rule, checkpoint: () => void, seen?: (scan: Scan) => void): Generator<void, Walked | null, void> {
   if (packet === null) return null;
+  const walked = yield* read(packet, wanted, rule, checkpoint, seen);
+  // The reading may have run in steps, or in one long step (decoding the text, searching it): a stop that came due
+  // meanwhile takes effect before it returns.
+  checkpoint();
+  return walked;
+}
+
+function* read(packet: XmpPacket, wanted: ReadonlyMap<string, ReadonlySet<string>>, rule: Rule, checkpoint: () => void, seen?: (scan: Scan) => void): Generator<void, Walked | null, void> {
   // The packet's own bytes, in the subset of XML the check of xml.ts reads: UTF-8, names in ASCII, namespaces
   // checked on every element, within its limits; for the identification also UTF-16 with a byte order mark.
   const xmp = packet.decoded(rule.utf16)?.text ?? null;

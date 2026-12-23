@@ -44,6 +44,12 @@ export class Scan {
     return true;
   }
 
+  /** The checkpoint now, whatever has been charged, before a turn the caller gives in any case. */
+  turn(): void {
+    this.next = this.count + STEP;
+    this.checkpoint();
+  }
+
   /** The character code at `i`. */
   code(i: number): number {
     if ((this.count += 1) > this.budget) throw new OverBudget();

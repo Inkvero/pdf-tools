@@ -28,19 +28,18 @@ export interface Shape {
 // Each floor is derived from the work the reading charges (src/scan.ts) and where it asks for a checkpoint, not
 // copied from a run. A checkpoint comes once STEP = 16 384 units have been charged since the last one, and only
 // where a loop asks for it; the stretch is N = 200 000 characters (199 950 to 200 000 where a unit is repeated).
-//  - BASE = 3, every packet: the XML check first passes the text in chunks of 65 536 characters, asking for a
-//    checkpoint before each and charging two units a character; the packets are longer than three chunks, so the
-//    four asks after the first each find more than STEP charged: 4 - 1 = 3.
+//  - BASE = 4, every packet: the XML check first passes the text in chunks of 65 536 characters, with a checkpoint
+//    before each whatever has been charged; the packets are longer than three chunks: 4.
 //  - A stretch one search or one run passes in a single charge (a comment, a processing instruction, white space
 //    outside the root) gives no more than these, whatever its length: BASE.
 //  - A long text or attribute value: the check passes it in runs of at most 16 384 characters (PLAIN_RUN in
 //    xml.ts), each charging one unit a character and more, with an ask between two runs: floor(N / 16 384) - 1 = 11
 //    more checkpoints, the first ask finding perhaps less than STEP. The walk takes the value in one step. So
-//    BASE + 11 = 14. The same for a text of references, each read with an ask before it.
+//    BASE + 11 = 15. The same for a text of references, each read with an ask before it.
 //  - Many elements: the check and the walk each ask for a checkpoint at every tag and charge at least one unit for
 //    every character, so each calls at least floor(N / 16 384) - 2 = 10 checkpoints over the stretch (one STEP lost
-//    at each end); BASE + 2 * 10 = 23.
-const BASE = 3;
+//    at each end); BASE + 2 * 10 = 24.
+const BASE = 4;
 const RUNS = Math.floor(N / 16_384) - 1;
 const TAGS = 2 * (Math.floor(N / 16_384) - 2);
 export const SHAPES: Shape[] = [
