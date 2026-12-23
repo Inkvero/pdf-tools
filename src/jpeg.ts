@@ -69,8 +69,16 @@ export function* readJpeg(bytes: Uint8Array, limits: ImageLimits, work: Work): G
       yield;
     }
     if (at >= n || bytes[at] !== 0xff) throw imageInvalid('jpeg-markers');
-    // Fill bytes before a marker.
-    while (at < n && bytes[at] === 0xff) at += 1;
+    // Fill bytes before a marker, with a step as in the scan data.
+    let filled = 0;
+    while (at < n && bytes[at] === 0xff) {
+      at += 1;
+      if (++filled >= SCAN_STEP) {
+        filled = 0;
+        work.checkpoint();
+        yield;
+      }
+    }
     if (at >= n) throw imageInvalid('jpeg-markers');
     const marker = bytes[at];
     at += 1;

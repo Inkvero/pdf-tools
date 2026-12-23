@@ -1,0 +1,185 @@
+// Copyright 2026 The Inkvero Authors
+// SPDX-License-Identifier: Apache-2.0
+
+// The checks of a stamp over the page tree and the contents, and the reading of a JPEG's markers, keep their steps
+// short on shapes that make them repeat work: pages whose /Parent leads into one long chain outside the tree, one
+// page reached through many nodes with equal (not shared) large /Resources, pages whose /Parent names another node
+// with an equal large /Resources, pages with /Resources null at the bottom of a deep tree or of a comb, pages written
+// directly after a long run of other /Kids entries, a page with tens of thousands of empty content streams, and a
+// JPEG of many fill bytes. Each would repeat a walk, a comparison or a scan for every page (or run one long scan) if
+// nothing were kept or counted. Every step is timed on its own; the inputs are made in code.
+
+import { analyse } from '../src/document.ts';
+import { readJpeg } from '../src/jpeg.ts';
+import { DEFAULT_IMAGE_LIMITS, DEFAULT_LIMITS, readStampArguments } from '../src/options.ts';
+import { stampSteps } from '../src/stamp.ts';
+import { Work } from '../src/work.ts';
+import { buildPdf, type PdfObject } from './support/build.ts';
+import { allowance, sample, slowdown } from './support/pace.ts';
+
+/** How many steps `steps` gives before it ends. */
+function stepCount(steps: Generator<void, unknown, void>): number {
+  let n = 0;
+  while (!steps.next().done) n += 1;
+  return n;
+}
+
+/** Runs `steps` to the end, each step timed: the longest among the first `first` steps and among the rest, in ms. */
+function timed(steps: Generator<void, unknown, void>, first: number): { longestFirst: number; longestRest: number; error: unknown } {
+  let longestFirst = 0;
+  let longestRest = 0;
+  for (let i = 0; ; i += 1) {
+    const start = performance.now();
+    let done: boolean | undefined;
+    try {
+      done = steps.next().done;
+    } catch (error) {
+      return { longestFirst, longestRest, error };
+    }
+    const took = performance.now() - start;
+    if (i < first) longestFirst = Math.max(longestFirst, took);
+    else longestRest = Math.max(longestRest, took);
+    if (done) return { longestFirst, longestRest, error: undefined };
+  }
+}
+
+/** The longest step of the reading and of the stamp's own work (see stamp-steps-time.test.ts), and how the call ended. */
+function longestSteps(bytes: Uint8Array): { reading: number; stamp: number; error: unknown } {
+  const snapshot = readStampArguments(bytes, { text: 'Received 2026-12-23', missingGlyph: 'replace' });
+  const reading = stepCount(analyse({ bytes: snapshot.bytes, limits: snapshot.limits, signal: undefined, password: undefined }, new Work(snapshot.limits, undefined)));
+  const { longestFirst, longestRest, error } = timed(stampSteps(snapshot, new Work(snapshot.limits, undefined)), reading);
+  return { reading: longestFirst, stamp: longestRest, error };
+}
+
+const FONT = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>';
+const refs = (nums: number[]): string => nums.map((n) => `${n} 0 R`).join(' ');
+const range = (n: number, from = 0, by = 1): number[] => Array.from({ length: n }, (_, i) => from + by * i);
+
+/** `n` pages whose /Parent names the first of a chain of 255 /Pages dictionaries outside the tree, none with a value. */
+function parentChains(n: number): Uint8Array {
+  const first = 300;
+  const objects: PdfObject[] = [
+    { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+    { num: 2, body: `<< /Type /Pages /Kids [${refs(range(n, first))}] /Count ${n} /MediaBox [0 0 300 200] /Resources << >> >>` },
+  ];
+  for (let i = 0; i < 255; i += 1) objects.push({ num: 3 + i, body: i < 254 ? `<< /Type /Pages /Parent ${4 + i} 0 R >>` : '<< /Type /Pages >>' });
+  for (let i = 0; i < n; i += 1) objects.push({ num: first + i, body: '<< /Type /Page /Parent 3 0 R >>' });
+  return buildPdf({ objects });
+}
+
+/** One page listed `per` times in each of `nodes` nodes, each with its own direct /Resources of `values` values, all equal. */
+function equalResources(nodes: number, per: number, values: number): Uint8Array {
+  const big = `<< /Font << /F1 3 0 R >> /Pad [${' 0'.repeat(values)} ] >>`;
+  const objects: PdfObject[] = [
+    { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+    { num: 2, body: `<< /Type /Pages /Kids [${refs(range(nodes, 10))}] /Count ${nodes * per} /MediaBox [0 0 300 200] >>` },
+    { num: 3, body: FONT },
+    { num: 4, body: '<< /Type /Page /Parent 10 0 R >>' },
+  ];
+  for (let i = 0; i < nodes; i += 1) objects.push({ num: 10 + i, body: `<< /Type /Pages /Parent 2 0 R /Count ${per} /Resources ${big} /Kids [${' 4 0 R'.repeat(per)} ] >>` });
+  return buildPdf({ objects });
+}
+
+/** `n` pages under a node with a large direct /Resources, each with a /Parent naming another node whose /Resources is an equal object. */
+function parentOtherNode(n: number, values: number): Uint8Array {
+  const big = `<< /Font << /F1 5 0 R >> /Pad [${' 0'.repeat(values)} ] >>`;
+  const objects: PdfObject[] = [
+    { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+    { num: 2, body: `<< /Type /Pages /Kids [${refs(range(n, 100, 2))}] /Count ${n} /MediaBox [0 0 300 200] /Resources ${big} >>` },
+    { num: 3, body: '<< /Type /Pages /Kids [] /Count 0 /Resources 8 0 R /MediaBox [0 0 300 200] >>' },
+    { num: 5, body: FONT },
+    { num: 8, body: big },
+  ];
+  for (let i = 0; i < n; i += 1) {
+    objects.push({ num: 100 + 2 * i, body: `<< /Type /Page /Parent 3 0 R /Contents ${101 + 2 * i} 0 R >>` }, { num: 101 + 2 * i, dict: '', stream: 'BT /F1 18 Tf 72 150 Td (Page) Tj ET' });
+  }
+  return buildPdf({ objects });
+}
+
+/** A chain of `depth` nodes, the last holding `n` pages with /Resources null; no /Resources anywhere above. */
+function deepNullResources(depth: number, n: number): Uint8Array {
+  const objects: PdfObject[] = [{ num: 1, body: '<< /Type /Catalog /Pages 10 0 R >>' }];
+  const last = 10 + depth - 1;
+  const pages = last + 1;
+  for (let i = 0; i < depth; i += 1) {
+    const num = 10 + i;
+    const kids = num === last ? refs(range(n, pages)) : `${num + 1} 0 R`;
+    objects.push({ num, body: `<< /Type /Pages${i === 0 ? ' /MediaBox [0 0 300 200]' : ` /Parent ${num - 1} 0 R`} /Kids [${kids}] /Count ${n} >>` });
+  }
+  for (let k = 0; k < n; k += 1) objects.push({ num: pages + k, body: `<< /Type /Page /Parent ${last} 0 R /Resources null >>` });
+  return buildPdf({ objects });
+}
+
+/** A comb of `n` nodes: node k holds page k and node k + 1; every page has /Resources null, no node has /Resources. */
+function combNullResources(n: number): Uint8Array {
+  const objects: PdfObject[] = [{ num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' }];
+  for (let k = 0; k < n; k += 1) {
+    const node = 2 + 2 * k;
+    const next = k < n - 1 ? ` ${node + 2} 0 R` : '';
+    objects.push(
+      { num: node, body: `<< /Type /Pages${k > 0 ? ` /Parent ${node - 2} 0 R` : ' /MediaBox [0 0 300 200]'} /Count ${n - k} /Kids [${node + 1} 0 R${next}] >>` },
+      { num: node + 1, body: `<< /Type /Page /Parent ${node} 0 R /Resources null >>` },
+    );
+  }
+  return buildPdf({ objects });
+}
+
+/** A node whose /Kids holds `nulls` nulls, then `n` pages written directly in it. */
+function directPagesLongKids(nulls: number, n: number): Uint8Array {
+  return buildPdf({
+    objects: [
+      { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+      { num: 2, body: `<< /Type /Pages /Kids [${' null'.repeat(nulls)}${' << /Type /Page /Contents 3 0 R >>'.repeat(n)} ] /Count ${n} /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> >>` },
+      { num: 3, dict: '', stream: 'BT /F1 18 Tf 72 150 Td (Direct page) Tj ET' },
+      { num: 5, body: FONT },
+    ],
+  });
+}
+
+/** One page whose /Contents holds one stream of text and `n` empty streams. */
+function manyEmptyStreams(n: number): Uint8Array {
+  const objects: PdfObject[] = [
+    { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+    { num: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
+    { num: 3, body: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /Contents [4 0 R ${refs(range(n, 10))}] >>` },
+    { num: 4, dict: '', stream: 'BT /F1 18 Tf 72 150 Td (Many streams) Tj ET' },
+    { num: 5, body: FONT },
+  ];
+  for (let i = 0; i < n; i += 1) objects.push({ num: 10 + i, dict: '', stream: '' });
+  return buildPdf({ objects });
+}
+
+describe('the page-tree and contents checks of a stamp', () => {
+  it('keep their steps short on chains, equal resources, deep trees, long /Kids and many empty streams', { timeout: 300_000 }, () => {
+    const inputs: [string, Uint8Array][] = [
+      ['10,000 pages whose /Parent leads into one chain of 255 nodes', parentChains(10_000)],
+      ['one page reached 10,000 times through 10 nodes with equal /Resources of 50,000 values', equalResources(10, 1_000, 50_000)],
+      ['3,000 pages whose /Parent names a node with an equal /Resources of 50,000 values', parentOtherNode(3_000, 50_000)],
+      ['10,000 pages with /Resources null under a chain of 20,000 nodes', deepNullResources(20_000, 10_000)],
+      ['a comb of 5,000 pages with /Resources null', combNullResources(5_000)],
+      ['10,000 direct pages after 60,000 other /Kids entries', directPagesLongKids(60_000, 10_000)],
+      ['one page with 50,000 empty content streams', manyEmptyStreams(50_000)],
+    ];
+    const before = sample();
+    const longest = inputs.map(([, input]) => longestSteps(input));
+    const factor = slowdown([...before, ...sample()]);
+    for (let i = 0; i < inputs.length; i += 1) {
+      expect(longest[i].stamp, `${inputs[i][0]}: the stamp's own steps`).toBeLessThan(allowance(15, factor, 50));
+      expect(longest[i].reading, `${inputs[i][0]}: the reading's steps`).toBeLessThan(50);
+    }
+    // The shapes that readers read alike are stamped; the page reached through a node with an equal /Resources by
+    // /Parent is too (equal values, not the same object). The /Resources null under no /Resources is stamped.
+    for (const l of longest) expect(l.error).toBeUndefined();
+  });
+
+  it('keeps the steps of reading a JPEG short over a long run of fill bytes', { timeout: 120_000 }, () => {
+    const bytes = new Uint8Array(20_000_000).fill(0xff);
+    bytes[1] = 0xd8;
+    const before = sample();
+    const { longestRest, error } = timed(readJpeg(bytes, DEFAULT_IMAGE_LIMITS, new Work({ ...DEFAULT_LIMITS, timeoutMs: DEFAULT_IMAGE_LIMITS.timeoutMs }, undefined)), 0);
+    const factor = slowdown([...before, ...sample()]);
+    // Fill bytes up to the end, with no marker after them.
+    expect(error).toMatchObject({ code: 'IMAGE_INVALID', details: { reason: 'jpeg-markers' } });
+    expect(longestRest).toBeLessThan(allowance(15, factor, 50));
+  });
+});
