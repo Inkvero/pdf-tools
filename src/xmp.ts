@@ -1,8 +1,8 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// The e-invoice an XMP packet declares: the properties of the Factur-X and ZUGFeRD PDF/A extension schemas,
-// as an RDF reading gives them to the document.
+// What an XMP packet declares about the document, as an RDF reading gives it: the e-invoice (the properties of
+// the Factur-X and ZUGFeRD PDF/A extension schemas) and the PDF/A and PDF/UA identification (pdfa.ts).
 //
 // The packet must be well-formed XML (the check of xml.ts, which reads no DTD). It is then read with a small
 // tokenizer: start tags and their attributes, end tags, and the text between them; a CDATA section in it
@@ -36,8 +36,11 @@ const PROPERTIES = ['DocumentType', 'DocumentFileName', 'Version', 'ConformanceL
  * property of the declaration): a longer one gives no declaration, decided before it is decoded.
  */
 const MAX_VALUE = 4096;
-const PROPERTY_NAMES: ReadonlySet<string> = new Set(PROPERTIES);
 type Property = (typeof PROPERTIES)[number];
+const INVOICE: ReadonlyMap<string, ReadonlySet<string>> = new Map([...SCHEMAS.keys()].map((uri) => [uri, new Set<string>(PROPERTIES)]));
+
+/** For each namespace read, each property read: its values as decoded, each with its xml:lang. */
+type Values = Map<string, Map<string, Map<string, string>>>;
 
 
 
@@ -91,6 +94,46 @@ function startTag(scan: Scan, at: number): Tag | null {
  * than one rdf:RDF. Values are exactly the text, references decoded and white space kept.
  */
 export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void, seen?: (scan: Scan) => void): Generator<void, EInvoiceClaim | null, void> {
+  const values = yield* statements(packet, INVOICE, checkpoint, seen);
+  // More than one schema gives no declaration.
+  if (values === null || values.size !== 1) return null;
+  const [[uri, props]] = values;
+  const claim: EInvoiceClaim = { schema: SCHEMAS.get(uri)!, documentType: null, documentFileName: null, version: null, conformanceLevel: null };
+  const fields: [Property, 'documentType' | 'documentFileName' | 'version' | 'conformanceLevel'][] = [
+    ['DocumentType', 'documentType'],
+    ['DocumentFileName', 'documentFileName'],
+    ['Version', 'version'],
+    ['ConformanceLevel', 'conformanceLevel'],
+  ];
+  for (const [prop, field] of fields) {
+    const v = single(props, prop);
+    if (v === undefined) return null;
+    claim[field] = v;
+  }
+  return claim;
+}
+
+/** The one value of a property: null when it has none, undefined when it has two different ones. */
+function single(props: Map<string, Map<string, string>> | undefined, prop: string): string | null | undefined {
+  const set = props?.get(prop);
+  if (!set) return null;
+  return set.size === 1 ? [...set.keys()][0] : undefined;
+}
+
+/**
+ * The properties `wanted` (namespace to property names) an XMP packet states about the document, each with one
+ * value, by the rules of the e-invoice declaration; a property with two different values is undefined. Null when it
+ * is not certain what the packet states (see eInvoiceClaim), or when it states none of them.
+ */
+export function* identification(packet: Uint8Array | null, namespace: string, properties: readonly string[], checkpoint: () => void): Generator<void, Map<string, string | undefined> | null, void> {
+  const values = yield* statements(packet, new Map([[namespace, new Set(properties)]]), checkpoint);
+  const props = values?.get(namespace);
+  if (!props) return null;
+  return new Map(properties.map((p) => [p, single(props, p)] as const).filter(([, v]) => v !== null) as [string, string | undefined][]);
+}
+
+/** The values of the properties `wanted` an XMP packet states about the document; null when it is not certain what it states. */
+function* statements(packet: Uint8Array | null, wanted: ReadonlyMap<string, ReadonlySet<string>>, checkpoint: () => void, seen?: (scan: Scan) => void): Generator<void, Values | null, void> {
   if (packet === null) return null;
   // The packet's own bytes, in the subset of XML the check of xml.ts reads: UTF-8, names in ASCII, namespaces
   // checked on every element, within its limits.
@@ -101,21 +144,21 @@ export function* eInvoiceClaim(packet: Uint8Array | null, checkpoint: () => void
   const scan = new Scan(xmp, checkpoint);
   seen?.(scan);
   try {
-    // No invoice namespace written out in the packet: no declaration, and nothing to parse. (One written with a
+    // None of the namespaces written out in the packet: no declaration, and nothing to parse. (One written with a
     // character reference gives none either: a conservative null.)
     const n = xmp.length;
-    if (![...SCHEMAS.keys()].some((uri) => scan.find(uri, 0, n) >= 0)) return null;
+    if (![...wanted.keys()].some((uri) => scan.find(uri, 0, n) >= 0)) return null;
     // (The packet's text is decoded once, for the check and for the reading.)
     const xml = yield* checkText(xmp, checkpoint);
     if (!xml.wellFormed) return null;
-    return yield* claim(scan);
+    return yield* walk(scan, wanted);
   } catch (error) {
     if (error instanceof OverBudget) return null;
     throw error;
   }
 }
 
-function* claim(scan: Scan): Generator<void, EInvoiceClaim | null, void> {
+function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>): Generator<void, Values | null, void> {
   const xmp = scan.text;
   const n = xmp.length;
   // The tags, one at a time with the text after each, read one ahead: nothing is kept per tag.
@@ -190,14 +233,14 @@ function* claim(scan: Scan): Generator<void, EInvoiceClaim | null, void> {
     for (const p of bound) scope.get(p)!.pop();
   };
   const stack: Open[] = [];
-  const values = new Map<EInvoiceClaim['schema'], Map<Property, Map<string, string>>>();
-  const add = (schema: EInvoiceClaim['schema'], prop: string, value: string | null, lang: string): boolean => {
-    if (!PROPERTY_NAMES.has(prop)) return true;
+  const values: Values = new Map();
+  const add = (schema: string, prop: string, value: string | null, lang: string): boolean => {
+    if (!wanted.get(schema)!.has(prop)) return true;
     if (value === null) return false;
     let props = values.get(schema);
     if (!props) values.set(schema, (props = new Map()));
-    let set = props.get(prop as Property);
-    if (!set) props.set(prop as Property, (set = new Map()));
+    let set = props.get(prop);
+    if (!set) props.set(prop, (set = new Map()));
     // One value in two languages is two statements for an RDF reader: not one value.
     if (set.has(value) && set.get(value) !== lang) return false;
     set.set(value, lang);
@@ -347,16 +390,16 @@ function* claim(scan: Scan): Generator<void, EInvoiceClaim | null, void> {
       attrs.some((a) => (a.uri === RDF || a.uri === null) && a.local === 'about');
     if (about) {
       for (const a of attrs) {
-        const schema = a.uri === null ? undefined : SCHEMAS.get(a.uri);
+        const schema = a.uri === null || !wanted.has(a.uri) ? undefined : a.uri;
         if (!schema) continue;
         // A value as written with a raw tab or end of line: not every RDF/XML parser normalises it.
-        if (PROPERTY_NAMES.has(a.local) && scan.fits(RAW_SPACE, a.value, a.value.length)) return null;
+        if (wanted.get(schema)!.has(a.local) && scan.fits(RAW_SPACE, a.value, a.value.length)) return null;
         if (a.value.length > MAX_VALUE || !add(schema, a.local, yield* xmlValue(a.value, true, scan), lang)) return null;
       }
     }
     if (parent?.about) {
-      const schema = el.uri === null ? undefined : SCHEMAS.get(el.uri);
-      if (schema && PROPERTY_NAMES.has(el.local)) {
+      const schema = el.uri === null || !wanted.has(el.uri) ? undefined : el.uri;
+      if (schema && wanted.get(schema)!.has(el.local)) {
         // A plain value: the text up to the matching end tag, nothing in between, no attribute but xml:lang, and no
         // raw carriage return (not every RDF/XML parser turns it into a line feed).
         const plain = !tag.selfClosing && following?.tag.name === `/${tag.name}` && attrs.every((a) => a.uri === XML_NAMESPACE && a.local === 'lang');
@@ -375,24 +418,5 @@ function* claim(scan: Scan): Generator<void, EInvoiceClaim | null, void> {
   }
   // More than one rdf:RDF gives no declaration: readers that take only the first one would not see a declaration
   // written in a later one, and a declaration could be put together from two.
-  if (rdfRoots > 1 || values.size !== 1) return null;
-  const [[schema, props]] = values;
-  const one = (prop: Property): string | null | undefined => {
-    const set = props.get(prop);
-    if (!set) return null;
-    return set.size === 1 ? [...set.keys()][0] : undefined;
-  };
-  const claim: EInvoiceClaim = { schema, documentType: null, documentFileName: null, version: null, conformanceLevel: null };
-  const fields: [Property, 'documentType' | 'documentFileName' | 'version' | 'conformanceLevel'][] = [
-    ['DocumentType', 'documentType'],
-    ['DocumentFileName', 'documentFileName'],
-    ['Version', 'version'],
-    ['ConformanceLevel', 'conformanceLevel'],
-  ];
-  for (const [prop, field] of fields) {
-    const v = one(prop);
-    if (v === undefined) return null;
-    claim[field] = v;
-  }
-  return claim;
+  return rdfRoots > 1 ? null : values;
 }

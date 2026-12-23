@@ -21,6 +21,8 @@ export interface Analysis {
   inspection: Inspection;
   metadata: Metadata;
   embeddedFiles: EmbeddedFiles;
+  /** The XMP packet's own bytes, which the claims are read from; null without one. */
+  packet: Uint8Array | null;
 }
 
 const INFO_FIELDS: InfoField[] = ['Title', 'Author', 'Subject', 'Keywords', 'Creator', 'Producer', 'CreationDate', 'ModDate', 'Trapped'];
@@ -305,7 +307,7 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work, reading?: Partia
   const { linearized, hidden: hiddenObjects } = yield* surveyDefinitions(reader);
 
   // The PDF/A claim, in short steps; at the same point of the work as before, so errors come in the same order.
-  const pdfa = xmp === null ? null : yield* pdfaClaim(xmp, () => work.checkpoint());
+  const pdfa = packet === null ? null : yield* pdfaClaim(packet.bytes, () => work.checkpoint());
   const inspection: Inspection = {
     version,
     pages: pageSizes.length,
@@ -340,5 +342,5 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work, reading?: Partia
     reading.reader = reader;
     reading.catalog = catalog;
   }
-  return { inspection, metadata: { info: info.values, xmp, eInvoice }, embeddedFiles };
+  return { inspection, metadata: { info: info.values, xmp, eInvoice }, embeddedFiles, packet: packet?.bytes ?? null };
 }
