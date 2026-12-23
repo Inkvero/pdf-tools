@@ -9,7 +9,8 @@
 // gives no declaration. Namespaces are resolved in scope (bindings on the element and its ancestors), and only
 // the properties of a node element with rdf:about (no rdf:ID or rdf:nodeID) count, as its attributes or as its
 // child elements with a plain value. The e-invoice declaration takes only rdf:about="" and one rdf:RDF; the
-// identification takes any rdf:about and any number of rdf:RDF, its values gathered over the whole packet.
+// identification takes any rdf:about and any number of rdf:RDF, its values gathered over the whole packet, and
+// skips comments and processing instructions between the elements inside rdf:RDF, where the e-invoice reading stops.
 //
 // The e-invoice declaration is read from UTF-8 packets only; the identification also from UTF-16 ones with a byte
 // order mark, as before. The well-formedness check is made once for a packet (XmpPacket), however many declarations
@@ -112,9 +113,15 @@ interface Rule {
   about: 'empty' | 'any';
   /** Whether a UTF-16 packet with a byte order mark is read. */
   utf16: boolean;
+  /**
+   * Whether comments and processing instructions between the elements inside rdf:RDF are skipped (the
+   * identification), or make the packet unread (the e-invoice declaration, as since 0.1). One inside a property
+   * value gives no value either way.
+   */
+  commentsInRdf: boolean;
 }
-const INVOICE_RULE: Rule = { about: 'empty', utf16: false };
-const IDENTIFICATION_RULE: Rule = { about: 'any', utf16: true };
+const INVOICE_RULE: Rule = { about: 'empty', utf16: false, commentsInRdf: false };
+const IDENTIFICATION_RULE: Rule = { about: 'any', utf16: true, commentsInRdf: true };
 
 interface Tag {
   name: string;
@@ -236,35 +243,42 @@ function* read(packet: XmpPacket, wanted: ReadonlyMap<string, ReadonlySet<string
     if (![...wanted.keys()].some((uri) => scan.find(uri, 0, n) >= 0)) return null;
     // (The packet's text is decoded once, for the check and for the reading; the check is made once a packet.)
     if (!(yield* packet.wellFormed(checkpoint))) return null;
-    return yield* walk(scan, wanted, rule.about);
+    return yield* walk(scan, wanted, rule);
   } catch (error) {
     if (error instanceof OverBudget) return null;
     throw error;
   }
 }
 
-function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, aboutRule: Rule['about']): Generator<void, Walked | null, void> {
+function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rule: Rule): Generator<void, Walked | null, void> {
   const xmp = scan.text;
   const n = xmp.length;
   // The tags, one at a time with the text after each, read one ahead: nothing is kept per tag.
   let i = 0;
-  /** The next tag and the text after it; MARK for a run of comments and processing instructions; null at the end, or for something not read. */
+  /**
+   * The next tag and the text after it; MARK for a run of comments and processing instructions, with the text
+   * between and after them; null at the end, or for something not read.
+   */
   const nextTag = function* (): Generator<void, { tag: Tag; text: string } | null | undefined, void> {
     let marked = false;
+    const gaps: string[] = [];
     while (i < n) {
       if (scan.due()) yield;
       const lt = scan.find('<', i, n);
       if (lt < 0) break;
       if (scan.at('<!--', lt) || scan.at('<?', lt)) {
         // One mark for a run of comments and processing instructions, so that a property value split by one is
-        // not read as its first part. (The packet is well-formed: each ends.)
+        // not read as its first part. (The packet is well-formed: each ends.) The text before the first is the
+        // text after the tag before it; the text after each is kept with the mark.
+        if (marked) gaps.push(scan.take(i, lt));
         i = scan.at('<!--', lt) ? scan.find('-->', lt + 4, n) + 3 : scan.find('?>', lt + 2, n) + 2;
         marked = true;
         continue;
       }
       if (marked) {
+        gaps.push(scan.take(i, lt));
         i = lt;
-        return { tag: MARK, text: '' };
+        return { tag: MARK, text: gaps.join('') };
       }
       // A CDATA section (a DOCTYPE is not well-formed here): not read.
       const c1 = scan.code(lt + 1);
@@ -283,7 +297,8 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, abo
       i = tag.end;
       return { tag, text: following(tag.end) };
     }
-    return marked ? { tag: MARK, text: '' } : null;
+    if (marked) gaps.push(scan.take(i, n));
+    return marked ? { tag: MARK, text: gaps.join('') } : null;
   };
 
   // The elements, with namespaces resolved in scope: one map of prefix to the stack of its bindings, a binding
@@ -352,8 +367,11 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, abo
     const { tag, text } = current;
     current = following;
     if (tag === MARK) {
-      // A comment or processing instruction inside rdf:RDF: not every RDF/XML parser reads around it.
-      if (inRdf > 0) return null;
+      // A comment or processing instruction inside rdf:RDF: the e-invoice declaration is not read around one (not
+      // every RDF/XML parser did); the identification skips it, and the text after it is text of the element it
+      // stands in, as the text before it is.
+      if (inRdf > 0 && !rule.commentsInRdf) return null;
+      if (!content(text)) return null;
       continue;
     }
     if (tag.name.startsWith('/')) {
@@ -472,7 +490,7 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, abo
     const about =
       role === 'node' &&
       attrs.every(
-        (a) => !((a.uri === RDF || (a.uri === null && (a.local === 'about' || a.local === 'ID'))) && (a.local === 'ID' || a.local === 'nodeID' || (aboutRule === 'empty' && a.local === 'about' && a.value !== ''))),
+        (a) => !((a.uri === RDF || (a.uri === null && (a.local === 'about' || a.local === 'ID'))) && (a.local === 'ID' || a.local === 'nodeID' || (rule.about === 'empty' && a.local === 'about' && a.value !== ''))),
       ) &&
       attrs.some((a) => (a.uri === RDF || a.uri === null) && a.local === 'about');
     if (about) {

@@ -118,7 +118,13 @@ const CASES: Case[] = [
   { name: 'gives no claim for a declaration in a comment only', text: packet(desc(A, '<dc:format xmlns:dc="http://purl.org/dc/elements/1.1/">application/pdf</dc:format>'), { head: '<!-- <pdfaid:part>2</pdfaid:part> -->' }), expected: null },
   { name: 'reads the real claim beside a comment before the root that states another', text: packet(desc(`${A} pdfaid:part="2"`), { head: `<!-- <rdf:Description ${A} pdfaid:part="4"/> -->` }), expected: claim(2) },
   { name: 'reads the real claim beside a comment after the root', text: packet(desc(`${A} pdfaid:part="2"`), { tail: '<!-- pdfaid:part="4" -->' }), expected: claim(2) },
-  { name: 'gives no claim when a comment stands inside rdf:RDF', text: packet(`<!-- note -->${desc(`${A} pdfaid:part="2"`)}`), expected: null },
+  { name: 'reads the claim when a comment stands inside rdf:RDF, before the description', text: packet(`<!-- note -->${desc(`${A} pdfaid:part="2"`)}`), expected: claim(2) },
+  { name: 'reads the claim when a comment stands inside the description, before the property', text: one(A, '<!-- note --><pdfaid:part>2</pdfaid:part>'), expected: claim(2) },
+  { name: 'reads the claim when a processing instruction stands between two properties', text: one(A, '<pdfaid:part>2</pdfaid:part><?pi x?><pdfaid:conformance>B</pdfaid:conformance>'), expected: claim(2, 'B') },
+  { name: 'reads the claim after a run of comments and processing instructions with white space between them', text: one(A, '<!-- a -->\n <?pi?>\n<!-- b --> <pdfaid:part>3</pdfaid:part>'), expected: claim(3) },
+  { name: 'gives no claim for text after a comment in a description', text: one(A, '<!-- note -->2<pdfaid:part>2</pdfaid:part>'), expected: null },
+  { name: 'gives no claim for text between two comments in rdf:RDF', text: packet(`<!-- a -->x<!-- b -->${desc(`${A} pdfaid:part="2"`)}`), expected: null },
+  { name: 'gives no claim when a processing instruction splits a property value', text: one(A, '<pdfaid:part>2<?pi?></pdfaid:part>'), expected: null },
   { name: 'gives no claim when a comment splits a property value', text: one(A, '<pdfaid:part>2<!-- x --></pdfaid:part>'), expected: null },
   { name: 'gives no claim for a declaration in a processing instruction', text: packet(desc(A), { head: '<?note pdfaid:part="2"?>' }), expected: null },
   { name: 'gives no claim when a processing instruction stands in a property', text: one(A, '<pdfaid:part><?x?>2</pdfaid:part>'), expected: null },
@@ -152,7 +158,7 @@ const CASES: Case[] = [
   { name: 'gives no claim for different values in two rdf:RDF elements', text: twoRoots(desc(`${A} pdfaid:part="2" pdfaid:conformance="B"`), desc(`${A} pdfaid:part="3" pdfaid:conformance="B"`)), expected: null },
   { name: 'reads part and conformance from two rdf:RDF elements, one property in each', text: twoRoots(desc(`${A} pdfaid:part="2"`), desc(`${A} pdfaid:conformance="U"`)), expected: claim(2, 'U') },
   { name: 'reads the claim in the first rdf:RDF and the e-invoice in the second', text: twoRoots(desc(`${A} pdfaid:part="3" pdfaid:conformance="B"`), desc(`xmlns:fx="${FX}"`, INVOICE)), expected: claim(3, 'B') },
-  { name: 'gives no claim when the second rdf:RDF is not read as RDF (a comment inside it)', text: twoRoots(desc(`${A} pdfaid:part="2"`), '<!-- note -->'), expected: null },
+  { name: 'reads the claim when the second rdf:RDF holds only a comment', text: twoRoots(desc(`${A} pdfaid:part="2"`), '<!-- note -->'), expected: claim(2) },
   { name: 'gives no claim from properties outside rdf:RDF', text: `<x:xmpmeta xmlns:x="adobe:ns:meta/" ${A}><pdfaid:part>2</pdfaid:part><rdf:RDF xmlns:rdf="${RDF}"></rdf:RDF></x:xmpmeta>`, expected: null },
   { name: 'gives no claim from an attribute of rdf:RDF itself', text: packet(desc(''), { rdfAttrs: ` ${A} pdfaid:part="2"` }), expected: null },
   { name: 'gives no claim for a property element holding an element', text: one(A, '<pdfaid:part><rdf:Bag><rdf:li>2</rdf:li></rdf:Bag></pdfaid:part>'), expected: null },
@@ -250,7 +256,12 @@ describe('the e-invoice declaration keeps its own rules beside the identificatio
     expect(drive(eInvoiceClaim(bytes, () => {}))).toBeNull();
     expect(drive(pdfaClaim(bytes, () => {}))).toEqual(claim(3, 'B'));
   });
-    it('gives no declaration from a description with a non-empty rdf:about', () => {
+    it('gives no declaration when a comment stands inside rdf:RDF, where the identification reads its claim', () => {
+    const bytes = utf8(packet(`<!-- note -->${desc(`${A} pdfaid:part="3" pdfaid:conformance="B"`)}${fx}`));
+    expect(drive(eInvoiceClaim(bytes, () => {}))).toBeNull();
+    expect(drive(pdfaClaim(bytes, () => {}))).toEqual(claim(3, 'B'));
+  });
+  it('gives no declaration from a description with a non-empty rdf:about', () => {
     expect(drive(eInvoiceClaim(utf8(packet(desc(`xmlns:fx="${FX}"`, INVOICE, 'rdf:about="uuid:6f0c1a2e-0000-4000-8000-000000000001"'))), () => {}))).toBeNull();
   });
 });

@@ -4,8 +4,7 @@
 // Files with the long runs the header scan, the integer-form check and the PDF/A claim reader give way inside
 // (line ends, comments, separator lines, white space, repeated keys, colons), at sizes around the borders where
 // each loop gives way, read to the same results as release 0.3.1 gave. The expected values were recorded from
-// that release (see support/header-scan-expected.ts), but for the PDF/A claim of the packets whose comment stands
-// inside rdf:RDF: the claim is read from the packet's structure since, and a comment there gives none.
+// that release (see support/header-scan-expected.ts).
 
 import { open } from '../src/index.ts';
 import { pdfaClaim } from '../src/pdfa.ts';
@@ -26,7 +25,7 @@ describe('files with long runs read to the results of release 0.3.1', () => {
   }
 });
 
-describe('packets with runs of colons give the claims of the structure reading', () => {
+describe('packets with runs of colons give the claims of release 0.3.1', () => {
   it('has a recorded claim for every packet', () => {
     expect(Object.keys(CLAIMS).sort()).toEqual(PACKETS.map((p) => p.id).sort());
   });

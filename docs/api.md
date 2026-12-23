@@ -586,7 +586,9 @@ way. A claim is read only when all of these hold, and otherwise `pdfa` is `null`
 
 1. the packet is UTF-8 text (a byte order mark allowed), or UTF-16 after a byte order mark (`FE FF` or `FF FE`; its
    XML declaration may then name UTF-16), and well-formed XML by the check of embedded XML files, with no CDATA
-   section and no unbound prefix, in the RDF/XML shape described for the e-invoice declaration;
+   section and no unbound prefix, in the RDF/XML shape described for the e-invoice declaration, except that comments
+   and processing instructions between the elements inside `rdf:RDF` are skipped (one inside a property value still
+   gives no value);
 2. `part` and `conformance` (for PDF/UA: `part`) are in the identification namespace
    (`http://www.aiim.org/pdfa/ns/id/`; PDF/UA: `http://www.aiim.org/pdfua/ns/id/`) by the binding in scope, as an
    attribute of an `rdf:Description` (or a typed node) with `rdf:about`, whatever its value, or as its child element
