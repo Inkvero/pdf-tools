@@ -70,7 +70,7 @@ test('the stamp is drawn in the colour space of the PDF/A output intent: gray, R
   expect(stampColours(gray, (await stamp(gray, { text: 'x' })).bytes)).toEqual(['0.35 g']);
   const cmyk = pdfaInvoice({ space: 'cmyk' });
   expect(stampColours(cmyk, (await stamp(cmyk, { text: 'x' })).bytes)).toEqual(['0 0 0 0.65 k']);
-  // An output intent that is not for PDF/A does not decide: RGB.
+  // An output intent that is not for PDF/A does not decide: as with none, a calibrated grey (stamp-calibrated).
   const other = pdfaInvoice({ space: 'gray', subtype: 'GTS_PDFX' });
-  expect(stampColours(other, (await stamp(other, { text: 'x' })).bytes)).toEqual(['0.35 0.35 0.35 rg']);
+  expect(stampColours(other, (await stamp(other, { text: 'x' })).bytes)).toEqual(['/IvStamp cs 0.35 sc']);
 });

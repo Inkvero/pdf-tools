@@ -154,8 +154,9 @@ export function cmykProfile(): Uint8Array {
   ]);
 }
 
-/** An operator setting a colour given in RGB, written in `space` (`rg`/`RG`, `g`/`G` or `k`/`K`). */
-function colourOp(space: 'rgb' | 'gray' | 'cmyk', r: number, g: number, b: number, stroke: boolean): string {
+/** An operator setting a colour given in RGB, written in `space` (`rg`/`RG`, `g`/`G` or `k`/`K`; none for `'none'`). */
+function colourOp(space: 'rgb' | 'gray' | 'cmyk' | 'none', r: number, g: number, b: number, stroke: boolean): string {
+  if (space === 'none') return '';
   const n = (x: number): string => String(Math.round(x * 1000) / 1000);
   if (space === 'gray') return `${n(0.299 * r + 0.587 * g + 0.114 * b)} ${stroke ? 'G' : 'g'}`;
   if (space === 'cmyk') return `${n(1 - r)} ${n(1 - g)} ${n(1 - b)} 0 ${stroke ? 'K' : 'k'}`;
@@ -268,8 +269,11 @@ export interface PdfaInvoiceOptions {
   catalog?: string;
   /** Extra entries of the first page's resources. */
   resources?: string;
-  /** The colour space the page draws in and its output intent's profile is for (`/N`). Default `'rgb'`. */
-  space?: 'rgb' | 'gray' | 'cmyk';
+  /**
+   * The colour space the page draws in and its output intent's profile is for (`/N`). Default `'rgb'`. `'none'`: the
+   * page sets no colour (all in the initial black) and the catalog has no `/OutputIntents` unless `outputIntents` says.
+   */
+  space?: 'rgb' | 'gray' | 'cmyk' | 'none';
   /** Further objects (numbers 50 to 99: 10 to 47 are the glyphs). */
   objects?: PdfObject[];
 }
@@ -351,13 +355,15 @@ export function pdfaInvoice(o: PdfaInvoiceOptions = {}): Uint8Array {
   const xmp = o.xmp === undefined ? invoiceXmpPdfa(o.part === undefined ? '2' : o.part, o.conformance === undefined ? 'B' : o.conformance, o.pdfua) : o.xmp;
   if (xmp !== null) objects.push({ num: 5, dict: '/Type /Metadata /Subtype /XML', stream: utf8(xmp) });
   const space = o.space ?? 'rgb';
-  const condition = o.condition === undefined ? (space === 'rgb' ? 'sRGB IEC61966-2.1' : space === 'gray' ? 'Example Shop Gray' : 'Example Shop CMYK') : o.condition;
+  // The intent object, written for 'none' too (unused unless `outputIntents` names it), is an RGB one then.
+  const intentSpace = space === 'none' ? 'rgb' : space;
+  const condition = o.condition === undefined ? (intentSpace === 'rgb' ? 'sRGB IEC61966-2.1' : intentSpace === 'gray' ? 'Example Shop Gray' : 'Example Shop CMYK') : o.condition;
   objects.push({ num: 6, body: `<< /Type /OutputIntent /S /${o.subtype ?? 'GTS_PDFA1'}${condition === null ? '' : ` /OutputConditionIdentifier (${condition}) /Info (${condition})`} /DestOutputProfile ${o.destOutputProfile ?? '7 0 R'} >>` });
-  const profile = o.profile ?? (space === 'rgb' ? rgbProfile() : space === 'gray' ? grayProfile() : cmykProfile());
-  const n = space === 'rgb' ? 3 : space === 'gray' ? 1 : 4;
+  const profile = o.profile ?? (intentSpace === 'rgb' ? rgbProfile() : intentSpace === 'gray' ? grayProfile() : cmykProfile());
+  const n = intentSpace === 'rgb' ? 3 : intentSpace === 'gray' ? 1 : 4;
   objects.push(o.profileObject ? { num: 7, ...o.profileObject } : o.plainProfile ? { num: 7, dict: `/N ${n}`, stream: profile } : { num: 7, dict: `/N ${n} /Filter /FlateDecode`, stream: flate(profile) });
 
-  const intents = o.outputIntents === undefined ? '/OutputIntents [6 0 R]' : o.outputIntents === '' ? '' : `/OutputIntents ${o.outputIntents}`;
+  const intents = o.outputIntents === undefined ? (space === 'none' ? '' : '/OutputIntents [6 0 R]') : o.outputIntents === '' ? '' : `/OutputIntents ${o.outputIntents}`;
   objects.push({ num: 1, body: `<< /Type /Catalog /Pages 2 0 R ${xmp === null ? '' : '/Metadata 5 0 R'} ${intents} ${o.catalog ?? ''} >>` });
   const kids = Array.from({ length: pages }, (_, i) => `${100 + 2 * i} 0 R`);
   objects.push({ num: 2, body: `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${pages} >>` });
@@ -367,7 +373,7 @@ export function pdfaInvoice(o: PdfaInvoiceOptions = {}): Uint8Array {
       '40 770 515 40 re f',
       colourOp(space, 0.92, 0.93, 0.95, false),
       '40 560 515 150 re f',
-      `${colourOp(space, 0.2, 0.2, 0.2, true)} 1.5 w`,
+      `${colourOp(space, 0.2, 0.2, 0.2, true)} 1.5 w`.trimStart(),
       '40 540 m 555 540 l S',
       colourOp(space, 1, 1, 1, false),
       `BT /F1 16 Tf 56 782 Td (${title}) Tj ET`,

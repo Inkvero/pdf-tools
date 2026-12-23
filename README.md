@@ -174,7 +174,8 @@ to 4 points, and below that the text is cut with `…`. Each page's own content 
 behind changes the stamp, and the stamp reads upright for every page rotation. Repaired and encrypted files (those
 that open without a password) are stamped too. A signed file keeps its signed revision untouched, but readers will
 say that it was changed after signing: `report.signed` and `report.certifiedNoChanges` tell you before you keep the
-result. A file that claims PDF/A gets the stamp in its output intent's colour space. Options, limits and the exact
+result. A file that claims PDF/A gets the stamp in its output intent's colour space, or in a calibrated one when it
+has no output intent. Options, limits and the exact
 placement are in [docs/api.md](docs/api.md#stampbytes-options-promisestampresult).
 
 ## An image as a page

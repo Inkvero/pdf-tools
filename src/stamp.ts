@@ -10,9 +10,9 @@ import { damaged, limitError } from './errors.ts';
 import { bundledFont, shapeText } from './font/font.ts';
 import { fontObjects } from './font/subset.ts';
 import type { StampSnapshot } from './options.ts';
-import { colourFor, layoutStamp, type PageGeometry } from './stamp-layout.ts';
+import { calibratedSpace, colourFor, layoutStamp, type PageGeometry } from './stamp-layout.ts';
 import { stampFacts } from './stamp-report.ts';
-import { checkObjectValues, closeStream, collectPages, DEFAULT_MEDIA_BOX, fontNameOf, geometryOf, hasContents, nodeVersion, openStream, pageVersion, walkContents, type StampPage } from './stamp-page.ts';
+import { checkObjectValues, closeStream, collectPages, colourSpaceNameOf, DEFAULT_MEDIA_BOX, fontNameOf, geometryOf, hasContents, nodeVersion, openStream, pageVersion, walkContents, type StampPage } from './stamp-page.ts';
 import type { StampResult } from './types.ts';
 import { planUpdate, writeUpdate, type NewObject } from './update.ts';
 import { PdfDict, PdfRef } from './values.ts';
@@ -60,6 +60,8 @@ export function* stampSteps(snapshot: StampSnapshot, work: Work): Generator<void
   const font = bundledFont();
   const shaped = shapeText(snapshot.text, font, snapshot.missingGlyph);
   const colour = colourFor(snapshot.color, intent);
+  // A calibrated colour is drawn in a colour space of the page's resources; a device colour needs none.
+  const colourSpace = calibratedSpace(colour);
   const pages = yield* collectPages(reader, catalog, work);
   // A page tree without pages: nothing to stamp, and a file with only the stamp's font added would say otherwise.
   if (pages.length === 0) throw damaged('a page tree without pages');
@@ -79,7 +81,8 @@ export function* stampSteps(snapshot: StampSnapshot, work: Work): Generator<void
     const geometry = found ?? { media: [...DEFAULT_MEDIA_BOX] as [number, number, number, number], crop: undefined, rotate: 0, userUnit: 1 };
     const wrap = yield* walkContents(reader, page, work);
     const fontName = yield* fontNameOf(reader, page);
-    const layout = layoutStamp(geometry, shaped, font, { position: snapshot.position, size: snapshot.size, margin: snapshot.margin, colour }, fontName);
+    const spaceName = colourSpace === undefined ? undefined : yield* colourSpaceNameOf(reader, page);
+    const layout = layoutStamp(geometry, shaped, font, { position: snapshot.position, size: snapshot.size, margin: snapshot.margin, colour, colourSpace: spaceName }, fontName);
     for (const g of layout.gids) gids.add(g);
     lines = Math.max(lines, layout.lines);
     truncated ||= layout.truncated;
@@ -119,7 +122,7 @@ export function* stampSteps(snapshot: StampSnapshot, work: Work): Generator<void
   for (const p of planned) {
     work.checkpoint();
     yield;
-    const { dict } = yield* pageVersion(reader, p.page, { open: openRefs[p.open] ?? stampRefs[p.stamp], close: closeRefs[p.close] ?? stampRefs[p.stamp], stamp: stampRefs[p.stamp], font: type0 }, p.geometry);
+    const { dict } = yield* pageVersion(reader, p.page, { open: openRefs[p.open] ?? stampRefs[p.stamp], close: closeRefs[p.close] ?? stampRefs[p.stamp], stamp: stampRefs[p.stamp], font: type0, colourSpace }, p.geometry);
     yield* checkObjectValues(dict, work);
     if (p.page.direct) {
       let entry = nodes.get(p.page.direct.parent);

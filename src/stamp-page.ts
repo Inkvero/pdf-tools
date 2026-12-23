@@ -9,7 +9,8 @@
 // many `q` as the original's `Q` run below its `q`, plus one, so that nothing the original does can pop it; `close`
 // ends an open text object and closes every `q` still open, so the stamp is drawn in the page's initial graphics state.
 // /Resources becomes a new direct dictionary: the resources in force copied shallowly, with /Font copied shallowly
-// plus the stamp's font. Inherited /MediaBox, /CropBox and /Rotate are written on the version.
+// plus the stamp's font, and for a calibrated colour /ColorSpace the same way plus the stamp's colour space.
+// Inherited /MediaBox, /CropBox and /Rotate are written on the version.
 
 import { readPages, type PageNode } from './document.ts';
 import type { PageGeometry } from './stamp-layout.ts';
@@ -299,14 +300,19 @@ function holderOf(reader: Reader, node: PageNode | undefined): Definition | unde
 
 /** The name of the stamp's font in /Font: /IvStamp, or /IvStamp1, /IvStamp2... when that is taken. */
 export function* fontNameFor(fonts: PdfDict | undefined): Generator<void, string, void> {
+  return yield* nameFor(fonts);
+}
+
+/** The stamp's name in a resource dictionary (/Font, /ColorSpace): /IvStamp, or /IvStamp1, /IvStamp2... when taken. */
+function* nameFor(named: PdfDict | undefined): Generator<void, string, void> {
   const due = stepEvery();
   const taken = new Set<string>();
-  for (const [k] of fonts?.entries ?? []) {
+  for (const [k] of named?.entries ?? []) {
     if (due()) yield;
     taken.add(k);
   }
   if (!taken.has('IvStamp')) return 'IvStamp';
-  // At most one more name to try than /Font has entries.
+  // At most one more name to try than the dictionary has entries.
   for (let i = 1; ; i += 1) {
     if (due()) yield;
     if (!taken.has(`IvStamp${i}`)) return `IvStamp${i}`;
@@ -325,9 +331,14 @@ function resourcesOf(reader: Reader, page: StampPage): { resDict: PdfDict | unde
   const res = resIn ? reader.resolveWithDefinition(resIn.value) : undefined;
   const resHolder = res?.definition ?? holderOf(reader, resIn?.on);
   const resDict = res?.value instanceof PdfDict ? res.value : undefined;
-  const fontsIn = resDict ? reader.resolveWithDefinition(resDict.get('Font')) : undefined;
-  const fonts = fontsIn?.value instanceof PdfDict ? fontsIn.value : undefined;
-  return { resDict, resHolder, fonts, fontHolder: fontsIn?.definition ?? resHolder };
+  const { dict: fonts, holder: fontHolder } = subResource(reader, resDict, resHolder, 'Font');
+  return { resDict, resHolder, fonts, fontHolder };
+}
+
+/** A dictionary of the resources (/Font, /ColorSpace) with the definition that holds its direct strings. */
+function subResource(reader: Reader, resDict: PdfDict | undefined, resHolder: Definition | undefined, key: string): { dict: PdfDict | undefined; holder: Definition | undefined } {
+  const found = resDict ? reader.resolveWithDefinition(resDict.get(key)) : undefined;
+  return { dict: found?.value instanceof PdfDict ? found.value : undefined, holder: found?.definition ?? resHolder };
 }
 
 /** The name the stamp's font takes in the page's new /Font. */
@@ -335,12 +346,24 @@ export function* fontNameOf(reader: Reader, page: StampPage): Generator<void, st
   return yield* fontNameFor(resourcesOf(reader, page).fonts);
 }
 
+/** The name the stamp's colour space takes in the page's new /ColorSpace. */
+export function* colourSpaceNameOf(reader: Reader, page: StampPage): Generator<void, string, void> {
+  const { resDict, resHolder } = resourcesOf(reader, page);
+  return yield* nameFor(subResource(reader, resDict, resHolder, 'ColorSpace').dict);
+}
+
 /**
  * The new version of a page: every key of the page in force kept, except /Contents (wrapped, the stamp after) and
- * /Resources (a new direct dictionary with the stamp's font); inherited boxes and rotation written on it, and the
- * media box readers default to when it has none. Strings are held plain. A step every 1,024 entries or values copied.
+ * /Resources (a new direct dictionary with the stamp's font, and its colour space when `parts.colourSpace` is given);
+ * inherited boxes and rotation written on it, and the media box readers default to when it has none. Strings are held
+ * plain. A step every 1,024 entries or values copied.
  */
-export function* pageVersion(reader: Reader, page: StampPage, parts: { open: PdfRef; close: PdfRef; stamp: PdfRef; font: PdfRef }, geometry: PageGeometry | undefined): Generator<void, { dict: PdfDict; fontName: string }, void> {
+export function* pageVersion(
+  reader: Reader,
+  page: StampPage,
+  parts: { open: PdfRef; close: PdfRef; stamp: PdfRef; font: PdfRef; colourSpace?: PdfValue | undefined },
+  geometry: PageGeometry | undefined,
+): Generator<void, { dict: PdfDict; fontName: string }, void> {
   const due = stepEvery();
   const node = page.node;
   const own = node.node;
@@ -359,8 +382,16 @@ export function* pageVersion(reader: Reader, page: StampPage, parts: { open: Pdf
   const fontName = yield* fontNameFor(fonts);
   const fontEntries = yield* plainEntries(reader, fonts?.entries ?? [], fontHolder, due);
   fontEntries.push([fontName, parts.font]);
-  const resEntries = yield* plainEntries(reader, (resDict?.entries ?? []).filter(([k]) => k !== 'Font'), resHolder, due);
+  const replaced = (k: string): boolean => k === 'Font' || (parts.colourSpace !== undefined && k === 'ColorSpace');
+  const resEntries = yield* plainEntries(reader, (resDict?.entries ?? []).filter(([k]) => !replaced(k)), resHolder, due);
   resEntries.push(['Font', new PdfDict(fontEntries)]);
+  if (parts.colourSpace !== undefined) {
+    // /ColorSpace the same way, with the stamp's colour space under a name it does not have.
+    const { dict: spaces, holder: spaceHolder } = subResource(reader, resDict, resHolder, 'ColorSpace');
+    const spaceEntries = yield* plainEntries(reader, spaces?.entries ?? [], spaceHolder, due);
+    spaceEntries.push([yield* nameFor(spaces), parts.colourSpace]);
+    resEntries.push(['ColorSpace', new PdfDict(spaceEntries)]);
+  }
   entries.push(['Resources', new PdfDict(resEntries)]);
 
   const originals: PdfValue[] = [];

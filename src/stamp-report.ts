@@ -3,15 +3,17 @@
 
 // What the stamp's report says about the file itself: whether it was repaired or is encrypted, whether it is signed
 // or certified with no changes allowed, which kinds of active content it holds, whether it claims PDF/A, and the
-// colour space of its PDF/A output intent (which the stamp's colour follows). Nothing here changes what is written.
+// colour space of its PDF/A output intent (which the stamp's colour follows; a calibrated one when the file claims
+// PDF/A without such an intent). Nothing here changes what is written.
 
 import type { Analysis } from './document.ts';
 import type { Reader } from './reader.ts';
+import type { StampIntent } from './stamp-layout.ts';
 import type { ActiveKind, StampReport } from './types.ts';
 import { isName, PdfDict, PdfRef, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
-export type StampFacts = Omit<StampReport, 'pages' | 'lines' | 'truncated' | 'replaced'> & { intent: 'rgb' | 'gray' | 'cmyk' | undefined };
+export type StampFacts = Omit<StampReport, 'pages' | 'lines' | 'truncated' | 'replaced'> & { intent: StampIntent };
 
 /** The order `activeContent` lists the kinds in: that of `ActiveKind`. */
 const KIND_ORDER = {
@@ -51,7 +53,8 @@ export function* stampFacts(reader: Reader, catalog: PdfDict, analysis: Analysis
     certifiedNoChanges,
     activeContent,
     pdfaClaim: inspection.pdfa !== null,
-    intent: intentSpace(reader, catalog),
+    // A device colour in a PDF/A file needs a PDF/A output intent; without one the stamp's colour is calibrated.
+    intent: inspection.pdfa !== null && pdfaIntent(reader, catalog) === undefined ? 'calibrated' : intentSpace(reader, catalog),
   };
 }
 
@@ -120,14 +123,20 @@ function certifiesNoChanges(reader: Reader, catalog: PdfDict): boolean {
  * else: the stamp is then drawn in DeviceRGB.
  */
 export function intentSpace(reader: Reader, catalog: PdfDict): 'gray' | 'rgb' | 'cmyk' | undefined {
+  const intent = pdfaIntent(reader, catalog);
+  if (!intent) return undefined;
+  const profile = reader.resolve(intent.get('DestOutputProfile'));
+  const n = profile instanceof PdfDict ? reader.resolve(profile.get('N')) : undefined;
+  return n === 1 ? 'gray' : n === 3 ? 'rgb' : n === 4 ? 'cmyk' : undefined;
+}
+
+/** The file's PDF/A output intent: the first `/S /GTS_PDFA1` entry of the catalog's `/OutputIntents`. */
+function pdfaIntent(reader: Reader, catalog: PdfDict): PdfDict | undefined {
   const list = reader.resolve(catalog.get('OutputIntents'));
   if (!Array.isArray(list)) return undefined;
   for (const item of list.slice(0, MAX_INTENTS)) {
     const intent = reader.resolve(item);
-    if (!(intent instanceof PdfDict) || !isName(reader.resolve(intent.get('S')), 'GTS_PDFA1')) continue;
-    const profile = reader.resolve(intent.get('DestOutputProfile'));
-    const n = profile instanceof PdfDict ? reader.resolve(profile.get('N')) : undefined;
-    return n === 1 ? 'gray' : n === 3 ? 'rgb' : n === 4 ? 'cmyk' : undefined;
+    if (intent instanceof PdfDict && isName(reader.resolve(intent.get('S')), 'GTS_PDFA1')) return intent;
   }
   return undefined;
 }

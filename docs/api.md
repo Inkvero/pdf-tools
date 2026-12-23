@@ -587,7 +587,8 @@ is given the 612 by 792 point box readers use for it).
   it, up to 1,024. A page that needs more, and a page whose content ends inside a string, an array, a dictionary or
   an inline image, is `DAMAGED`.
 - `/Resources` becomes a new dictionary: the resources in force, copied, with the stamp's font added to `/Font` under
-  a name the page does not use.
+  a name the page does not use; for a calibrated colour (see **Colour** below) its colour space is added to
+  `/ColorSpace` the same way.
 - An inherited `/MediaBox`, `/CropBox` or `/Rotate` is written on the page itself.
 
 Nothing else in the file is changed. The update's cross-reference section is of the kind of the file's last one
@@ -621,7 +622,11 @@ a page with a `/UserUnit`.
   line at 4 points between its top and bottom margins is used to its full height.
 - **Colour.** The colour is given as RGB. When the file claims PDF/A and its output intent is grey or CMYK, the
   stamp is drawn in that space instead, so that the claim stays true: grey as `0.299 R + 0.587 G + 0.114 B`, CMYK
-  with `K = 1 − max(R, G, B)`. The default grey is then `0.35` grey or `0 0 0 0.65` CMYK.
+  with `K = 1 − max(R, G, B)`. The default grey is then `0.35` grey or `0 0 0 0.65` CMYK. A file that claims PDF/A
+  but has no PDF/A output intent (none whose `/S` is `/GTS_PDFA1`) may use no device colour, so there the stamp is
+  drawn in a calibrated colour space that stands for sRGB: `/CalGray` (D65 white point, gamma 2.2) when R, G and B
+  are equal, as for the default grey, and `/CalRGB` (the same, with sRGB's primaries) otherwise, with the values as
+  given. Every other file gets the colour in `/DeviceRGB`.
 
 **What is not blocked, and is reported or documented instead:**
 

@@ -18,6 +18,18 @@ describe.skipIf(!hasVeraPdf())('veraPDF on stamped PDF/A files', () => {
     }
   });
 
+  it('a valid PDF/A-3b file without an output intent stays valid: the stamp is drawn in CalGray, or CalRGB', { timeout: 300_000 }, async () => {
+    const input = pdfaInvoice({ title: 'Receipt no intent', pages: 2, part: '3', space: 'none' });
+    const before = await veraPdf(input, '3b');
+    expect(before.passed, `before\n${before.output}`).toBe(true);
+    for (const color of [undefined, [0.8, 0.1, 0.1] as [number, number, number]]) {
+      const { bytes, report } = await stamp(input, { text: 'Beleg · Ayşe Yılmaz · 2026-12-22', ...(color ? { color } : {}) });
+      expect(report.pdfaClaim).toBe(true);
+      const after = await veraPdf(bytes, '3b');
+      expect(after.passed, `${String(color)} after\n${after.output}`).toBe(true);
+    }
+  });
+
   it('a valid PDF/A-1b file stays valid (the font carries its CIDSet)', { timeout: 120_000 }, async () => {
     const input = pdfaInvoice({ title: 'Receipt part one', part: '1', conformance: 'B' });
     const before = await veraPdf(input, '1b');

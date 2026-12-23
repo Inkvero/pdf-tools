@@ -10,6 +10,7 @@
 import type { BundledFont, ShapedText } from './font/font.ts';
 import { numberText } from './serialise.ts';
 import type { StampPosition } from './types.ts';
+import { PdfDict, PdfName, type PdfValue } from './values.ts';
 
 export interface PageGeometry {
   media: [number, number, number, number];
@@ -18,7 +19,15 @@ export interface PageGeometry {
   userUnit: number;
 }
 
-export type ColourOp = { space: 'gray'; v: [number] } | { space: 'rgb'; v: [number, number, number] } | { space: 'cmyk'; v: [number, number, number, number] };
+export type ColourOp =
+  | { space: 'gray'; v: [number] }
+  | { space: 'rgb'; v: [number, number, number] }
+  | { space: 'cmyk'; v: [number, number, number, number] }
+  | { space: 'calgray'; v: [number] }
+  | { space: 'calrgb'; v: [number, number, number] };
+
+/** What the stamp's colour follows: the space of the file's PDF/A output intent, or a calibrated space (see `colourFor`). */
+export type StampIntent = 'rgb' | 'gray' | 'cmyk' | 'calibrated' | undefined;
 
 export interface StampStyle {
   position: StampPosition;
@@ -27,6 +36,8 @@ export interface StampStyle {
   /** Points of the displayed page from its edges; undefined: 12 from the top or bottom edge, 24 from the sides. */
   margin: number | undefined;
   colour: ColourOp;
+  /** For a calibrated colour: the name of its colour space in the page's /ColorSpace. */
+  colourSpace?: string;
 }
 
 export interface StampLayout {
@@ -58,9 +69,14 @@ const round = (n: number): number => {
 };
 const num = (n: number): string => numberText(round(n));
 
-/** The colour `rgb` in the colour space of the file's output intent (DeviceRGB when it has none). */
-export function colourFor(rgb: readonly [number, number, number], intent: 'rgb' | 'gray' | 'cmyk' | undefined): ColourOp {
+/**
+ * The colour `rgb` in the colour space of the file's PDF/A output intent; DeviceRGB when there is none. A file that
+ * claims PDF/A without a PDF/A output intent may use no device colour space: there (`'calibrated'`) a grey is drawn in
+ * CalGray and any other colour in CalRGB, both made to stand for sRGB.
+ */
+export function colourFor(rgb: readonly [number, number, number], intent: StampIntent): ColourOp {
   const [r, g, b] = rgb;
+  if (intent === 'calibrated') return r === g && g === b ? { space: 'calgray', v: [r] } : { space: 'calrgb', v: [r, g, b] };
   if (intent === 'gray') return { space: 'gray', v: [round(0.299 * r + 0.587 * g + 0.114 * b)] };
   if (intent === 'cmyk') {
     const k = 1 - Math.max(r, g, b);
@@ -71,7 +87,30 @@ export function colourFor(rgb: readonly [number, number, number], intent: 'rgb' 
   return { space: 'rgb', v: [r, g, b] };
 }
 
-const colourText = (c: ColourOp): string => `${c.v.map(num).join(' ')} ${c.space === 'gray' ? 'g' : c.space === 'rgb' ? 'rg' : 'k'}`;
+const DEVICE_OPERATOR = { gray: 'g', rgb: 'rg', cmyk: 'k' } as const;
+
+const colourText = (c: ColourOp, colourSpace: string | undefined): string => {
+  const values = c.v.map(num).join(' ');
+  // The stamp gives a calibrated colour the name of its colour space (stamp.ts); see `calibratedSpace`.
+  if (c.space === 'calgray' || c.space === 'calrgb') return `/${colourSpace!} cs ${values} sc`;
+  return `${values} ${DEVICE_OPERATOR[c.space]}`;
+};
+
+/** The D65 white point of sRGB. */
+const WHITE_POINT = [0.9505, 1, 1.089];
+/** The gamma that sRGB's curve is close to. */
+const GAMMA = 2.2;
+/** sRGB's primaries as linear RGB to XYZ, column by column (X, Y, Z of red, then green, then blue). */
+const SRGB_MATRIX = [0.4124, 0.2126, 0.0193, 0.3576, 0.7152, 0.1192, 0.1805, 0.0722, 0.9505];
+
+/** The colour space a calibrated colour is drawn in (a direct value for the page's /ColorSpace); undefined for a device colour. */
+export function calibratedSpace(c: ColourOp): PdfValue | undefined {
+  if (c.space === 'calgray') return [new PdfName('CalGray'), new PdfDict([['WhitePoint', [...WHITE_POINT]], ['Gamma', GAMMA]])];
+  if (c.space === 'calrgb') {
+    return [new PdfName('CalRGB'), new PdfDict([['WhitePoint', [...WHITE_POINT]], ['Gamma', [GAMMA, GAMMA, GAMMA]], ['Matrix', [...SRGB_MATRIX]]])];
+  }
+  return undefined;
+}
 
 /** The visible area: the crop box clipped to the media box; the media box when they do not overlap. */
 export function visibleBox(geometry: PageGeometry): [number, number, number, number] {
@@ -268,6 +307,6 @@ export function layoutStamp(geometry: PageGeometry, text: ShapedText, font: Bund
     round(Math.max(corners[0][0], corners[1][0])),
     round(Math.max(corners[0][1], corners[1][1])),
   ];
-  const content = `\nq\n${colourText(style.colour)}\nBT\n/${fontName} ${num(size)} Tf\n${body}ET\nQ\n`;
+  const content = `\nq\n${colourText(style.colour, style.colourSpace)}\nBT\n/${fontName} ${num(size)} Tf\n${body}ET\nQ\n`;
   return { size: round(size), lines: lines.length, truncated, box, content: new Uint8Array(Buffer.from(content, 'latin1')), gids: used };
 }
