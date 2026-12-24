@@ -256,12 +256,17 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rul
   // The tags, one at a time with the text after each, read one ahead: nothing is kept per tag.
   let i = 0;
   /**
-   * The next tag and the text after it; MARK for a run of comments and processing instructions, with the text
-   * between and after them; null at the end, or for something not read.
+   * The next tag and the text after it; MARK for a run of comments and processing instructions, with what the walk
+   * needs of the text between and after them (its length, and whether it is all white space), not the text itself:
+   * nothing is kept per comment or processing instruction either. Null at the end, or for something not read.
    */
-  const nextTag = function* (): Generator<void, { tag: Tag; text: string } | null | undefined, void> {
+  const nextTag = function* (): Generator<void, { tag: Tag; text: string; gap?: { length: number; blank: boolean } } | null | undefined, void> {
     let marked = false;
-    const gaps: string[] = [];
+    const gap = { length: 0, blank: true };
+    const note = (s: string): void => {
+      gap.length += s.length;
+      if (gap.blank && !BLANK.test(s)) gap.blank = false;
+    };
     while (i < n) {
       if (scan.due()) yield;
       const lt = scan.find('<', i, n);
@@ -270,15 +275,15 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rul
         // One mark for a run of comments and processing instructions, so that a property value split by one is
         // not read as its first part. (The packet is well-formed: each ends.) The text before the first is the
         // text after the tag before it; the text after each is kept with the mark.
-        if (marked) gaps.push(scan.take(i, lt));
+        if (marked) note(scan.take(i, lt));
         i = scan.at('<!--', lt) ? scan.find('-->', lt + 4, n) + 3 : scan.find('?>', lt + 2, n) + 2;
         marked = true;
         continue;
       }
       if (marked) {
-        gaps.push(scan.take(i, lt));
+        note(scan.take(i, lt));
         i = lt;
-        return { tag: MARK, text: gaps.join('') };
+        return { tag: MARK, text: '', gap };
       }
       // A CDATA section (a DOCTYPE is not well-formed here): not read.
       const c1 = scan.code(lt + 1);
@@ -297,8 +302,8 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rul
       i = tag.end;
       return { tag, text: following(tag.end) };
     }
-    if (marked) gaps.push(scan.take(i, n));
-    return marked ? { tag: MARK, text: gaps.join('') } : null;
+    if (marked) note(scan.take(i, n));
+    return marked ? { tag: MARK, text: '', gap } : null;
   };
 
   // The elements, with namespaces resolved in scope: one map of prefix to the stack of its bindings, a binding
@@ -364,14 +369,20 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rul
     if (current === null) break;
     const following = yield* nextTag();
     if (following === undefined) return null;
-    const { tag, text } = current;
+    const { tag, text, gap } = current;
     current = following;
     if (tag === MARK) {
       // A comment or processing instruction inside rdf:RDF: the e-invoice declaration is not read around one (not
       // every RDF/XML parser did); the identification skips it, and the text after it is text of the element it
       // stands in, as the text before it is.
       if (inRdf > 0 && !rule.commentsInRdf) return null;
-      if (!content(text)) return null;
+      // As content() would take the text joined: the same work charged, the same answer.
+      const owner = stack.at(-1);
+      if (!owner) continue;
+      scan.charge(gap!.length);
+      if (gap!.blank) continue;
+      if (owner.role === 'rdf' || owner.role === 'node' || owner.role === 'resource') return null;
+      if (owner.role === 'property') owner.text = true;
       continue;
     }
     if (tag.name.startsWith('/')) {
