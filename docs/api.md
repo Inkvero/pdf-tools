@@ -788,7 +788,7 @@ Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIM
     - `'the page tree is missing'` (as for `open`) and `'a page tree without pages'`: there is nothing to stamp;
     - `'a page that is neither an object nor in the /Kids of one'`: a page written directly in the `/Kids` of a node
       that is itself not an object, or one that cannot be found in its parent's `/Kids`;
-    - the three reasons of a page tree that readers read differently, below, each with `details.page`.
+    - the four reasons of a page tree that readers read differently, below, each with `details.page`.
   - **The catalog:** `'the catalog is not an indirect object'`, for a catalog written directly in the trailer (the
     update must write the catalog's object number).
   - **Writing:**
@@ -816,6 +816,10 @@ Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIM
   - `'a page whose /Resources is not a dictionary while a node above it has one'`: `/Resources` null, a number or
     another value that is not a dictionary on the page, with a dictionary on a node above. Some readers take the
     node's resources and some take none.
+  - `'a page that readers read differently'`: the page object, or a node above it that is an object of its own (for a
+    page written directly in `/Kids`, the node holding it), is of syntax readers read differently (a key that is not
+    a name, a stray byte), or sits in an object stream of such syntax. Written again as this reading reads it, the
+    page would show as some readers never showed it (MuPDF, for example, drops the whole dictionary).
 - `LIMIT_EXCEEDED` with `details.limit` `'maxAddedBytes'`;
 - `LIMIT_EXCEEDED` with `details.limit` `'maxObjectValues'` for a page whose merged resources would pass
   `maxObjectValues`: the new version of a page holds its resources and `/Font` copied into one object, so resources

@@ -58,6 +58,7 @@ export function* collectPages(reader: Reader, catalog: PdfDict, work: Work): Gen
     // What the page inherits, found here in steps: a deep tree is walked up once per key, and later look-ups are kept.
     for (const key of INHERITED_KEYS) yield* checks.inherit(leaf, key);
     yield* checks.checkResources(leaf, i + 1);
+    yield* checks.checkRegular(leaf, i + 1);
     if (leaf.via instanceof PdfRef) {
       // A page object met again: its paths must agree (the first was checked against its /Parent already).
       const first = seen.get(leaf.via.num);
@@ -108,6 +109,7 @@ export const PAGE_TREE_REASONS = {
   twoPaths: 'a page reached through two paths that give it different inherited attributes',
   parent: 'a page whose /Parent leads to other inherited attributes than the nodes that list it',
   resources: 'a page whose /Resources is not a dictionary while a node above it has one',
+  irregular: 'a page that readers read differently',
 } as const;
 
 const pageTreeDamaged = (kind: keyof typeof PAGE_TREE_REASONS, page: number): PdfToolsError =>
@@ -135,6 +137,8 @@ class TreeChecks {
   private ticks = 0;
   private readonly parents = new Map<string, Map<PdfDict, ParentFound>>();
   private readonly equal = new Map<object, Set<object>>();
+  /** The nodes found held by definitions every reader reads alike. */
+  private readonly regular = new Set<PageNode>();
 
   private readonly reader: Reader;
   private readonly work: Work;
@@ -213,6 +217,24 @@ class TreeChecks {
   }
 
   /** A page whose /Resources is not a dictionary while a node above has one: readers differ on whether it inherits them. */
+  /**
+   * The page and every node above it that is an object of its own: none may be held by a definition of syntax readers
+   * read differently (nor an object stream of such syntax), as the new version of the page or of its node would be
+   * written as this reading reads it. Each node is looked at once.
+   */
+  *checkRegular(leaf: PageNode, page: number): Generator<void, void, void> {
+    for (let n: PageNode | undefined = leaf; n && !this.regular.has(n); n = n.up) {
+      if (this.due()) {
+        this.work.checkpoint();
+        yield;
+      }
+      if (n.via instanceof PdfRef) {
+        for (let d = this.reader.inForce(n.via.num); d; d = d.container) if (d.irregular) throw pageTreeDamaged('irregular', page);
+      }
+      this.regular.add(n);
+    }
+  }
+
   *checkResources(leaf: PageNode, page: number): Generator<void, void, void> {
     const own = leaf.node.get('Resources');
     if (own === undefined || this.reader.resolve(own) instanceof PdfDict) return;
