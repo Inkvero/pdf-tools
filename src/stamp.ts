@@ -116,15 +116,15 @@ export function* stampSteps(snapshot: StampSnapshot, work: Work): Generator<void
   for (const [cp, gid] of font.cmap) if (gids.has(gid) && !cpOf.has(gid)) cpOf.set(gid, cp);
   shaped.gids.forEach((g, i) => cpOf.set(g, shaped.codePoints[i]));
   for (const g of [...gids].sort((a, b) => a - b)) used.set(g, cpOf.get(g) ?? 0xfffd);
-  const { objects: fontParts, type0 } = fontObjects(font, used, plan.firstNew);
+  const { objects: fontParts, type0 } = fontObjects(font, used, plan.numbers.slice(0, FONT_OBJECTS));
   const objects: NewObject[] = [...fontParts];
-  let next = plan.firstNew + FONT_OBJECTS;
+  let at = FONT_OBJECTS;
+  const take = (): number => plan.numbers[at++];
   const streamRefs = (keys: string[]): PdfRef[] =>
     keys.map((k) => {
-      const ref = new PdfRef(next, 0);
-      objects.push({ num: next, gen: 0, value: { dict: new PdfDict([]), data: latin1(k) } });
-      next += 1;
-      return ref;
+      const num = take();
+      objects.push({ num, gen: 0, value: { dict: new PdfDict([]), data: latin1(k) } });
+      return new PdfRef(num, 0);
     });
   const openRefs = streamRefs(opens.order);
   const closeRefs = streamRefs(closes.order);
@@ -132,9 +132,9 @@ export function* stampSteps(snapshot: StampSnapshot, work: Work): Generator<void
   let ownSpace: PdfValue[] | undefined;
   if (usesOwn) {
     const grey = own.space === 'iccgray';
-    objects.push({ num: next, gen: 0, value: { dict: new PdfDict([['N', grey ? 1 : 3]]), data: grey ? greyProfile() : rgbProfile() } });
-    ownSpace = [new PdfName('ICCBased'), new PdfRef(next, 0)];
-    next += 1;
+    const num = take();
+    objects.push({ num, gen: 0, value: { dict: new PdfDict([['N', grey ? 1 : 3]]), data: grey ? greyProfile() : rgbProfile() } });
+    ownSpace = [new PdfName('ICCBased'), new PdfRef(num, 0)];
   }
 
   // Second pass: the page versions; a page written in its parent's /Kids goes into a version of the parent.

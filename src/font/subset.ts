@@ -234,16 +234,16 @@ function toUnicode(used: ReadonlyMap<number, number>): Uint8Array {
 }
 
 /**
- * The PDF objects of the stamp's font, numbered from `first`: the Type0 font (Identity-H), its CIDFontType2
+ * The PDF objects of the stamp's font, numbered from `first` on (or with the six numbers `first` gives): the Type0 font (Identity-H), its CIDFontType2
  * descendant (CIDToGIDMap /Identity, /W from the advances), the font descriptor, the subset font file (FontFile2),
  * the ToUnicode CMap and the CIDSet. `used` maps each glyph drawn to the code point it is drawn for.
  */
-export function fontObjects(font: FontData, used: ReadonlyMap<number, number>, first: number): { objects: NewObject[]; type0: PdfRef } {
+export function fontObjects(font: FontData, used: ReadonlyMap<number, number>, first: number | readonly number[]): { objects: NewObject[]; type0: PdfRef } {
   const gids = new Set(used.keys());
   const { ttf, tag } = subsetFont(font, gids);
   const fontName = `${tag}+Inter-Regular`;
   const per = (units: number): number => Math.round((units * 1000) / font.unitsPerEm);
-  const [type0, cid, descriptor, file, unicode, cidSet] = [0, 1, 2, 3, 4, 5].map((i) => first + i) as [number, number, number, number, number, number];
+  const [type0, cid, descriptor, file, unicode, cidSet] = [0, 1, 2, 3, 4, 5].map((i) => (typeof first === 'number' ? first + i : first[i])) as [number, number, number, number, number, number];
 
   // /W: runs of consecutive glyph ids, each with its widths.
   const sorted = [...gids].sort((a, b) => a - b);

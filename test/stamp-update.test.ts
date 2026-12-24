@@ -27,7 +27,7 @@ async function appendWith(input: Uint8Array, makers: Maker[]): Promise<{ out: Ui
   const { reader } = reading as Reading;
   const repaired = analysis.inspection.structure.repaired;
   const plan = planUpdate(reader, findCatalogRef(reader), makers.length, repaired);
-  const objects = makers.map((m, i) => m(plan.firstNew + i));
+  const objects = makers.map((m, i) => m(plan.numbers[i]));
   const out = await drive(writeUpdate(reader, plan, objects, undefined, work), work);
   return { out, plan, reading: reading as Reading, repaired };
 }
@@ -108,9 +108,9 @@ test('the table entries are 20 bytes and list only the new objects', async () =>
   const input = stampCase('xref-table');
   const { out, plan } = await appendWith(input, [one, one]);
   const tail = appended(out, input);
-  expect(listedNumbers(tail)).toEqual([plan.firstNew, plan.firstNew + 1]);
+  expect(listedNumbers(tail)).toEqual([plan.numbers[0], plan.numbers[0] + 1]);
   for (const line of tail.match(/\d{10} \d{5} [nf]\r\n/g)!) expect(line).toHaveLength(20);
-  expect(plan.size).toBe(plan.firstNew + 2);
+  expect(plan.size).toBe(plan.numbers[0] + 2);
   expect(tail).toContain(`/Size ${plan.size}`);
 });
 
@@ -119,7 +119,7 @@ test('a stream section lists its new objects and itself, with offsets that lead 
   const { out, plan } = await appendWith(input, [one]);
   const tail = appended(out, input);
   const entries = streamEntries(tail);
-  expect([...entries.keys()]).toEqual([plan.firstNew, plan.size - 1]);
+  expect([...entries.keys()]).toEqual([plan.numbers[0], plan.size - 1]);
   for (const [num, [type, offset, gen]] of entries) {
     expect(type).toBe(1);
     expect(gen).toBe(0);
@@ -130,8 +130,8 @@ test('a stream section lists its new objects and itself, with offsets that lead 
 test('new objects are numbered after the highest number in the file', async () => {
   const input = stampCase('two-updates');
   const { plan, reading } = await appendWith(input, [one]);
-  expect(plan.firstNew).toBe(reading.reader.highestObjectNumber() + 1);
-  expect(plan.firstNew).toBeGreaterThan(7);
+  expect(plan.numbers[0]).toBe(reading.reader.highestObjectNumber() + 1);
+  expect(plan.numbers[0]).toBeGreaterThan(7);
 });
 
 test('a file whose startxref leads to no section gets the full form (no /Prev, every object in force)', async () => {
@@ -142,7 +142,7 @@ test('a file whose startxref leads to no section gets the full form (no /Prev, e
   expect(prevOf(tail)).toBeUndefined();
   const inForce: number[] = [];
   for (let n = 1; n <= reading.reader.highestObjectNumber(); n += 1) if (reading.reader.inForce(n)) inForce.push(n);
-  expect(listedNumbers(tail)).toEqual(inForce.concat([plan.firstNew]));
+  expect(listedNumbers(tail)).toEqual(inForce.concat([plan.numbers[0]]));
   // The table runs from 0 to /Size - 1; entry 0 heads the free list.
   expect(tail).toMatch(/xref\r\n0 \d+\r\n\d{10} 65535 f\r\n/);
 });
@@ -171,7 +171,7 @@ test('the full form writes the members of object streams as objects of their own
   const input = stampCase('xref-stream-objstm');
   const { reading } = await appendWith(input, [one]);
   const plan: UpdatePlan = { ...planUpdate(reading.reader, findCatalogRef(reading.reader), 1, true) };
-  const out = await drive(writeUpdate(reading.reader, plan, [one(plan.firstNew)], undefined, reading.reader.work), reading.reader.work);
+  const out = await drive(writeUpdate(reading.reader, plan, [one(plan.numbers[0])], undefined, reading.reader.work), reading.reader.work);
   const tail = appended(out, input);
   expect(tail).toMatch(/(?:^|\n)1 0 obj\n<<\/Type\/Catalog/);
   expect(tail).not.toContain('/ObjStm');
@@ -221,7 +221,7 @@ test('the output reads back with the same pages, the new object in force', async
     const reading: Partial<Reading> = {};
     const work = new Work(readArguments(out, undefined).limits, undefined);
     await drive(analyse(readArguments(out, undefined), work, reading), work);
-    const marker = reading.reader!.resolve(new PdfRef(plan.firstNew, 0));
+    const marker = reading.reader!.resolve(new PdfRef(plan.numbers[0], 0));
     expect(marker instanceof PdfDict && (marker.get('Marker') as PdfName).name, name).toBe('Added');
   }
 });
@@ -248,7 +248,7 @@ test.skipIf(!hasTool('qpdf'))('bytes after %%EOF and no final end of line: qpdf 
       const before = spawnSync('qpdf', ['--check', a], { encoding: 'utf8' });
       const after = spawnSync('qpdf', ['--check', b], { encoding: 'utf8' });
       if (before.status === 0) expect(after.status, `${name}: ${after.stdout}${after.stderr}`).toBe(0);
-      const shown = spawnSync('qpdf', [`--show-object=${plan.firstNew}`, b], { encoding: 'utf8' });
+      const shown = spawnSync('qpdf', [`--show-object=${plan.numbers[0]}`, b], { encoding: 'utf8' });
       expect(shown.stdout, name).toContain('/Marker /Added');
     });
   }

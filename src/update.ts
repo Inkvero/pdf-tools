@@ -18,7 +18,7 @@
 
 import { deflateSync } from 'node:zlib';
 import { decryptString, type ObjectCrypt } from './crypt.ts';
-import { damaged, limitError, PdfToolsError } from './errors.ts';
+import { damaged, PdfToolsError } from './errors.ts';
 import { DEFAULT_LIMITS } from './options.ts';
 import type { Reader } from './reader.ts';
 import { ByteWriter, writeStreamDictSteps, writeValueSteps, type RefSteps } from './serialise.ts';
@@ -44,8 +44,8 @@ export interface UpdatePlan {
   kind: 'table' | 'stream';
   /** The /Prev (`update` only). */
   prev: number | undefined;
-  /** The number of the first new object; new objects are numbered on from it. */
-  firstNew: number;
+  /** The new objects' numbers, ascending (not always consecutive: referenced numbers are passed over); with the `stream` kind, the last is the cross-reference stream's own. */
+  numbers: number[];
   /** The trailer's /Size: one past the highest number the section lists (with the `stream` kind's own object). */
   size: number;
   /** /Root (the catalog the reading used), /Info, /Encrypt, /ID as in force. */
@@ -80,21 +80,20 @@ const isStreamBody = (v: PdfValue | StreamBody): v is StreamBody => v !== null &
  * reading used, and `newObjects` new objects. `full`: write the file again whole (the stamp decides it with
  * `updateForm`); a file whose last `startxref` leads to no section gets the full form in any case.
  *
- * New objects are numbered above every number the file defines or refers to (a reference to an object the file does
- * not define must not come to lead to a new object), and the trailer's /Size less one. They must stay within
- * `maxObjects` of the highest number the file defines (and its /Size less one), and at or below MAX_OBJECT_NUMBER,
- * the largest object number readers accept: otherwise `LIMIT_EXCEEDED` (`maxObjects`).
+ * New objects take the first numbers above the highest the file defines (and its /Size less one) that no reference in
+ * the file names: a reference to an object the file does not define must not come to lead to a new object, and the
+ * numbers stay near the file's own, where every reader reads them (qpdf ignores numbers far above the file's length).
+ * They must stay within `maxObjects` of that highest number, and at or below MAX_OBJECT_NUMBER, the largest object
+ * number readers accept: otherwise `LIMIT_EXCEEDED` (`maxObjects`).
  */
 export function planUpdate(reader: Reader, catalogRef: PdfRef, newObjects: number, full: boolean, maxObjects: number = DEFAULT_LIMITS.maxObjects): UpdatePlan {
   const newest = reader.newestSectionKind();
   const form = newest === undefined || full ? 'full' : 'update';
   const kind = newest ?? 'table';
   const own = reader.highestObjectNumber();
-  const firstNew = Math.max(own, reader.highestReference()) + 1;
-  const size = firstNew + newObjects + (kind === 'stream' ? 1 : 0);
-  if (size - 1 > own + maxObjects || size - 1 > MAX_OBJECT_NUMBER) {
-    throw limitError('maxObjects', maxObjects, "the stamp's objects would take numbers too far above those the file defines");
-  }
+  // The new objects' numbers, then (for a cross-reference stream) the stream's own.
+  const numbers = reader.freeNumbersAbove(own, newObjects + (kind === 'stream' ? 1 : 0), maxObjects, MAX_OBJECT_NUMBER);
+  const size = (numbers.at(-1) ?? own) + 1;
   const trailer: [string, PdfValue][] = [['Root', catalogRef]];
   for (const key of ['Info', 'Encrypt', 'ID'] as const) {
     const v = reader.trailer[key];
@@ -102,9 +101,9 @@ export function planUpdate(reader: Reader, catalogRef: PdfRef, newObjects: numbe
   }
   const omitted: number[] = [];
   if (form === 'full') {
-    for (const num of reader.definedNumbers()) if (num >= 1 && num < firstNew && reader.inForce(num)?.undecodable) omitted.push(num);
+    for (const num of reader.definedNumbers()) if (num >= 1 && num <= own && reader.inForce(num)?.undecodable) omitted.push(num);
   }
-  return { form, kind, prev: form === 'update' ? reader.chainStart() : undefined, firstNew, size, trailer, omitted };
+  return { form, kind, prev: form === 'update' ? reader.chainStart() : undefined, numbers, size, trailer, omitted };
 }
 
 const deflate = (data: Uint8Array): Uint8Array => new Uint8Array(deflateSync(data));

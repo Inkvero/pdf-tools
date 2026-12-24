@@ -631,10 +631,11 @@ it).
   `maxPages` all the same.
 
 Nothing else in the file is changed. The update's cross-reference section is of the kind of the file's last one
-(table or stream). The new objects are numbered above every object number the file defines or refers to, and above
-its trailer's `/Size` less one, so that a reference to an object the file lacks still leads to none. When that would
-number them more than `maxObjects` above the highest number the file defines (or its `/Size` less one), or past
-8,388,607, the largest object number readers accept, the stamp is `LIMIT_EXCEEDED` (`maxObjects`).
+(table or stream). The new objects take the first numbers above the highest number the file defines (or its
+trailer's `/Size` less one) that nothing in the file refers to, so that a reference to an object the file lacks still
+leads to none, and the numbers stay near the file's own (some readers ignore object numbers far above a file's
+length). When the numbers left free would lie more than `maxObjects` above that highest number, or past 8,388,607, the
+largest object number readers accept, the stamp is `LIMIT_EXCEEDED` (`maxObjects`).
 
 Which update a file takes:
 

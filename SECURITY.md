@@ -259,8 +259,9 @@ caller:
   stamp's streams and its font: every other object, and every byte of the original, stays as it was. The update is
   bounded before it is written: at most 1,024 bytes a page plus `maxAddedBytes` (default 5 MB), and for a file
   written again whole the input's own length more. The writing stops with `LIMIT_EXCEEDED` as soon as it passes
-  that. Its new objects are numbered above every object number the file defines or refers to, so a reference to
-  a missing object never comes to lead to the stamp's.
+  that. Its new objects take the first numbers above the file's own that nothing in the file refers to, so a
+  reference to a missing object never comes to lead to the stamp's, and a reference to a very high number neither
+  moves them nor makes the update grow.
 - **A damaged file is attached to, not rewritten, where that is safe.** A file whose last cross-reference section is
   sound takes an ordinary update even if other parts needed repair, so each reader reads those parts as it read the
   original. Only a file with plain cross-reference tables whose sole damage is entries that lead elsewhere, checked against a fixed list of conditions

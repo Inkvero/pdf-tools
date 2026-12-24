@@ -14,7 +14,7 @@
 
 import { eachOffset, endsToken, firstAtLeast, intAt, isDelimiter, isDigit, isWhite, keywordAt, skipSpace, skipSpaceBounded, WINDOW } from './bytes.ts';
 import { decryptStream, openSecurity, revisionOf, type SecurityHandler } from './crypt.ts';
-import { damaged, PdfToolsError } from './errors.ts';
+import { damaged, limitError, PdfToolsError } from './errors.ts';
 import { MAX_COMMENTS, plainObjectStreamHeader } from './canonical.ts';
 import { decode, filtersOf, flateIsWhole } from './filters.ts';
 import { digitsOnly, Lexer, LONG, pdfNumber, plainGap, spaceOnly, streamEnds, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
@@ -1716,9 +1716,24 @@ export class Reader {
     return sameTrailerValue(trailers[0].get('Root'), catalog);
   }
 
-  /** The highest object number of any reference read, in the file or in an object stream (0 when there is none). */
-  highestReference(): number {
-    return Math.max(this.lexer.highestReference, this.streamLexer?.highestReference ?? 0);
+  /** Whether a reference read, in the file or in an object stream, names object number `num`. */
+  isReferenced(num: number): boolean {
+    return this.lexer.references.has(num) || (this.streamLexer?.references.has(num) ?? false);
+  }
+
+  /**
+   * The first `count` numbers above `above` that no reference in the file names, ascending; `LIMIT_EXCEEDED`
+   * (`maxObjects`) when they would pass `above + maxGap` or `largest`. The search takes at most `count` steps more than
+   * the references above `above` (each a value counted against maxValues), with the time check every 4,096.
+   */
+  freeNumbersAbove(above: number, count: number, maxGap: number, largest: number): number[] {
+    const out: number[] = [];
+    for (let n = above + 1; out.length < count; n += 1) {
+      if (n > above + maxGap || n > largest) throw limitError('maxObjects', maxGap, "the stamp's objects would take numbers too far above those the file defines");
+      if (!this.isReferenced(n)) out.push(n);
+      if (((n - above) & 4095) === 0) this.work.checkpoint();
+    }
+    return out;
   }
 
   /** The highest object number in the file: of every definition read, and the trailer's /Size less one. */
