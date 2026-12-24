@@ -456,6 +456,12 @@ export class Reader {
   /** Whether startxref, a /Prev or an /XRefStm gives an offset that is not exactly that of its section. */
   chainOffsets = false;
   /**
+   * Whether the `xref` keyword of a table of the chain, at the offset startxref or a /Prev gives, follows white space
+   * other than an end of line (`endobj xref`, as some producers write it). Not counted in `chainOffsets`; the
+   * description and the whole form count it as such, an ordinary update does not.
+   */
+  xrefAfterSpace = false;
+  /**
    * Whether an object stream holds an object of its own number, an entry gives an object as held by itself, an
    * object stream lacks `/Type /ObjStm` (pypdf does not read it then), or its header gives another number than the
    * entry for an index.
@@ -1692,7 +1698,7 @@ export class Reader {
    * /ID, and a /Size above every number defined. One pass over the definitions and one over the entries, each checked against the time limit.
    */
   *onlyEntriesLeadElsewhere(catalog: PdfRef): Generator<void, boolean, void> {
-    if (this.chainSections.length === 0 || this.chainBroken || this.chainOffsets) return false;
+    if (this.chainSections.length === 0 || this.chainBroken || this.chainOffsets || this.xrefAfterSpace) return false;
     // Damage to the sections the chain uses, each noted by its offset; damage to a section no longer used does not count.
     if (this.sectionDamage || this.chainSections.some((section) => this.damagedSections.has(section.offset) || this.spacedSections.has(section.offset))) return false;
     if (this.objectStreams || this.ambiguousObj > 0 || this.unaccountedObj > 0 || this.junk.length > 0) return false;
@@ -1790,7 +1796,12 @@ export class Reader {
       visited.add(s);
       chain.push(s);
       // The offset must be that of the section itself, at the start of a line: `xref`, or the header of the stream.
-      if (this.sectionAt.get(at) !== s || (at > 0 && this.bytes[at - 1] !== 0x0a && this.bytes[at - 1] !== 0x0d)) this.chainOffsets = true;
+      if (this.sectionAt.get(at) !== s) this.chainOffsets = true;
+      else if (at > 0 && this.bytes[at - 1] !== 0x0a && this.bytes[at - 1] !== 0x0d) {
+        // `xref` after white space on the line (`endobj xref`): noted apart; anything else before it is an offset that drifts.
+        if (s.kind === 'table' && isSpace(this.bytes[at - 1])) this.xrefAfterSpace = true;
+        else this.chainOffsets = true;
+      }
       if (s.kind === 'table') {
         const x = this.resolve(s.trailer?.get('XRefStm'));
         const hybrid = typeof x === 'number' ? this.findSection(x) : undefined;

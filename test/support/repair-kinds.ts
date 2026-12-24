@@ -29,7 +29,7 @@ const build = (options: BuildOptions): Uint8Array => buildPdf(options);
 const WRONG_LENGTH: PdfObject = { num: 7, dict: '/Type /Unused', stream: 'some data of a stream', length: 99 };
 
 /** Kinds a reading does not count as repaired, though readers may read them otherwise: listed for the test's own check. */
-export const NOT_REPAIRED_BY_READING: ReadonlySet<string> = new Set(['two-definitions-in-one-revision', 'junk-before-header', 'subsection-header-spaces']);
+export const NOT_REPAIRED_BY_READING: ReadonlySet<string> = new Set(['two-definitions-in-one-revision', 'junk-before-header', 'subsection-header-spaces', 'xref-after-space']);
 
 /** One page whose contents stream has a /Length longer than its data: readers end its data in different places. */
 export const CONTENTS_LENGTH_WRONG = (): Uint8Array => build({ objects: objects([], { length: 99 }) });
@@ -121,6 +121,8 @@ export const SOUND_REPAIR_KINDS = {
   },
   /** Spaces before the end of line of the subsection header (`0 7 \n`), as some producers write it. */
   'subsection-header-spaces': () => retable(build({ objects: objects() }), { spaces: true }),
+  /** The `xref` keyword after a space on the line of the `endobj` before it (`endobj xref`). */
+  'xref-after-space': () => retable(build({ objects: objects() }), { afterSpace: true }),
   /** An XMP metadata stream that cannot be decoded. */
   'metadata-undecodable': () => build({ objects: objects([{ num: 5, dict: '/Type /Metadata /Subtype /XML /Filter /FlateDecode', stream: 'this is not flate data' }], {}, '/Metadata 5 0 R') }),
 } satisfies Record<string, () => Uint8Array>;
@@ -155,6 +157,8 @@ export const REFUSED_REPAIR_KINDS = {
   'entry-leads-to-another-number': () => patch(build({ objects: objects([{ num: 5, body: '<< /Title (Info) >>' }]), trailer: '/Info 5 0 R' }), '\n5 0 obj', '\n0 0 obj'),
   /** Entries that lead elsewhere in a table whose subsection header has spaces before its end of line: not written again whole. */
   'entries-elsewhere-and-subsection-header-spaces': () => retable(shiftEntries(build({ objects: objects([{ num: 5, body: '<< /Title (Info) >>' }]), trailer: '/Info 5 0 R' }), 2), { spaces: true }),
+  /** Entries that lead elsewhere in a table whose `xref` follows a space: not written again whole. */
+  'entries-elsewhere-and-xref-after-space': () => retable(shiftEntries(build({ objects: objects([{ num: 5, body: '<< /Title (Info) >>' }]), trailer: '/Info 5 0 R' }), 2), { afterSpace: true }),
   /** Two trailers that name different catalogs, entries leading elsewhere. */
   'entries-elsewhere-and-trailers-disagree': () => {
     const t = text(shiftEntries(build({ objects: objects([{ num: 9, body: '<< /Type /Catalog /Pages 2 0 R >>' }]) }), 2));
