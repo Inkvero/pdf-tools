@@ -120,6 +120,8 @@ export const REFUSED_REPAIR_KINDS = {
     const offset = t.lastIndexOf('\n', at) + 1;
     return patch(bytes, `${String(offset).padStart(10, '0')} 00000 n`, `${String(offset).padStart(10, '0')} 00001 n`);
   },
+  /** An entry that leads to the header of another object (`0 0 obj` where object 5 was): readers that check the number read null for 5. */
+  'entry-leads-to-another-number': () => patch(build({ objects: objects([{ num: 5, body: '<< /Title (Info) >>' }]), trailer: '/Info 5 0 R' }), '\n5 0 obj', '\n0 0 obj'),
   /** Two trailers that name different catalogs, entries leading elsewhere. */
   'entries-elsewhere-and-trailers-disagree': () => {
     const t = text(shiftEntries(build({ objects: objects([{ num: 9, body: '<< /Type /Catalog /Pages 2 0 R >>' }]) }), 2));

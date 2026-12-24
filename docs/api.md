@@ -652,7 +652,8 @@ Which update a file takes:
   section the file's `startxref` leads to is a plain table (not a cross-reference stream), when every object number in the file is
   defined exactly once, by an object that has its `endobj`, that every reader parses alike and, for a stream, whose
   `/Length` is the length of its data; when the file has no object streams, no bytes between objects that are no
-  object, and no object header readers read differently; and when every trailer names the same `/Root` (the
+  object, and no object header readers read differently; when no entry leads to the header of another object (readers
+  that check the number read nothing there, and the object must not appear under it); and when every trailer names the same `/Root` (the
   catalog), `/Encrypt` and `/ID`, and a `/Size` above every object number.
 - **Every other file is `DAMAGED`**, `'a file that readers repair differently'`: a file without a sound last section
   that is damaged beyond that (no `startxref`, a section cut off or unreadable, a `/Prev` loop, a broken `/Root`, an

@@ -1690,6 +1690,9 @@ export class Reader {
       }
       if (d.alternateOf) continue;
       if (d.container || d.undecodable || d.unended || d.irregular || once.has(d.num)) return false;
+      // A copy filed under the number of an entry that leads to the header of another object: readers that check
+      // the number find no object there and read null, so writing it under that number would change what they show.
+      if (this.defsAt.get(d.offset)?.num !== d.num) return false;
       const s = d.value instanceof PdfDict ? d.value.stream : undefined;
       if (s && s.declaredLength !== s.data.length) return false;
       once.set(d.num, d);
