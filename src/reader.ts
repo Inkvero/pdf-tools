@@ -1645,10 +1645,11 @@ export class Reader {
    * reader reads as it is: the last `startxref` and every /Prev (and /XRefStm) lead exactly to a section read, without
    * a break or a loop; no section's syntax is read differently; every in-use entry of the chain leads to the header
    * of its object under its generation, every compressed entry to its member through the object stream in force;
-   * the newest trailer's /Root is `catalog`; and no lookup found an object the chain does not lead to. Three forms
+   * the newest trailer's /Root is `catalog`; and no lookup found an object the chain does not lead to. Four forms
    * some producers write, which every reader reads alike, are passed and no other: spaces before the end of line of
-   * a subsection header (tableSpaced), `xref` after white space on its line (xrefAfterSpace), and an in-use entry
-   * that leads to no object header for a number with no definition and no reference (unusedEntry).
+   * a subsection header (tableSpaced), `xref` after white space on its line (xrefAfterSpace), an in-use entry that
+   * leads to one end of line before its object's header (endOfLineBefore), and an in-use entry that leads to no
+   * object header for a number with no definition and no reference (unusedEntry).
    */
   *chainSound(catalog: PdfRef): Generator<void, boolean, void> {
     if (this.chainSections.length === 0 || this.chainBroken || this.chainOffsets) return false;
@@ -1656,8 +1657,9 @@ export class Reader {
     if (this.sectionDamage || this.chainSections.some((section) => this.damagedSections.has(section.offset))) return false;
     const root = this.newestTrailer?.get('Root');
     if (!(root instanceof PdfRef) || root.num !== catalog.num || root.gen !== catalog.gen) return false;
-    // In-use entries that lead to no object header, for numbers that have no definition and that nothing references.
-    const unused = new Set<number>();
+    // Entries passed by the producer forms: one end of line before the object's own header, and entries that lead
+    // to no object header for numbers that have no definition and that nothing references.
+    const passed = new Set<number>();
     let steps = 0;
     for (const section of this.chainSections) {
       for (const [num, e] of section.entries) {
@@ -1669,12 +1671,31 @@ export class Reader {
         const d = this.defsAt.get(e.offset) ?? (this.headerOffset > 0 ? this.defsAt.get(e.offset + this.headerOffset) : undefined);
         if (d && d.num === num && d.gen === e.gen) continue;
         if (d && d.num === num) return false;
+        if (this.endOfLineBefore(num, e)) {
+          passed.add(num);
+          continue;
+        }
         if (!(yield* this.unusedEntry(num, e.offset))) return false;
-        unused.add(num);
+        passed.add(num);
       }
     }
-    for (const num of this.repairing) if (!unused.has(num)) return false;
+    for (const num of this.repairing) if (!passed.has(num)) return false;
     return yield* this.compressedEntriesHeld();
+  }
+
+  /**
+   * Whether an in-use entry of `num` leads to one end of line (CR, LF or CR LF, nothing more) directly followed by
+   * the header of its own object under its generation, as some producers write every entry: each reader's lexer
+   * skips that end of line and finds the object. The definition there must be the one in force for `num` (so that a
+   * number also defined elsewhere is not passed on this), and `%PDF-` must stand at byte 0. One look, no loop.
+   */
+  private endOfLineBefore(num: number, e: { offset: number; gen: number }): boolean {
+    if (this.headerOffset > 0) return false;
+    const b = this.bytes;
+    const eol = b[e.offset] === 0x0d ? (b[e.offset + 1] === 0x0a ? 2 : 1) : b[e.offset] === 0x0a ? 1 : 0;
+    if (eol === 0) return false;
+    const d = this.defsAt.get(e.offset + eol);
+    return d !== undefined && d.num === num && d.gen === e.gen && this.inForce(num) === d;
   }
 
   /**

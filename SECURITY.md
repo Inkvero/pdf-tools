@@ -263,8 +263,9 @@ caller:
   moves them nor makes the update grow.
 - **A damaged file is attached to, not rewritten, where that is safe.** A file whose last cross-reference section is
   sound takes an ordinary update even if other parts needed repair, so each reader reads those parts as it read the
-  original. Three producer forms that every reader reads alike count as sound, and no other: spaces before the end
-  of line of a subsection header, `xref` after white space on its line, and an in-use entry leading to no object
+  original. Four producer forms that every reader reads alike count as sound, and no other: spaces before the end
+  of line of a subsection header, `xref` after white space on its line, an in-use entry leading to one end of line
+  directly before its own object's header, and an in-use entry leading to no object
   header for a number that has no object and no reference. A file is never written again whole: every other file
   that readers repair each in its own way is `DAMAGED`.
 - **It does not take anything away.** Scripts, forms, links, layers and annotations are kept as they are, and

@@ -644,10 +644,11 @@ Which update a file takes:
   object under its generation (and every compressed one to its object stream), and the newest trailer names the
   catalog. This holds also when reading the file repaired something else, such as a stream whose `/Length` is not
   the length of its data, an object that cannot be parsed, or bytes between objects: those are left where they are,
-  and each reader reads them as it read the original. Three forms some producers write are read alike by every
+  and each reader reads them as it read the original. Four forms some producers write are read alike by every
   reader and count as sound here, and only these: spaces before the end of line of a table's subsection header
   (`0 437 `); the `xref` keyword after white space on its line (`endobj xref`) where `startxref` or `/Prev` leads to
-  it; and an in-use entry that leads to no object header, when its object number has no object in the file and
+  it; an in-use entry that leads to one end of line (CR, LF or CR LF, nothing more) directly before the header of its
+  own object under its generation, the object the file gives for that number; and an in-use entry that leads to no object header, when its object number has no object in the file and
   nothing in the file refers to it (in a file without object streams, whose every reference the reading has read).
 - **Every other file is `DAMAGED`**, `'a file that readers repair differently'`: a file without a sound last section
   (no `startxref`, a section cut off or unreadable, a `/Prev` loop, a broken `/Root`, entries that lead elsewhere or

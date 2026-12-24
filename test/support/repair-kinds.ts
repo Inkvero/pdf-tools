@@ -84,6 +84,26 @@ function retable(bytes: Uint8Array, { spaces = false, unused = [] as number[], a
   return latin1(before + table + trailer);
 }
 
+/**
+ * `t` (one plain table, after the objects) with its table written again from the object headers found, as one
+ * subsection from 0: the entry of number `n` whose header starts at `start` leads to `at(n, start)` under generation
+ * `gen(n)`; `startxref` follows the table. Bytes may be put into the objects before this: the offsets are found again.
+ */
+function rewriteTable(t: string, at: (n: number, start: number) => number = (_, start) => start, gen: (n: number) => number = () => 0): Uint8Array {
+  const x = t.lastIndexOf('\nxref\n') + 1;
+  const body = t.slice(0, x);
+  const offsets = new Map<number, number>();
+  for (const m of body.matchAll(/(?<=[\r\n ])(\d+) (\d+) obj\b/g)) offsets.set(Number(m[1]), at(Number(m[1]), m.index));
+  const size = Math.max(...offsets.keys()) + 1;
+  let table = `xref\n0 ${size}\n0000000000 65535 f \n`;
+  for (let n = 1; n < size; n += 1) table += offsets.has(n) ? `${String(offsets.get(n)).padStart(10, '0')} ${String(gen(n)).padStart(5, '0')} n \n` : '0000000000 00000 f \n';
+  const trailer = /trailer[\s\S]*?>>/.exec(t.slice(x))![0].replace(/\/Size \d+/, `/Size ${size}`);
+  return latin1(`${body}${table}${trailer}\nstartxref\n${x}\n%%EOF\n`);
+}
+
+/** The usual file with object 5 (/Info), as text, and `edit` applied to it. */
+const withInfo = (edit: (t: string) => string = (t) => t): string => edit(text(build({ objects: objects([{ num: 5, body: '<< /Title (Info) >>' }]), trailer: '/Info 5 0 R' })));
+
 /** Kinds that a reading repairs while the last cross-reference section stays sound: the stamp writes an ordinary update. */
 export const SOUND_REPAIR_KINDS = {
   /** A stream whose /Length is not the length of its data (not the page's contents: see below). */
@@ -126,6 +146,10 @@ export const SOUND_REPAIR_KINDS = {
   'unused-entries-at-zero': () => retable(build({ objects: objects() }), { unused: [5, 7, 8] }),
   /** The three producer forms together. */
   'producer-forms-together': () => retable(build({ objects: objects() }), { spaces: true, unused: [5, 7, 8], afterSpace: true }),
+  /** Every in-use entry one byte early, on the LF directly before its object's header (as some producers write it). */
+  'entries-one-byte-early': () => rewriteTable(withInfo(), (_, start) => start - 1),
+  /** The same before headers that follow CR LF: every entry on the CR. */
+  'entries-early-on-cr-lf': () => rewriteTable(withInfo((t) => t.replace(/\n(\d+ \d+ obj)/g, '\r\n$1')), (_, start) => start - 2),
   /** An XMP metadata stream that cannot be decoded. */
   'metadata-undecodable': () => build({ objects: objects([{ num: 5, dict: '/Type /Metadata /Subtype /XML /Filter /FlateDecode', stream: 'this is not flate data' }], {}, '/Metadata 5 0 R') }),
 } satisfies Record<string, () => Uint8Array>;
@@ -170,6 +194,22 @@ export const REFUSED_REPAIR_KINDS = {
   'entries-elsewhere-and-subsection-header-spaces': () => retable(shiftEntries(build({ objects: objects([{ num: 5, body: '<< /Title (Info) >>' }]), trailer: '/Info 5 0 R' }), 2), { spaces: true }),
   /** Entries that lead elsewhere in a table whose `xref` follows a space. */
   'entries-elsewhere-and-xref-after-space': () => retable(shiftEntries(build({ objects: objects([{ num: 5, body: '<< /Title (Info) >>' }]), trailer: '/Info 5 0 R' }), 2), { afterSpace: true }),
+  /** Every in-use entry two bytes early (onto the `j` of the `endobj` before). */
+  'entries-two-bytes-early': () => rewriteTable(withInfo(), (_, start) => start - 2),
+  /** An entry one byte early onto a space, not an end of line, before its header. */
+  'entry-early-on-a-space': () => rewriteTable(withInfo((t) => t.replace('\n5 0 obj', '\n 5 0 obj')), (n, start) => (n === 5 ? start - 1 : start)),
+  /** An entry early onto two ends of line before its header. */
+  'entry-early-on-two-ends-of-line': () => rewriteTable(withInfo((t) => t.replace('\n5 0 obj', '\n\n5 0 obj')), (n, start) => (n === 5 ? start - 2 : start)),
+  /** An entry on the end of line before a comment that stands before its header. */
+  'entry-early-past-a-comment': () => rewriteTable(withInfo((t) => t.replace('\n5 0 obj', '\n%c\n5 0 obj')), (n, start) => (n === 5 ? start - 4 : start)),
+  /** An entry on the end of line before the header of another object. */
+  'entry-early-to-another-number': () => {
+    const t = withInfo();
+    const six = t.indexOf('\n6 0 obj') + 1;
+    return rewriteTable(t, (n, start) => (n === 5 ? six - 1 : start));
+  },
+  /** An entry on the end of line before its own header, under another generation. */
+  'entry-early-under-another-generation': () => rewriteTable(withInfo(), (n, start) => (n === 5 ? start - 1 : start), (n) => (n === 5 ? 1 : 0)),
   /** Two trailers that name different catalogs, entries leading elsewhere. */
   'entries-elsewhere-and-trailers-disagree': () => {
     const t = text(shiftEntries(build({ objects: objects([{ num: 9, body: '<< /Type /Catalog /Pages 2 0 R >>' }]) }), 2));
