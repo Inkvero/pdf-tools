@@ -9,8 +9,10 @@
 /** Units of work allowed per character of the text, and on top of that: well above what documents need. */
 export const WORK_PER_CHAR = 32;
 export const WORK_BASE = 1 << 16;
-/** Units between two checkpoints. */
-const STEP = 1 << 14;
+/** Units between two checkpoints, and the most characters one step of the stepped searches looks at. */
+export const STEP = 1 << 14;
+/** What findFirst and spacesFirst give when the first step ended before the stretch did: go on with seek or blanks. */
+export const MORE = -2;
 
 /** Thrown when the work passes the budget: the reading ends, failing closed. */
 export class OverBudget extends Error {}
@@ -127,6 +129,32 @@ export class Scan {
 
   // ---- the same over input-sized stretches, in steps of at most STEP characters, the checkpoint between two steps
   // when it is due: no single step looks at more than STEP characters, however long the stretch ----
+
+  /**
+   * find over the first step of the stretch only, in one call: where `needle` starts, -1 when it is nowhere in the
+   * stretch, or MORE when the stretch goes on past the step (then seek(needle, from + STEP, to) goes on). The common
+   * case, a short stretch, so costs one search and no generator.
+   */
+  findFirst(needle: string, from: number, to: number): number {
+    const end = Math.min(to, this.text.length);
+    const stop = Math.min(end, from + STEP + needle.length - 1);
+    const found = this.find(needle, from, stop);
+    return found >= 0 || stop >= end ? found : MORE;
+  }
+
+  /** spaces over the first step only: the end of the run, or MORE when it fills the step (then blanks(at + STEP, to)). */
+  spacesFirst(at: number, to: number): number {
+    const t = this.text;
+    const limit = Math.min(to, at + STEP);
+    const stop = Math.min(t.length, limit);
+    let i = at;
+    for (; i < stop; i += 1) {
+      const c = t.charCodeAt(i);
+      if (c !== 0x20 && c !== 0x0a && c !== 0x09 && c !== 0x0d) break;
+    }
+    this.charge(i - at + 1);
+    return i < limit || limit >= to ? i : MORE;
+  }
 
   /** Where `needle` first starts at or after `from` and ends by `to` (as find), searched in steps; -1 when nowhere. */
   *seek(needle: string, from: number, to: number): Generator<void, number, void> {

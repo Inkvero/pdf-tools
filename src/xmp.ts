@@ -17,7 +17,7 @@
 // are read from it.
 
 import type { EInvoiceClaim } from './types.ts';
-import { OverBudget, Scan } from './scan.ts';
+import { MORE, OverBudget, Scan, STEP } from './scan.ts';
 import { checkText, decodeText, decodeUtf16, xmlValue } from './xml.ts';
 
 /** The namespaces of the invoice properties, compared exactly: Factur-X 1.0 and ZUGFeRD 2.1 and later share one. */
@@ -145,6 +145,42 @@ const NO_TEXT: Text = { value: '', blank: true };
 
 /** Where comments and processing instructions were (one for a run of them). */
 const MARK: Tag = { name: '!', attributes: [], selfClosing: true, end: 0 };
+
+/** What startTagNow gives for a tag with a stretch (white space, a value) longer than one step: read it with startTag. */
+const LONG = 0;
+
+/**
+ * The start tag at `at` (just after `<`), as startTag reads it, in one call with no step: LONG when a stretch of it
+ * is longer than one step of the Scan, so that the common, short tag costs no generator.
+ */
+function startTagNow(scan: Scan, at: number): Tag | null | typeof LONG {
+  const n = scan.text.length;
+  const space = (c: number): boolean => c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d;
+  const nameEnd = (from: number, stop: (c: number) => boolean): number => scan.run(from, n, (c) => !space(c) && !stop(c));
+  let i = nameEnd(at, (c) => c === 0x3e || c === 0x2f);
+  const name = scan.take(at, i);
+  if (name === '') return null;
+  const attributes: [string, string][] = [];
+  for (;;) {
+    if ((i = scan.spacesFirst(i, n)) === MORE) return LONG;
+    const c = scan.code(i);
+    if (c === 0x3e) return { name, attributes, selfClosing: false, end: i + 1 };
+    if (c === 0x2f && scan.code(i + 1) === 0x3e) return { name, attributes, selfClosing: true, end: i + 2 };
+    const from = i;
+    i = nameEnd(i, (d) => d === 0x3d || d === 0x3e || d === 0x2f);
+    const key = scan.take(from, i);
+    if ((i = scan.spacesFirst(i, n)) === MORE) return LONG;
+    if (key === '' || scan.code(i) !== 0x3d) return null;
+    if ((i = scan.spacesFirst(i + 1, n)) === MORE) return LONG;
+    const quote = scan.code(i);
+    if (quote !== 0x22 && quote !== 0x27) return null;
+    const close = scan.findFirst(quote === 0x22 ? '"' : "'", i + 1, n);
+    if (close === MORE) return LONG;
+    if (close < 0) return null;
+    attributes.push([key, scan.take(i + 1, close)]);
+    i = close + 1;
+  }
+}
 
 /**
  * The start tag at `at` (just after `<`), or null when it does not read as one. Names are short (the check allows
@@ -281,6 +317,22 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rul
     let marked = false;
     const gap = { length: 0, blank: true };
     // The text from `from` to `to`, read through the Scan as take() would read it (its length charged), but not kept.
+    // (Called as `noted(from, to) || (yield* note(from, to))`: in one call when the text is at most one step.)
+    const noted = (from: number, to: number): boolean => {
+      if (to - from > STEP) return false;
+      const length = Math.max(0, to - from);
+      gap.length += length;
+      if (!gap.blank || length === 0) {
+        scan.charge(length);
+        return true;
+      }
+      const end = scan.spaces(from, length - 1);
+      if (end < to) {
+        gap.blank = false;
+        scan.charge(Math.max(0, to - end - 1));
+      }
+      return true;
+    };
     const note = function* (from: number, to: number): Generator<void, void, void> {
       const length = Math.max(0, to - from);
       gap.length += length;
@@ -296,19 +348,25 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rul
     };
     while (i < n) {
       if (scan.due()) yield;
-      const lt = yield* scan.seek('<', i, n);
+      let lt = scan.findFirst('<', i, n);
+      if (lt === MORE) lt = yield* scan.seek('<', i + STEP, n);
       if (lt < 0) break;
       if (scan.at('<!--', lt) || scan.at('<?', lt)) {
         // One mark for a run of comments and processing instructions, so that a property value split by one is
         // not read as its first part. (The packet is well-formed: each ends.) The text before the first is the
         // text after the tag before it; the text after each is kept with the mark.
-        if (marked) yield* note(i, lt);
-        i = scan.at('<!--', lt) ? (yield* scan.seek('-->', lt + 4, n)) + 3 : (yield* scan.seek('?>', lt + 2, n)) + 2;
+        if (marked && !noted(i, lt)) yield* note(i, lt);
+        const comment = scan.at('<!--', lt);
+        const close = comment ? '-->' : '?>';
+        const from = comment ? lt + 4 : lt + 2;
+        let end = scan.findFirst(close, from, n);
+        if (end === MORE) end = yield* scan.seek(close, from + STEP, n);
+        i = end + close.length;
         marked = true;
         continue;
       }
       if (marked) {
-        yield* note(i, lt);
+        if (!noted(i, lt)) yield* note(i, lt);
         i = lt;
         return { tag: MARK, text: NO_TEXT, gap };
       }
@@ -322,19 +380,29 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rul
         const blank = (yield* scan.blanks(from, to)) >= to;
         return { value: to - from > MAX_VALUE ? null : scan.take(from, to), blank };
       };
+      /** The same in one call when the text is at most one step long; undefined when it is longer. */
+      const followingNow = (from: number): Text | undefined => {
+        const next = scan.findFirst('<', from, n);
+        if (next === MORE) return undefined;
+        const to = next < 0 ? n : next;
+        return { value: to - from > MAX_VALUE ? null : scan.take(from, to), blank: scan.spaces(from, to - from - 1) >= to };
+      };
       if (c1 === 0x2f) {
         // An end tag: its name (at most 1 024 bytes of ASCII name characters, by the check), then white space.
-        const end = yield* scan.seek('>', lt, n);
-        const name = scan.take(lt + 2, scan.nameEnd(lt + 2, end - lt - 3));
+        let end = scan.findFirst('>', lt, n);
+        if (end === MORE) end = yield* scan.seek('>', lt + STEP, n);
+        const last = scan.code(end - 1);
+        const name = last === 0x20 || last === 0x09 || last === 0x0a || last === 0x0d ? scan.take(lt + 2, scan.nameEnd(lt + 2, end - lt - 3)) : scan.take(lt + 2, end);
         i = end + 1;
-        return { tag: { name: `/${name}`, attributes: [], selfClosing: false, end: end + 1 }, text: yield* following(i) };
+        return { tag: { name: `/${name}`, attributes: [], selfClosing: false, end: end + 1 }, text: followingNow(i) ?? (yield* following(i)) };
       }
-      const tag = yield* startTag(scan, lt + 1);
+      const now = startTagNow(scan, lt + 1);
+      const tag = now === LONG ? yield* startTag(scan, lt + 1) : now;
       if (!tag) return undefined;
       i = tag.end;
-      return { tag, text: yield* following(tag.end) };
+      return { tag, text: followingNow(tag.end) ?? (yield* following(tag.end)) };
     }
-    if (marked) yield* note(i, n);
+    if (marked && !noted(i, n)) yield* note(i, n);
     return marked ? { tag: MARK, text: NO_TEXT, gap } : null;
   };
 

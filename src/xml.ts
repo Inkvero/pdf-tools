@@ -12,7 +12,7 @@
 // One pass, no recursion (open elements are kept on a list), every search moves forward, so the time is linear
 // in the size of the document; it yields and checks the budget every few thousand steps.
 
-import { OverBudget, Scan } from './scan.ts';
+import { MORE, OverBudget, Scan, STEP } from './scan.ts';
 import type { XmlCheck } from './types.ts';
 
 const NOT: XmlCheck = { wellFormed: false, doctype: false, root: null };
@@ -261,11 +261,14 @@ function* check(scan: Scan, encodings: ReadonlySet<string>): Generator<void, Xml
     if (scan.due()) yield;
     if (scan.code(i) !== 0x3c) {
       // Character data, up to the next markup.
-      const next = yield* scan.seek('<', i, n);
+      let next = scan.findFirst('<', i, n);
+      if (next === MORE) next = yield* scan.seek('<', i + STEP, n);
       const end = next < 0 ? n : next;
       if (open.length === 0) {
         // Outside the root element only whitespace may stand.
-        if ((yield* scan.blanks(i, n)) < end) return notWellFormed();
+        let blank = scan.spacesFirst(i, n);
+        if (blank === MORE) blank = yield* scan.blanks(i + STEP, n);
+        if (blank < end) return notWellFormed();
       } else {
         if (!(yield* contentOk(scan, i, end, false))) return notWellFormed();
       }
@@ -277,13 +280,15 @@ function* check(scan: Scan, encodings: ReadonlySet<string>): Generator<void, Xml
       // `<!`: a comment, a CDATA section, a DOCTYPE, or nothing well-formed.
       if (scan.at('<!--', i)) {
         // The first `--` in a comment must end it.
-        const dashes = yield* scan.seek('--', i + 4, n);
+        let dashes = scan.findFirst('--', i + 4, n);
+        if (dashes === MORE) dashes = yield* scan.seek('--', i + 4 + STEP, n);
         if (dashes < 0 || scan.code(dashes + 2) !== 0x3e) return notWellFormed();
         i = dashes + 3;
         continue;
       }
       if (scan.at('<![CDATA[', i)) {
-        const end = yield* scan.seek(']]>', i + 9, n);
+        let end = scan.findFirst(']]>', i + 9, n);
+        if (end === MORE) end = yield* scan.seek(']]>', i + 9 + STEP, n);
         if (open.length === 0 || end < 0) return notWellFormed();
         i = end + 3;
         continue;
@@ -296,7 +301,8 @@ function* check(scan: Scan, encodings: ReadonlySet<string>): Generator<void, Xml
       const target = name(i + 2);
       if (!target || target.length > MAX_NAME || target.toLowerCase() === 'xml' || scan.index(target, ':') >= 0) return notWellFormed();
       const after = i + 2 + target.length;
-      const end = yield* scan.seek('?>', after, n);
+      let end = scan.findFirst('?>', after, n);
+      if (end === MORE) end = yield* scan.seek('?>', after + STEP, n);
       if (end < 0 || (end > after && !isSpace(scan.code(after)))) return notWellFormed();
       i = end + 2;
       continue;
@@ -305,7 +311,8 @@ function* check(scan: Scan, encodings: ReadonlySet<string>): Generator<void, Xml
       // An end tag: the name of the open element, then only whitespace.
       const tag = name(i + 2);
       if (!tag || open.at(-1) !== tag) return notWellFormed();
-      const j = yield* scan.blanks(i + 2 + tag.length, n);
+      let j = scan.spacesFirst(i + 2 + tag.length, n);
+      if (j === MORE) j = yield* scan.blanks(i + 2 + tag.length + STEP, n);
       if (scan.code(j) !== 0x3e) return notWellFormed();
       open.pop();
       unbind(bound.pop()!);
@@ -326,7 +333,8 @@ function* check(scan: Scan, encodings: ReadonlySet<string>): Generator<void, Xml
     for (;;) {
       if (scan.due()) yield;
       const before = j;
-      j = yield* scan.blanks(j, n);
+      j = scan.spacesFirst(before, n);
+      if (j === MORE) j = yield* scan.blanks(before + STEP, n);
       if (scan.code(j) === 0x3e) break;
       if (scan.code(j) === 0x2f && scan.code(j + 1) === 0x3e) {
         empty = true;
@@ -338,12 +346,26 @@ function* check(scan: Scan, encodings: ReadonlySet<string>): Generator<void, Xml
       const key = name(j);
       if (!key || key.length > MAX_NAME || !qualified(key) || names.has(key) || names.size >= MAX_ATTRIBUTES) return notWellFormed();
       names.add(key);
-      j = yield* scan.blanks(j + key.length, n);
-      if (scan.code(j) !== 0x3d) return notWellFormed();
-      j = yield* scan.blanks(j + 1, n);
-      const quote = scan.code(j);
+      // White space around the equals sign is rare: looked for only when the next character is not the sign or a quote.
+      j += key.length;
+      if (scan.code(j) !== 0x3d) {
+        const at = j;
+        j = scan.spacesFirst(at, n);
+        if (j === MORE) j = yield* scan.blanks(at + STEP, n);
+        if (scan.code(j) !== 0x3d) return notWellFormed();
+      }
+      j += 1;
+      let quote = scan.code(j);
+      if (quote !== 0x22 && quote !== 0x27) {
+        const at = j;
+        j = scan.spacesFirst(at, n);
+        if (j === MORE) j = yield* scan.blanks(at + STEP, n);
+        quote = scan.code(j);
+      }
       if (quote !== 0x22 && quote !== 0x27) return notWellFormed();
-      const close = yield* scan.seek(quote === 0x22 ? '"' : "'", j + 1, n);
+      const mark = quote === 0x22 ? '"' : "'";
+      let close = scan.findFirst(mark, j + 1, n);
+      if (close === MORE) close = yield* scan.seek(mark, j + 1 + STEP, n);
       if (close < 0) return notWellFormed();
       if (key === 'xmlns' || key.startsWith('xmlns:')) {
         // A namespace name: at most MAX_NAMESPACE bytes as written, with no reference in it (the length decided
