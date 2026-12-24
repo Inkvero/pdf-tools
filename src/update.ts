@@ -224,10 +224,10 @@ export function* writeUpdate(reader: Reader, plan: UpdatePlan, objects: readonly
   };
 
   if (plan.kind === 'table') {
-    // The full form lists every number below /Size, 20 bytes each: past the cap the writing stops before building it.
-    if (plan.form === 'full' && cap && w.length + plan.size * 20 > cap.bytes) throw cap.error();
-    const nums = plan.form === 'full' ? Array.from({ length: plan.size }, (_, i) => i) : [...offsets.keys()].sort((a, b) => a - b);
-    // Free entries (full form): a list from entry 0 through every unused number back to 0.
+    // Both forms list only the numbers written, in subsections, so the section grows with the objects written and not
+    // with the highest number. The full form also lists entry 0 and the objects it leaves out (plan.omitted), free and
+    // linked from entry 0; a number it does not list is no object to any reader (it has no /Prev), as when it was read.
+    const nums = plan.form === 'full' ? [...new Set([0, ...offsets.keys(), ...plan.omitted])].sort((a, b) => a - b) : [...offsets.keys()].sort((a, b) => a - b);
     const free = plan.form === 'full' ? nums.filter((n) => n !== 0 && !offsets.has(n)) : [];
     const nextFree = new Map<number, number>();
     free.forEach((n, i) => nextFree.set(n, free[i + 1] ?? 0));

@@ -77,7 +77,7 @@ export const SOUND_REPAIR_KINDS = {
 } satisfies Record<string, () => Uint8Array>;
 
 /** The one kind the stamp writes again whole: every entry of the table leads elsewhere, and nothing else is wrong. */
-export const ENTRIES_ONLY_KIND = (): Uint8Array => shiftEntries(build({ objects: objects([{ num: 5, body: '<< /Title (Info) >>' }]), trailer: '/Info 5 0 R' }), 2);
+export const ENTRIES_ONLY_KIND = (catalog = ''): Uint8Array => shiftEntries(build({ objects: objects([{ num: 5, body: '<< /Title (Info) >>' }], {}, catalog), trailer: '/Info 5 0 R' }), 2);
 
 /** Kinds readers repair each in its own way: the stamp refuses them. */
 export const REFUSED_REPAIR_KINDS = {
@@ -106,6 +106,13 @@ export const REFUSED_REPAIR_KINDS = {
   'entries-elsewhere-and-trailers-disagree': () => {
     const t = text(shiftEntries(build({ objects: objects([{ num: 9, body: '<< /Type /Catalog /Pages 2 0 R >>' }]) }), 2));
     return latin1(`${t}trailer\n<< /Size 10 /Root 9 0 R >>\n`);
+  },
+  /** A cross-reference stream, found where startxref says, whose entries all lead elsewhere: the whole form is only for a plain table. */
+  'stream-entries-elsewhere': () => {
+    const t = text(build({ xref: 'stream', objects: objects() }));
+    const header = t.indexOf('\n') + 1;
+    const moved = `${t.slice(0, header)}%%\n${t.slice(header)}`;
+    return latin1(moved.replace(/startxref\n(\d+)/, (_, n: string) => `startxref\n${Number(n) + 3}`));
   },
 } satisfies Record<string, () => Uint8Array>;
 

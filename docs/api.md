@@ -644,9 +644,11 @@ Which update a file takes:
   catalog. This holds also when reading the file repaired something else, such as a stream whose `/Length` is not
   the length of its data, an object that cannot be parsed, or bytes between objects: those are left where they are,
   and each reader reads them as it read the original.
-- **A file whose only damage is cross-reference entries that lead elsewhere is written again whole**, after its own
-  bytes: every object in force, the new versions in place of the old, with no link to the earlier sections, so that
-  every reader reads the objects this reading found. That is done only when every object number in the file is
+- **A file with plain cross-reference tables whose only damage is entries that lead elsewhere is written again
+  whole**, after its own bytes: every object in force, the new versions in place of the old, with no link to the
+  earlier sections, so that every reader reads the objects this reading found. Its new table lists the objects written,
+  in subsections, so its length follows the objects and not the highest object number. That is done only when every
+  section the file's `startxref` leads to is a plain table (not a cross-reference stream), when every object number in the file is
   defined exactly once, by an object that has its `endobj`, that every reader parses alike and, for a stream, whose
   `/Length` is the length of its data; when the file has no object streams, no bytes between objects that are no
   object, and no object header readers read differently; and when every trailer names the same `/Root` (the

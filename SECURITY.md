@@ -263,7 +263,7 @@ caller:
   a missing object never comes to lead to the stamp's.
 - **A damaged file is attached to, not rewritten, where that is safe.** A file whose last cross-reference section is
   sound takes an ordinary update even if other parts needed repair, so each reader reads those parts as it read the
-  original. Only a file whose sole damage is entries that lead elsewhere, checked against a fixed list of conditions
+  original. Only a file with plain cross-reference tables whose sole damage is entries that lead elsewhere, checked against a fixed list of conditions
   (every object defined once and parsed alike, the trailers in agreement), is written again whole. Every other file
   that readers repair each in its own way is `DAMAGED`.
 - **It does not take anything away.** Scripts, forms, links, layers and annotations are kept as they are, and

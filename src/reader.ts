@@ -1642,6 +1642,8 @@ export class Reader {
     if (this.chainSections.length === 0 || this.chainBroken || this.chainOffsets) return false;
     if (this.sectionDamage || this.xrefTableForm || this.xrefEntryType || this.xrefStreamSizes || this.trailerSyntax) return false;
     if (this.objectStreams || this.ambiguousObj > 0 || this.unaccountedObj > 0 || this.junk.length > 0) return false;
+    // Plain tables only: a file with a cross-reference stream is not written again whole.
+    if (this.chainSections.some((section) => section.kind !== 'table')) return false;
     const once = new Map<number, Definition>();
     let highest = 0;
     let steps = 0;
