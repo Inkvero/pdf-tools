@@ -575,8 +575,9 @@ if (report.signed) console.warn('the file was signed: readers will say it was ch
 A value out of range or of the wrong type is `INVALID_ARGUMENT` with `details.path` naming the option, for example
 `'options.size'` or `'options.color'`.
 
-**Which files.** The file is read as `open` reads it, under the stamp's limits: repaired files included, and
-encrypted files that open without a password (an owner password only). An encrypted file that needs a password is
+**Which files.** The file is read as `open` reads it, under the stamp's limits: repaired files included where an
+update can be written that every reader reads alike (see **What is written**), and encrypted files that open without
+a password (an owner password only). An encrypted file that needs a password is
 `ENCRYPTED`; there is no password option. Every page the page tree holds is stamped, also a page written directly in
 its parent's `/Kids` (it is stamped through a new version of that parent, which must itself be an object: otherwise
 `DAMAGED`, see below) and a page without a usable media box (it is given the 612 by 792 point box readers use for
@@ -613,7 +614,9 @@ it).
     (unfiltered data). The image is accepted when `ID` is followed by white space, when its data holds no `EI`
     followed by white space before the end the stamp takes (an `EI` with white space before it and a space or an end
     of line after it, then an operator or an operand), and when the byte length or the end mark leaves only white
-    space before that `EI`.
+    space before that `EI`;
+  - each content stream's `/Length` is the length of its data (pdf.js and MuPDF end the data at `endstream`,
+    poppler reads the bytes `/Length` gives, and on into what follows).
 - `/Resources` becomes a new dictionary: the resources in force, copied, with the stamp's font added to `/Font` under
   a name the page does not use (`/IvStamp`, or `/IvStamp1`, `/IvStamp2` … when that is taken); for the stamp's own
   colour space (see **Colour** below) it is added to `/ColorSpace` the same way.
@@ -626,11 +629,30 @@ Nothing else in the file is changed. The update's cross-reference section is of 
 (table or stream). The new objects are numbered above every object number the file defines or refers to, and above
 its trailer's `/Size` less one, so that a reference to an object the file lacks still leads to none. When that would
 number them more than `maxObjects` above the highest number the file defines (or its `/Size` less one), or past
-8,388,607, the largest object number readers accept, the stamp is `LIMIT_EXCEEDED` (`maxObjects`). A file the reading had to repair is written again whole, after its own bytes: every object in
-force, the new versions in place of the old, with no link to the earlier sections. Object streams and
-cross-reference streams are not written again (their members become plain objects), and an object the reading
-could not parse is left out and listed as free, so it reads as `null`, as it did when the file was read;
-`report.repaired` does not say whether that happened. In an encrypted file the new strings and streams are encrypted
+8,388,607, the largest object number readers accept, the stamp is `LIMIT_EXCEEDED` (`maxObjects`).
+
+Which update a file takes:
+
+- **After a sound last cross-reference section, an ordinary update** with `/Prev`: the last `startxref` and every
+  `/Prev` lead exactly to sections that are read as they are written, every in-use entry leads to the header of its
+  object under its generation (and every compressed one to its object stream), and the newest trailer names the
+  catalog. This holds also when reading the file repaired something else, such as a stream whose `/Length` is not
+  the length of its data, an object that cannot be parsed, or bytes between objects: those are left where they are,
+  and each reader reads them as it read the original.
+- **A file whose only damage is cross-reference entries that lead elsewhere is written again whole**, after its own
+  bytes: every object in force, the new versions in place of the old, with no link to the earlier sections, so that
+  every reader reads the objects this reading found. That is done only when every object number in the file is
+  defined exactly once, by an object that has its `endobj`, that every reader parses alike and, for a stream, whose
+  `/Length` is the length of its data; when the file has no object streams, no bytes between objects that are no
+  object, and no object header readers read differently; and when every trailer names the same `/Root` (the
+  catalog), `/Encrypt` and `/ID`, and a `/Size` above every object number.
+- **Every other file is `DAMAGED`**, `'a file that readers repair differently'`: a file without a sound last section
+  that is damaged beyond that (no `startxref`, a section cut off or unreadable, a `/Prev` loop, a broken `/Root`, an
+  entry giving its object another generation, an object defined twice or one that cannot be parsed, and so on).
+  Readers repair such a file each in its own way, and no update would show each of them the page as it showed the
+  original.
+
+`report.repaired` says whether reading the file needed repair, not which update was written. In an encrypted file the new strings and streams are encrypted
 with the file's own key and method, and the permissions stay as the file states them. The same input and options give
 the same bytes with the same version of the library: no date, producer or random identifier is written.
 
@@ -707,11 +729,18 @@ a page with a `/UserUnit`.
     usable one above, or one beyond 32 bits;
   - a box that readers take differently: a `/MediaBox` of the wrong form on the page over a usable one above, a
     `/MediaBox` or `/CropBox` without width, numbers beyond 32 bits;
-  - a broken `/Root` that readers repair differently;
   - page content that restores more graphics states than it saves (a `Q` with no `q` open): pdf.js and poppler
     ignore such a `Q` and go on in the changed state, MuPDF obeys it and goes on in the state the page started
     with. Stamped, the wrapping's extra `q` gives that `Q` a state to restore, so every reader then draws the page
-    as MuPDF does.
+    as MuPDF does;
+  - a file that a reader cannot open, or a page it cannot draw: the stamp does not make it readable. A reader that
+    could not open the original cannot open the stamped file either, or opens it and still cannot draw the page; a
+    reader that drew nothing of a page (its contents rejected as a whole, for example) draws nothing of it after,
+    the stamp included, because the stamp is added to the same contents.
+
+  One change for the better is documented too: stamping a file whose cross-reference table leads elsewhere writes a
+  sound one (see **What is written**), so a reader that showed the original page blank, as a 1 by 1 point page or at
+  its default size may show the real page after.
 
   A kind found later that is not on this list is treated as a defect.
 
@@ -725,7 +754,7 @@ a page with a `/UserUnit`.
 | `lines` | the lines of the stamp, 1 to 3 (the most on any page, when pages of different sizes needed different breaks) |
 | `truncated` | whether the text was cut with `…` on some page |
 | `replaced` | the characters drawn as `?` (with `missingGlyph: 'replace'`), each once, in the order they first appear |
-| `repaired` | whether the file needed repair to be read; it was then written again whole after its own bytes |
+| `repaired` | whether the file needed repair to be read (which update was written depends on what was repaired: see **What is written**) |
 | `encrypted` | whether the file is encrypted (it opened without a password) |
 | `signed` | whether the file has a signature: `/Perms`, or a signature field with a value reached from `/AcroForm /Fields` through `/Kids` (within `maxDepth`); a signature dictionary outside the field tree is not looked for |
 | `certifiedNoChanges` | whether the file is certified with no changes allowed (`/DocMDP`, `/P 1`) |
@@ -739,7 +768,7 @@ instead of 2 000) and `maxAddedBytes`:
 
 | Limit | Default | What it bounds |
 | --- | --- | --- |
-| `maxAddedBytes` | 5 000 000 | The output is at most the input's length plus 1,024 bytes per page object stamped (a page object reached twice counts once) plus `maxAddedBytes`. A file that had to be repaired to be read is written again whole after its own bytes: for it the output is at most twice the input's length plus 1,024 bytes per page object stamped plus `maxAddedBytes`. Beyond that: `LIMIT_EXCEEDED` with `limit: 'maxAddedBytes'`, as soon as the writing passes it. |
+| `maxAddedBytes` | 5 000 000 | The output is at most the input's length plus 1,024 bytes per page object stamped (a page object reached twice counts once) plus `maxAddedBytes`. A file written again whole after its own bytes (see **What is written**): for it the output is at most twice the input's length plus 1,024 bytes per page object stamped plus `maxAddedBytes`. Beyond that: `LIMIT_EXCEEDED` with `limit: 'maxAddedBytes'`, as soon as the writing passes it. |
 
 `defaultStampLimits` is a frozen object with the defaults of both. The work runs in short steps, as for the other
 calls, and `timeoutMs` and `signal` bound the whole call. `timeoutMs` is 10,000 ms by default, as for `open`, also
@@ -763,8 +792,10 @@ Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIM
     - `'page contents that cannot be ended'`, `'page contents that leave more graphics states unbalanced than
       can be wrapped'` and `'page contents that readers read differently'`, for a page the wrapping cannot hold (see
       **What is written**);
+    - `'a file that readers repair differently'`, for a file that can take neither an ordinary update nor be written
+      again whole (see **What is written**);
     - `'a number that cannot be written'`, `'a stream inside another object'` and `'a word that is not a value'`,
-      for a value copied into the update (a page's keys and resources, or every object of a repaired file) that
+      for a value copied into the update (a page's keys and resources, or every object of a file written again whole) that
       cannot be written as PDF.
 - `DAMAGED` for a page tree that readers read differently, where no one new version of the page would be right for
   all of them. `details.page` is the page at fault, counted from 1 as `open()` counts the pages (for the first

@@ -42,6 +42,8 @@ export interface Definition {
   syntax?: boolean;
   /** Syntax in it that readers read differently (see ValueReading in lexer.ts). */
   irregular?: boolean;
+  /** Read with its header, and no `endobj` followed its value. */
+  unended?: boolean;
   /** For a member of an object stream: its value is a whole number written in digits only. */
   digits?: boolean;
   /** Whether the object after its header (for a member, its slot) is in the canonical form (see canonical.ts). */
@@ -314,6 +316,18 @@ export function* keywordOffsets(bytes: Uint8Array, word: string, out: number[], 
   });
 }
 
+/** Whether two trailer values (/Root, /Encrypt, /ID) are the same: the same reference, or equal strings in an equal array. */
+function sameTrailerValue(a: PdfValue | undefined, b: PdfValue | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  if (a instanceof PdfRef || b instanceof PdfRef) return a instanceof PdfRef && b instanceof PdfRef && a.num === b.num && a.gen === b.gen;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((x, i) => sameTrailerValue(x, b[i]));
+  }
+  if (a instanceof PdfString && b instanceof PdfString) return Buffer.from(a.bytes()).equals(Buffer.from(b.bytes()));
+  return false;
+}
+
 export class Reader {
   readonly bytes: Uint8Array;
   readonly work: Work;
@@ -394,6 +408,12 @@ export class Reader {
   pagesRepaired = false;
   /** Whether a cross-reference stream's data is not exactly as long as its entries declare. */
   xrefStreamSizes = false;
+  /**
+   * Whether a cross-reference section, or what leads to one, needed repair: a table subsection shorter than it says,
+   * a section that could not be read, an offset that leads to no section, a cross-reference stream without /W or
+   * with fewer rows than its entries, trailers that disagree on /Encrypt or /ID.
+   */
+  sectionDamage = false;
   /** Whether a trailer's syntax is read differently by pdf.js and qpdf. */
   trailerSyntax = false;
   /** Whether a cross-reference table entry is not written as 10 digits, 5 digits and n or f, then an end of line. */
@@ -468,7 +488,7 @@ export class Reader {
   private addParsed(parsed: ParsedObject, offset: number, hidden: boolean, keyed = true): void {
     this.objOfDefinitions.add(parsed.objAt);
     if (this.readingObjs.has(parsed.objAt)) this.readKeys.add(`${parsed.objAt}:${parsed.num}:${parsed.gen}`);
-    const d: Definition = { num: parsed.num, gen: parsed.gen, value: parsed.value, offset, order: offset, hidden, ...(parsed.irregular ? { irregular: true } : {}), ...(parsed.plain ? { plain: true } : {}) };
+    const d: Definition = { num: parsed.num, gen: parsed.gen, value: parsed.value, offset, order: offset, hidden, ...(parsed.irregular ? { irregular: true } : {}), ...(parsed.plain ? { plain: true } : {}), ...(parsed.endobj ? {} : { unended: true }) };
     if (parsed.odd) {
       // pdf.js would give up on this object; what could be read is kept, and the object counts as unresolved.
       d.undecodable = true;
@@ -925,6 +945,7 @@ export class Reader {
       }
       if (k < n.value) {
         this.repaired = true;
+        this.sectionDamage = true;
         i = j;
         break;
       }
@@ -966,6 +987,7 @@ export class Reader {
       if (error instanceof PdfToolsError) throw error;
     }
     this.repaired = true;
+    this.sectionDamage = true;
     return at + 7;
   }
 
@@ -1345,6 +1367,7 @@ export class Reader {
     }
     // Nothing readable there: the file is read from what the scan and the sequence of objects found.
     this.repaired = true;
+    this.sectionDamage = true;
   }
 
   /**
@@ -1393,6 +1416,7 @@ export class Reader {
     if (w === null || w === undefined) {
       // Without /W it holds no entries (it may be an object stream typed /XRef, read as one elsewhere).
       this.repaired = true;
+      this.sectionDamage = true;
       return;
     }
     if (!Array.isArray(w) || w.length < 3) throw damaged('a cross-reference stream has no field widths', d.offset);
@@ -1422,7 +1446,10 @@ export class Reader {
     const flated = names[0] === 'FlateDecode' || names[0] === 'Fl';
     if (flated && !flateIsWhole(raw, 2 * data.length + 1024)) this.xrefStreamSizes = true;
     const rows = Math.floor(data.length / rowWidth);
-    if (rows < total) this.repaired = true;
+    if (rows < total) {
+      this.repaired = true;
+      this.sectionDamage = true;
+    }
     // More data than /Index or /Size declares: readers that check the size refuse the section.
     if (data.length !== total * rowWidth) this.xrefStreamSizes = true;
     // Entries are charged for what the data holds, not for what /Index or /Size declares.
@@ -1573,6 +1600,84 @@ export class Reader {
     return this.chainSections[0]?.kind;
   }
 
+  /**
+   * Whether the last cross-reference section is sound, so that an update with /Prev attaches to a structure every
+   * reader reads as it is: the last `startxref` and every /Prev (and /XRefStm) lead exactly to a section read, without
+   * a break or a loop; no section's syntax is read differently; every in-use entry of the chain leads to the header
+   * of its object under its generation, every compressed entry to its member through the object stream in force;
+   * the newest trailer's /Root is `catalog`; and no lookup found an object the chain does not lead to.
+   */
+  *chainSound(catalog: PdfRef): Generator<void, boolean, void> {
+    if (this.chainSections.length === 0 || this.chainBroken || this.chainOffsets) return false;
+    if (this.sectionDamage || this.xrefTableForm || this.xrefEntryType || this.xrefStreamSizes || this.trailerSyntax) return false;
+    const root = this.newestTrailer?.get('Root');
+    if (!(root instanceof PdfRef) || root.num !== catalog.num || root.gen !== catalog.gen) return false;
+    if (this.repairing.size > 0) return false;
+    let steps = 0;
+    for (const section of this.chainSections) {
+      for (const [num, e] of section.entries) {
+        if ((++steps & 4095) === 0) {
+          this.work.checkpoint();
+          yield;
+        }
+        if (e.type !== 1) continue;
+        const d = this.defsAt.get(e.offset) ?? (this.headerOffset > 0 ? this.defsAt.get(e.offset + this.headerOffset) : undefined);
+        if (!d || d.num !== num || d.gen !== e.gen) return false;
+      }
+    }
+    return yield* this.compressedEntriesHeld();
+  }
+
+  /**
+   * Whether the file's only damage is cross-reference entries that lead elsewhere, so that every reader's repair
+   * finds what this reading finds (the whitelist for writing the file again whole). The chain is read without a
+   * break, a loop or an offset that drifts, and no section's syntax is read differently; no object stream; no
+   * bytes skipped as junk, no `obj` keyword with more than one reading or unaccounted for; every object number
+   * with a header is defined exactly once, by a definition that has `endobj`, parses as every reader parses it, and,
+   * for a stream, has the /Length of its data; every in-use entry of the chain lists such a number under its
+   * generation; every trailer in the file names the same /Root (`catalog`, the catalog the reading used), /Encrypt and
+   * /ID, and a /Size above every number defined. One pass over the definitions and one over the entries, each checked against the time limit.
+   */
+  *onlyEntriesLeadElsewhere(catalog: PdfRef): Generator<void, boolean, void> {
+    if (this.chainSections.length === 0 || this.chainBroken || this.chainOffsets) return false;
+    if (this.sectionDamage || this.xrefTableForm || this.xrefEntryType || this.xrefStreamSizes || this.trailerSyntax) return false;
+    if (this.objectStreams || this.ambiguousObj > 0 || this.unaccountedObj > 0 || this.junk.length > 0) return false;
+    const once = new Map<number, Definition>();
+    let highest = 0;
+    let steps = 0;
+    for (const d of this.defs) {
+      if ((++steps & 4095) === 0) {
+        this.work.checkpoint();
+        yield;
+      }
+      if (d.alternateOf) continue;
+      if (d.container || d.undecodable || d.unended || d.irregular || once.has(d.num)) return false;
+      const s = d.value instanceof PdfDict ? d.value.stream : undefined;
+      if (s && s.declaredLength !== s.data.length) return false;
+      once.set(d.num, d);
+      if (d.num > highest) highest = d.num;
+    }
+    for (const section of this.chainSections) {
+      for (const [num, e] of section.entries) {
+        if ((++steps & 4095) === 0) {
+          this.work.checkpoint();
+          yield;
+        }
+        if (e.type === 2) return false;
+        if (e.type === 1 && once.get(num)?.gen !== e.gen) return false;
+      }
+    }
+    const trailers = this.trailerDicts();
+    if (trailers.length === 0) return false;
+    const same = (a: PdfValue | undefined, b: PdfValue | undefined): boolean => sameTrailerValue(a, b);
+    for (const t of trailers) {
+      for (const key of ['Root', 'Encrypt', 'ID']) if (!same(t.get(key), trailers[0].get(key))) return false;
+      const size = t.get('Size');
+      if (typeof size !== 'number' || !Number.isSafeInteger(size) || size <= highest) return false;
+    }
+    return sameTrailerValue(trailers[0].get('Root'), catalog);
+  }
+
   /** The highest object number of any reference read, in the file or in an object stream (0 when there is none). */
   highestReference(): number {
     return Math.max(this.lexer.highestReference, this.streamLexer?.highestReference ?? 0);
@@ -1707,6 +1812,7 @@ export class Reader {
         id = first ? prepare(first, 0, { values: 0, stringBytes: 0 }) : undefined;
         if (encrypt === undefined || id === undefined) {
           this.repaired = true;
+          this.sectionDamage = true;
           return;
         }
         i = -1;
@@ -1716,6 +1822,7 @@ export class Reader {
       const first = firstId(t);
       if ((e !== undefined && !alike(e, encrypt!, { values: 0, stringBytes: 0 })) || (own !== undefined && own !== null && (!first || !alike(first, id!, { values: 0, stringBytes: 0 })))) {
         this.repaired = true;
+        this.sectionDamage = true;
         return;
       }
     }

@@ -171,8 +171,9 @@ embedded with the glyphs used, so it can be selected and extracted; a character 
 `MISSING_GLYPH`, or drawn as `?` with `missingGlyph: 'replace'`. A long text is broken at spaces into up to three
 lines, 1.2 times the font size apart, that grow away from the edge; when it still does not fit, the size goes down
 to 4 points, then words are broken, and only when even that does not fit is the text cut with `…`. Each page's own content is wrapped so that nothing it leaves
-behind changes the stamp, and the stamp reads upright for every page rotation. Repaired and encrypted files (those
-that open without a password) are stamped too. A signed file keeps its signed revision untouched, but readers will
+behind changes the stamp, and the stamp reads upright for every page rotation. Encrypted files (those that open
+without a password) are stamped too, and so are damaged files where every PDF reader would still read the stamped
+file alike; a file that readers repair each in its own way is refused. A signed file keeps its signed revision untouched, but readers will
 say that it was changed after signing: `report.signed` and `report.certifiedNoChanges` tell you before you keep the
 result. A file with a grey or CMYK PDF/A output intent gets the stamp in that colour space, and a file that claims
 PDF/A without a PDF/A output intent gets it in an ICC-based space of its own (as does a page whose default colour

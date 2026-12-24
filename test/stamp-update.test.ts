@@ -268,11 +268,11 @@ test('the full form leaves out the objects the reading could not parse, lists th
 // The full form of an encrypted file: see stamp-encrypted.test.ts.
 
 test('a repaired file whose trailer /Size is past 2^31 is LIMIT_EXCEEDED, without a walk over the numbers', async () => {
-  const input = stampCase('stream-length');
+  const input = stampCase('entry-offsets');
   const t = text(input);
   const at = t.lastIndexOf('/Size ');
   const patched = new Uint8Array(Buffer.from(t.slice(0, at) + t.slice(at).replace(/\/Size \d+/, '/Size 2147483648'), 'latin1'));
-  const { plan } = await appendWith(stampCase('stream-length'), [one]);
+  const { plan } = await appendWith(stampCase('entry-offsets'), [one]);
   expect(plan.form).toBe('full');
   const started = performance.now();
   await expectCode(stamp(patched, { text: 'x' }), 'LIMIT_EXCEEDED');

@@ -255,9 +255,15 @@ caller:
   caller's, at most 500 characters, put in NFC; a character outside the font is refused or drawn as `?`.
 - **It writes only new versions of the pages** (and of a page's parent, for a page written directly in `/Kids`), the
   stamp's streams and its font: every other object, and every byte of the original, stays as it was. The update is
-  bounded before it is written: at most 1,024 bytes a page plus `maxAddedBytes` (default 5 MB), and for a file that
-  had to be repaired, which is written again whole, the input's own length more. The writing stops with
-  `LIMIT_EXCEEDED` as soon as it passes that.
+  bounded before it is written: at most 1,024 bytes a page plus `maxAddedBytes` (default 5 MB), and for a file
+  written again whole the input's own length more. The writing stops with `LIMIT_EXCEEDED` as soon as it passes
+  that. Its new objects are numbered above every object number the file defines or refers to, so a reference to
+  a missing object never comes to lead to the stamp's.
+- **A damaged file is attached to, not rewritten, where that is safe.** A file whose last cross-reference section is
+  sound takes an ordinary update even if other parts needed repair, so each reader reads those parts as it read the
+  original. Only a file whose sole damage is entries that lead elsewhere, checked against a fixed list of conditions
+  (every object defined once and parsed alike, the trailers in agreement), is written again whole. Every other file
+  that readers repair each in its own way is `DAMAGED`.
 - **It does not take anything away.** Scripts, forms, links, layers and annotations are kept as they are, and
   `report.activeContent` names the kinds of active content the file holds. A stamped file is no safer to open than
   the original: check it with `inspect` as you would the original.

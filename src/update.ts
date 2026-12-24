@@ -5,22 +5,20 @@
 //
 // Two forms:
 // - `update`: only the new and changed objects, and a cross-reference section of the kind of the section the file's
-//   last `startxref` leads to (a table, or a cross-reference stream), with /Prev to that section. For every file that
-//   was read without repair.
+//   last `startxref` leads to (a table, or a cross-reference stream), with /Prev to that section. For every file whose
+//   last section is sound (`updateForm`), whatever else its reading repaired.
 // - `full`: every object in force written again after the file, followed by the new objects and a section that lists
-//   them all, without /Prev. For a file that needed repair (or whose last `startxref` leads to no section): readers
-//   repair a damaged file each in its own way, and an ordinary update would attach to a structure some of them do not
-//   use. Written again, every object is where each reader finds it, as this library read it (a stream with the data it
-//   read and its true /Length). Object and cross-reference streams are not written again: the objects held in object
+//   them all, without /Prev. The stamp writes it only for a file whose sole damage is entries that lead elsewhere
+//   (`Reader.onlyEntriesLeadElsewhere`): written again, every object is where each reader finds it, as every reader's
+//   repair would read it. Object and cross-reference streams are not written again: the objects held in object
 //   streams are written as objects of their own. An object the reading could not parse (its definition in force is
-//   `undecodable`) is left out, listed free (so every reader reads null there) and named in `UpdatePlan.omitted`. The
-//   full form is only written for a file the reading repaired, so such a file is always reported as repaired.
+//   `undecodable`) is left out, listed free and named in `UpdatePlan.omitted` (the stamp never gets here with one).
 //
 // No date, no producer, nothing random: the same input and objects give the same bytes.
 
 import { deflateSync } from 'node:zlib';
 import { decryptString, type ObjectCrypt } from './crypt.ts';
-import { limitError, PdfToolsError } from './errors.ts';
+import { damaged, limitError, PdfToolsError } from './errors.ts';
 import { DEFAULT_LIMITS } from './options.ts';
 import type { Reader } from './reader.ts';
 import { ByteWriter, writeStreamDictSteps, writeValueSteps, type RefSteps } from './serialise.ts';
@@ -56,6 +54,22 @@ export interface UpdatePlan {
   omitted: number[];
 }
 
+/** The `DAMAGED` reason for a file that cannot take an ordinary update and is not damaged only in its table's entries. */
+export const REPAIRED_DIFFERENTLY = 'a file that readers repair differently';
+
+/**
+ * Which update a file takes: `update` (with /Prev) when its last cross-reference section is sound, whether or not the
+ * reading repaired anything else; `full` (written again whole) when its only damage is cross-reference entries that
+ * lead elsewhere, so that every reader's repair finds what this reading finds; otherwise `DAMAGED`
+ * (`REPAIRED_DIFFERENTLY`): readers repair the file each in its own way, and no update shows each of them the
+ * original as it did.
+ */
+export function* updateForm(reader: Reader, catalogRef: PdfRef): Generator<void, 'update' | 'full', void> {
+  if (yield* reader.chainSound(catalogRef)) return 'update';
+  if (yield* reader.onlyEntriesLeadElsewhere(catalogRef)) return 'full';
+  throw damaged(REPAIRED_DIFFERENTLY);
+}
+
 /** The largest object number readers accept (MuPDF refuses a higher one; ISO 32000, Annex C). */
 export const MAX_OBJECT_NUMBER = 8_388_607;
 
@@ -63,17 +77,17 @@ const isStreamBody = (v: PdfValue | StreamBody): v is StreamBody => v !== null &
 
 /**
  * The plan of the update for a file read by `reader` (its object streams read), the reference of the catalog the
- * reading used, and `newObjects` new objects. `repaired`: whether the reading repaired the file (the inspection's
- * `structure.repaired`): such a file gets the full form.
+ * reading used, and `newObjects` new objects. `full`: write the file again whole (the stamp decides it with
+ * `updateForm`); a file whose last `startxref` leads to no section gets the full form in any case.
  *
  * New objects are numbered above every number the file defines or refers to (a reference to an object the file does
  * not define must not come to lead to a new object), and the trailer's /Size less one. They must stay within
  * `maxObjects` of the highest number the file defines (and its /Size less one), and at or below MAX_OBJECT_NUMBER,
  * the largest object number readers accept: otherwise `LIMIT_EXCEEDED` (`maxObjects`).
  */
-export function planUpdate(reader: Reader, catalogRef: PdfRef, newObjects: number, repaired: boolean, maxObjects: number = DEFAULT_LIMITS.maxObjects): UpdatePlan {
+export function planUpdate(reader: Reader, catalogRef: PdfRef, newObjects: number, full: boolean, maxObjects: number = DEFAULT_LIMITS.maxObjects): UpdatePlan {
   const newest = reader.newestSectionKind();
-  const form = newest === undefined || repaired ? 'full' : 'update';
+  const form = newest === undefined || full ? 'full' : 'update';
   const kind = newest ?? 'table';
   const own = reader.highestObjectNumber();
   const firstNew = Math.max(own, reader.highestReference()) + 1;

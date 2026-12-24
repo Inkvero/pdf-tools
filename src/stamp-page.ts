@@ -506,6 +506,9 @@ export function* walkContents(reader: Reader, page: StampPage, work: Work): Gene
     }
     const { value, definition } = reader.resolveWithDefinition(ref);
     if (!(value instanceof PdfDict) || !value.stream) continue;
+    // A /Length that is not the length of the data: pdf.js and MuPDF end the data at `endstream`, poppler reads the
+    // bytes /Length gives (and on into what follows), so readers do not split the stream alike.
+    if (reader.resolve(value.get('Length')) !== value.stream.data.length) throw damaged(READ_DIFFERENTLY);
     const data = yield* reader.streamData(definition, value);
     // What the stream before ended in: readers that join the streams (poppler) and readers that put an end of line
     // between them (pdf.js) read on differently.

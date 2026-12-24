@@ -46,7 +46,7 @@ test('the signed revision is kept byte for byte, and a certified file with no ch
 
 test('activeContent lists the kinds with a count above 0, in the order of ActiveKind; repaired comes from the reading', async () => {
   expect((await stamp(stampCase('javascript-and-uri'), { text: 'x' })).report.activeContent).toEqual(['javascript', 'uri']);
-  expect((await stamp(stampCase('startxref-nowhere'), { text: 'x' })).report.repaired).toBe(true);
+  expect((await stamp(stampCase('missing-endobj'), { text: 'x' })).report.repaired).toBe(true);
   expect((await stamp(stampCase('xref-table'), { text: 'x' })).report.repaired).toBe(false);
 });
 

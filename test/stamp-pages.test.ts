@@ -14,8 +14,16 @@ import { expectCode } from './support/tools.ts';
 
 const T = 'Beleg · Ayşe Yılmaz · durch Đorđe Čolić · 2026-12-22';
 
-/** Cases whose contents cannot be ended cleanly: the stamp refuses them as DAMAGED. */
-const REFUSED: ReadonlySet<StampCaseName> = new Set(['open-inline-image', 'extra-Q-1025', 'page-in-two-kids-inherited']);
+/**
+ * Cases the stamp refuses as DAMAGED: contents that cannot be ended cleanly or are read differently, a page reached
+ * through two paths, and files readers repair each in its own way (no sound last section, and damage beyond table
+ * entries that lead elsewhere).
+ */
+const REFUSED: ReadonlySet<StampCaseName> = new Set([
+  'open-inline-image', 'extra-Q-1025', 'page-in-two-kids-inherited', 'stream-length',
+  'startxref-nowhere', 'startxref-nowhere-updated', 'missing-xref-keyword', 'root-broken', 'prev-loop', 'truncated-last-section',
+  'xref-short-subsection', 'xref-stream-no-W', 'xref-stream-short-rows',
+]);
 
 /**
  * Readers that read the input's page tree otherwise than the reading does, so that their view of the stamped file
@@ -398,7 +406,7 @@ test('unbalanced q/Q and an open text object: the stamp is drawn where it belong
 test('the output cap: input + 1,024 bytes a page + maxAddedBytes, twice the input for a file the reading repaired', async () => {
   // Many distinct letters, so that the font alone takes more than the allowance per page.
   const text = 'The quick brown fox jumps over the lazy dog · ÄÖÜ äöü ß · Ayşe Yılmaz · Đorđe Čolić · 0123456789';
-  for (const [name, repaired] of [['xref-table', false], ['stream-length', true]] as const) {
+  for (const [name, repaired] of [['xref-table', false], ['entry-offsets', true]] as const) {
     const input = stampCase(name);
     const { bytes, report } = await stamp(input, { text });
     expect(report.repaired, name).toBe(repaired);
@@ -425,7 +433,7 @@ test('the report says what was done and what the file holds', async () => {
     activeContent: [],
     pdfaClaim: false,
   });
-  expect((await stamp(stampCase('stream-length'), { text: 'x' })).report.repaired).toBe(true);
+  expect((await stamp(stampCase('missing-endobj'), { text: 'x' })).report.repaired).toBe(true);
 });
 
 test('a stream listed among /Kids is no page: it is left as it is, and the page beside it is stamped', async () => {

@@ -9,6 +9,7 @@ import { analyse, readPages, type PageNode, type Reading } from '../src/document
 import { stamp } from '../src/index.ts';
 import { readArguments } from '../src/options.ts';
 import { stringBytes } from '../src/text.ts';
+import { REPAIRED_DIFFERENTLY } from '../src/update.ts';
 import { PdfDict, PdfRef, PdfString, type PdfValue } from '../src/values.ts';
 import { drive, Work } from '../src/work.ts';
 import { availableReaders, extractText } from './support/readers.ts';
@@ -130,24 +131,26 @@ test.skipIf(!hasTool('qpdf'))('a file that needs a user password is refused ENCR
   await expectCode(stamp(input, { text: 'x' }), 'ENCRYPTED');
 });
 
-test.skipIf(!hasTool('qpdf'))('the full form of an encrypted file encrypts the members of object streams under their own numbers', { timeout: 120_000 }, async () => {
+test.skipIf(!hasTool('qpdf'))('an encrypted file with object streams takes an ordinary update; with a startxref that leads nowhere it is DAMAGED', { timeout: 120_000 }, async () => {
   for (const [kind, args] of KINDS) {
     const encrypted = qpdfTransform(stampCase('inherited-resources-with-string'), ['--object-streams=generate', ...args]);
-    // A startxref that points nowhere: the reading repairs the file, so the stamp writes it again whole.
+    const { bytes, report } = await stamp(encrypted, { text: 'x' });
+    expect(report.repaired, kind).toBe(false);
+    expect(Buffer.from(bytes.subarray(encrypted.length)).toString('latin1'), kind).toMatch(/\/Prev \d+/);
+    const { reading, pages } = await readBack(bytes);
+    const node = pages[0].up!;
+    const holder = reading.reader.inForce((node.via as PdfRef).num)!;
+    const name = (((node.node.get('Resources') as PdfDict).get('Properties') as PdfDict).get('OC1') as PdfDict).get('Name') as PdfString;
+    expect(Buffer.from(stringBytes(reading.reader, name, holder)).toString('latin1'), kind).toBe('Layer one');
+    for (const tool of availableReaders()) for (const p of await extractText(tool, bytes)) expect(p, `${kind} ${tool}`).toContain('x');
+    // A startxref that points nowhere: readers repair the file each in its own way.
     const t = Buffer.from(encrypted).toString('latin1');
     const at = t.lastIndexOf('startxref') + 'startxref'.length;
     const digits = /^\s*(\d+)/.exec(t.slice(at))!;
     const start = at + digits[0].length - digits[1].length;
     const input = new Uint8Array(encrypted);
     input.fill(0x30, start, start + digits[1].length);
-    const { bytes, report } = await stamp(input, { text: 'x' });
-    expect(report.repaired, kind).toBe(true);
-    const { reading, pages } = await readBack(bytes);
-    const node = pages[0].up!;
-    const holder = reading.reader.inForce((node.via as PdfRef).num)!;
-    expect(holder.container, kind).toBeUndefined();
-    const name = (((node.node.get('Resources') as PdfDict).get('Properties') as PdfDict).get('OC1') as PdfDict).get('Name') as PdfString;
-    expect(Buffer.from(stringBytes(reading.reader, name, holder)).toString('latin1'), kind).toBe('Layer one');
-    for (const tool of availableReaders()) for (const p of await extractText(tool, bytes)) expect(p, `${kind} ${tool}`).toContain('x');
+    const error = await expectCode(stamp(input, { text: 'x' }), 'DAMAGED');
+    expect(error.details, kind).toMatchObject({ reason: REPAIRED_DIFFERENTLY });
   }
 });
