@@ -16,13 +16,12 @@ const T = 'Beleg · Ayşe Yılmaz · durch Đorđe Čolić · 2026-12-22';
 
 /**
  * Cases the stamp refuses as DAMAGED: contents that cannot be ended cleanly or are read differently, a page reached
- * through two paths, and files readers repair each in its own way (no sound last section, and damage beyond table
- * entries that lead elsewhere).
+ * through two paths, and files readers repair each in its own way (no sound last section).
  */
 const REFUSED: ReadonlySet<StampCaseName> = new Set([
   'open-inline-image', 'extra-Q-1025', 'page-in-two-kids-inherited', 'stream-length',
   'startxref-nowhere', 'startxref-nowhere-updated', 'missing-xref-keyword', 'root-broken', 'prev-loop',
-  'xref-short-subsection', 'xref-stream-no-W', 'xref-stream-short-rows',
+  'xref-short-subsection', 'xref-stream-no-W', 'xref-stream-short-rows', 'entry-offsets',
 ]);
 
 /**
@@ -403,15 +402,15 @@ test('unbalanced q/Q and an open text object: the stamp is drawn where it belong
   }
 });
 
-test('the output cap: input + 1,024 bytes a page + maxAddedBytes, twice the input for a file the reading repaired', async () => {
+test('the output cap: input + 1,024 bytes a page + maxAddedBytes, also for a file the reading repaired', async () => {
   // Many distinct letters, so that the font alone takes more than the allowance per page.
   const text = 'The quick brown fox jumps over the lazy dog · ÄÖÜ äöü ß · Ayşe Yılmaz · Đorđe Čolić · 0123456789';
-  for (const [name, repaired] of [['xref-table', false], ['entry-offsets', true]] as const) {
+  for (const [name, repaired] of [['xref-table', false], ['missing-endobj', true]] as const) {
     const input = stampCase(name);
     const { bytes, report } = await stamp(input, { text });
     expect(report.repaired, name).toBe(repaired);
     // The smallest maxAddedBytes that lets this output through.
-    const least = bytes.length - (repaired ? 2 : 1) * input.length - 1024 * report.pages;
+    const least = bytes.length - input.length - 1024 * report.pages;
     expect(least, name).toBeGreaterThan(0);
     expect(Buffer.compare((await stamp(input, { text, limits: { maxAddedBytes: least } })).bytes, bytes), name).toBe(0);
     const e = await expectCode(stamp(input, { text, limits: { maxAddedBytes: least - 1 } }), 'LIMIT_EXCEEDED');

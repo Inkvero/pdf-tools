@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Files that a reading repairs, one for each kind of damage, written in code. Some keep a sound last
-// cross-reference section (the stamp then writes an ordinary update), one is damaged only in where its table's
-// entries lead (the stamp writes the file again whole), and the rest are damaged so that readers repair them each in
-// its own way (the stamp refuses them).
+// cross-reference section (the stamp then writes an ordinary update); the rest are damaged so that readers repair
+// them each in its own way (the stamp refuses them), entries that lead elsewhere among them.
 
 import { buildPdf, latin1, text, type BuildOptions, type PdfObject } from './build.ts';
 
@@ -131,9 +130,6 @@ export const SOUND_REPAIR_KINDS = {
   'metadata-undecodable': () => build({ objects: objects([{ num: 5, dict: '/Type /Metadata /Subtype /XML /Filter /FlateDecode', stream: 'this is not flate data' }], {}, '/Metadata 5 0 R') }),
 } satisfies Record<string, () => Uint8Array>;
 
-/** The one kind the stamp writes again whole: every entry of the table leads elsewhere, and nothing else is wrong. */
-export const ENTRIES_ONLY_KIND = (catalog = ''): Uint8Array => shiftEntries(build({ objects: objects([{ num: 5, body: '<< /Title (Info) >>' }], {}, catalog), trailer: '/Info 5 0 R' }), 2);
-
 /** Kinds readers repair each in its own way: the stamp refuses them. */
 export const REFUSED_REPAIR_KINDS = {
   /** No `startxref`: no section to attach to. */
@@ -143,6 +139,8 @@ export const REFUSED_REPAIR_KINDS = {
     const t = text(build({ objects: objects() }));
     return latin1(t.slice(0, t.lastIndexOf('trailer')));
   },
+  /** Every entry of the table leads elsewhere, and nothing else is wrong: readers each repair the table in their own way. */
+  'entries-elsewhere': () => shiftEntries(build({ objects: objects([{ num: 5, body: '<< /Title (Info) >>' }]), trailer: '/Info 5 0 R' }), 2),
   /** Entries that lead elsewhere, and an object written twice. */
   'entries-elsewhere-and-two-definitions': () => shiftEntries(build({ objects: objects([{ num: 5, body: '<< /Title (First) >>' }, { num: 5, body: '<< /Title (Second) >>' }]), trailer: '/Info 5 0 R' }), 2),
   /** Entries that lead elsewhere, and an object no reader can parse. */
@@ -168,16 +166,16 @@ export const REFUSED_REPAIR_KINDS = {
     const six = t.indexOf('\n6 0 obj') + 1;
     return patch(retable(bytes, { unused: [7] }), '0000000000 00000 n \ntrailer', `${String(six).padStart(10, '0')} 00000 n \ntrailer`);
   },
-  /** Entries that lead elsewhere in a table whose subsection header has spaces before its end of line: not written again whole. */
+  /** Entries that lead elsewhere in a table whose subsection header has spaces before its end of line. */
   'entries-elsewhere-and-subsection-header-spaces': () => retable(shiftEntries(build({ objects: objects([{ num: 5, body: '<< /Title (Info) >>' }]), trailer: '/Info 5 0 R' }), 2), { spaces: true }),
-  /** Entries that lead elsewhere in a table whose `xref` follows a space: not written again whole. */
+  /** Entries that lead elsewhere in a table whose `xref` follows a space. */
   'entries-elsewhere-and-xref-after-space': () => retable(shiftEntries(build({ objects: objects([{ num: 5, body: '<< /Title (Info) >>' }]), trailer: '/Info 5 0 R' }), 2), { afterSpace: true }),
   /** Two trailers that name different catalogs, entries leading elsewhere. */
   'entries-elsewhere-and-trailers-disagree': () => {
     const t = text(shiftEntries(build({ objects: objects([{ num: 9, body: '<< /Type /Catalog /Pages 2 0 R >>' }]) }), 2));
     return latin1(`${t}trailer\n<< /Size 10 /Root 9 0 R >>\n`);
   },
-  /** A cross-reference stream, found where startxref says, whose entries all lead elsewhere: the whole form is only for a plain table. */
+  /** A cross-reference stream, found where startxref says, whose entries all lead elsewhere. */
   'stream-entries-elsewhere': () => {
     const t = text(build({ xref: 'stream', objects: objects() }));
     const header = t.indexOf('\n') + 1;

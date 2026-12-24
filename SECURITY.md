@@ -257,8 +257,7 @@ caller:
   caller's, at most 500 characters, put in NFC; a character outside the font is refused or drawn as `?`.
 - **It writes only new versions of the pages** (and of a page's parent, for a page written directly in `/Kids`), the
   stamp's streams and its font: every other object, and every byte of the original, stays as it was. The update is
-  bounded before it is written: at most 1,024 bytes a page plus `maxAddedBytes` (default 5 MB), and for a file
-  written again whole the input's own length more. The writing stops with `LIMIT_EXCEEDED` as soon as it passes
+  bounded before it is written: at most 1,024 bytes a page plus `maxAddedBytes` (default 5 MB). The writing stops with `LIMIT_EXCEEDED` as soon as it passes
   that. Its new objects take the first numbers above the file's own that nothing in the file refers to, so a
   reference to a missing object never comes to lead to the stamp's, and a reference to a very high number neither
   moves them nor makes the update grow.
@@ -266,9 +265,7 @@ caller:
   sound takes an ordinary update even if other parts needed repair, so each reader reads those parts as it read the
   original. Three producer forms that every reader reads alike count as sound, and no other: spaces before the end
   of line of a subsection header, `xref` after white space on its line, and an in-use entry leading to no object
-  header for a number that has no object and no reference. Only a file with plain cross-reference tables whose sole damage is entries that lead elsewhere, checked against a fixed list of conditions
-  (every object defined once and parsed alike, no entry leading to the header of another object, the trailers in
-  agreement), is written again whole. Every other file
+  header for a number that has no object and no reference. A file is never written again whole: every other file
   that readers repair each in its own way is `DAMAGED`.
 - **It does not take anything away.** Scripts, forms, links, layers and annotations are kept as they are, and
   `report.activeContent` names the kinds of active content the file holds. A stamped file is no safer to open than

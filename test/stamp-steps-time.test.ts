@@ -3,7 +3,7 @@
 
 // The steps of a stamp stay short on large inputs at the default limits: 300 pages, 10,000 pages, 20 MB of page
 // contents, one page whose resources hold 50,000 fonts (one value each, so the page stays under maxObjectValues), a
-// 500-character text broken into 3 lines, a repaired file of 5,000 pages (written again whole) and a form of 50,000
+// 500-character text broken into 3 lines, a repaired file of 5,000 pages (an ordinary update) and a form of 50,000
 // signature fields. Every step of
 // the call is timed on its own; a loop over pages, objects, entries or content bytes that ran without a step would
 // take tens of milliseconds here. The inputs are made in code.
@@ -90,16 +90,15 @@ function manyFonts(n: number): Uint8Array {
 }
 
 /**
- * `bytes` with every in-use entry of its table one byte early (on the end of line before the header; two bytes on would
- * land inside a longer number and lead to another object): the reading repairs it from the objects found, and
- * the stamp, since nothing else is wrong, writes every object again.
+ * `bytes` with bytes that are no object between the last object and the table (startxref moved past them): the
+ * reading repairs the file, and the stamp, since its last section is sound, writes an ordinary update.
  */
 function repaired(bytes: Uint8Array): Uint8Array {
   const t = text(bytes);
   const at = t.lastIndexOf('\nxref\n', lastStartxref(bytes)) + 1;
-  const end = t.indexOf('trailer', at);
-  const table = t.slice(at, end).replace(/^(\d{10}) (\d{5}) n/gm, (_, o: string, g: string) => `${String(Number(o) - 1).padStart(10, '0')} ${g} n`);
-  return new Uint8Array(Buffer.from(t.slice(0, at) + table + t.slice(end), 'latin1'));
+  const junk = 'garbage that is no object 1 2\n';
+  const tail = t.slice(at).replace(/startxref\n(\d+)/, (_, n: string) => `startxref\n${Number(n) + junk.length}`);
+  return new Uint8Array(Buffer.from(t.slice(0, at) + junk + tail, 'latin1'));
 }
 
 /** One page and a form of `parents` fields with `kids` signature fields each, none signed. */
@@ -129,7 +128,7 @@ describe('the steps of a stamp', () => {
       ['20 MB of contents', textPages(20, 950_000), 'Beleg · 2026-12-22'],
       ['50,000 fonts on a page', manyFonts(50_000), 'Beleg · 2026-12-22'],
       ['a 500-character text', textPages(1, 2_000), long],
-      ['a repaired file of 5,000 pages, written again whole', repaired(textPages(5_000, 1_000)), 'Beleg · 2026-12-22'],
+      ['a repaired file of 5,000 pages', repaired(textPages(5_000, 1_000)), 'Beleg · 2026-12-22'],
       ['a form of 50,000 signature fields', manyFields(50, 1_000), 'Beleg · 2026-12-22'],
     ];
     const before = sample();

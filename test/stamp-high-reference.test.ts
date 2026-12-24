@@ -2,10 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // A reference to a very high object number must not make the update grow with that number: the new objects are
-// numbered near the file's own, and the cross-reference section lists the numbers written, in subsections, in either form.
+// numbered near the file's own, and the cross-reference section lists the numbers written.
 
 import { stamp } from '../src/index.ts';
-import { ENTRIES_ONLY_KIND } from './support/repair-kinds.ts';
 import { buildPdf, text } from './support/build.ts';
 import { availableReaders, extractText } from './support/readers.ts';
 
@@ -29,8 +28,9 @@ async function growth(input: Uint8Array, maxObjects?: number): Promise<{ added: 
   return { added: bytes.length - input.length, out: bytes };
 }
 
-for (const [form, make] of [['an ordinary update', plain], ['the file written again whole', ENTRIES_ONLY_KIND]] as const) {
-  describe(form, () => {
+{
+  const make = plain;
+  describe('an ordinary update', () => {
     for (const high of [8388606, 8388000]) {
       test(`a reference to ${high} 0 R adds no more than a low one, and the section lists only what is written`, async () => {
         const low = await growth(make('/Extra 9 0 R'));

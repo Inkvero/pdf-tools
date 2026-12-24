@@ -649,23 +649,13 @@ Which update a file takes:
   (`0 437 `); the `xref` keyword after white space on its line (`endobj xref`) where `startxref` or `/Prev` leads to
   it; and an in-use entry that leads to no object header, when its object number has no object in the file and
   nothing in the file refers to it (in a file without object streams, whose every reference the reading has read).
-- **A file with plain cross-reference tables whose only damage is entries that lead elsewhere is written again
-  whole**, after its own bytes: every object in force, the new versions in place of the old, with no link to the
-  earlier sections, so that every reader reads the objects this reading found. Its new table lists the objects written,
-  in subsections, so its length follows the objects and not the highest object number. That is done only when every
-  section the file's `startxref` leads to is a plain table (not a cross-reference stream), when every object number in the file is
-  defined exactly once, by an object that has its `endobj`, that every reader parses alike and, for a stream, whose
-  `/Length` is the length of its data; when the file has no object streams, no bytes between objects that are no
-  object, and no object header readers read differently; when no entry leads to the header of another object (readers
-  that check the number read nothing there, and the object must not appear under it); and when every trailer names the same `/Root` (the
-  catalog), `/Encrypt` and `/ID`, and a `/Size` above every object number.
 - **Every other file is `DAMAGED`**, `'a file that readers repair differently'`: a file without a sound last section
-  that is damaged beyond that (no `startxref`, a section cut off or unreadable, a `/Prev` loop, a broken `/Root`, an
-  entry giving its object another generation, an object defined twice or one that cannot be parsed, and so on).
+  (no `startxref`, a section cut off or unreadable, a `/Prev` loop, a broken `/Root`, entries that lead elsewhere or
+  give their object another generation, and so on). The file is never written again whole.
   Readers repair such a file each in its own way, and no update would show each of them the page as it showed the
   original.
 
-`report.repaired` says whether reading the file needed repair, not which update was written. In an encrypted file the new strings and streams are encrypted
+`report.repaired` says whether reading the file needed repair (its last section was sound all the same). In an encrypted file the new strings and streams are encrypted
 with the file's own key and method, and the permissions stay as the file states them. The same input and options give
 the same bytes with the same version of the library: no date, producer or random identifier is written.
 
@@ -751,10 +741,6 @@ a page with a `/UserUnit`.
     reader that drew nothing of a page (its contents rejected as a whole, for example) draws nothing of it after,
     the stamp included, because the stamp is added to the same contents.
 
-  One change for the better is documented too: stamping a file whose cross-reference table leads elsewhere writes a
-  sound one (see **What is written**), so a reader that showed the original page blank, as a 1 by 1 point page or at
-  its default size may show the real page after.
-
   A kind found later that is not on this list is treated as a defect.
 
 ### The result
@@ -781,7 +767,7 @@ instead of 2 000) and `maxAddedBytes`:
 
 | Limit | Default | What it bounds |
 | --- | --- | --- |
-| `maxAddedBytes` | 5 000 000 | The output is at most the input's length plus 1,024 bytes per page object stamped (a page object reached twice counts once) plus `maxAddedBytes`. A file written again whole after its own bytes (see **What is written**): for it the output is at most twice the input's length plus 1,024 bytes per page object stamped plus `maxAddedBytes`. Beyond that: `LIMIT_EXCEEDED` with `limit: 'maxAddedBytes'`, as soon as the writing passes it. |
+| `maxAddedBytes` | 5 000 000 | The output is at most the input's length plus 1,024 bytes per page object stamped (a page object reached twice counts once) plus `maxAddedBytes`. Beyond that: `LIMIT_EXCEEDED` with `limit: 'maxAddedBytes'`, as soon as the writing passes it. |
 
 `defaultStampLimits` is a frozen object with the defaults of both. The work runs in short steps, as for the other
 calls, and `timeoutMs` and `signal` bound the whole call. `timeoutMs` is 10,000 ms by default, as for `open`, also
@@ -807,11 +793,10 @@ Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIM
       **What is written**);
     - `'page resources that readers read differently'`, for a page whose resources or `/Font` would be copied as
       only this reading reads them (see **What is written**);
-    - `'a file that readers repair differently'`, for a file that can take neither an ordinary update nor be written
-      again whole (see **What is written**);
+    - `'a file that readers repair differently'`, for a file that cannot take an ordinary update (see **What is
+      written**);
     - `'a number that cannot be written'`, `'a stream inside another object'` and `'a word that is not a value'`,
-      for a value copied into the update (a page's keys and resources, or every object of a file written again whole) that
-      cannot be written as PDF.
+      for a value copied into the update (a page's keys and resources) that cannot be written as PDF.
 - `DAMAGED` for a page tree that readers read differently, where no one new version of the page would be right for
   all of them. `details.page` is the page at fault, counted from 1 as `open()` counts the pages (for the first
   reason, the second place the page object is reached), and `details.reason` is one of this closed list:

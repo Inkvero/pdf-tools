@@ -26,11 +26,14 @@ async function appendWith(input: Uint8Array, makers: Maker[]): Promise<{ out: Ui
   const analysis = await drive(analyse(snapshot, work, reading), work);
   const { reader } = reading as Reading;
   const repaired = analysis.inspection.structure.repaired;
-  const plan = planUpdate(reader, findCatalogRef(reader), makers.length, repaired);
+  const plan = planUpdate(reader, findCatalogRef(reader), makers.length);
   const objects = makers.map((m, i) => m(plan.numbers[i]));
   const out = await drive(writeUpdate(reader, plan, objects, undefined, work), work);
   return { out, plan, reading: reading as Reading, repaired };
 }
+
+/** The cases whose last `startxref` leads to no section: no update can be attached to them (DAMAGED). */
+const NO_SECTION: ReadonlySet<string> = new Set(['startxref-nowhere', 'startxref-nowhere-updated', 'missing-xref-keyword', 'xref-stream-no-W']);
 
 /** The part of `out` after `input`. */
 const appended = (out: Uint8Array, input: Uint8Array): string => text(out.subarray(input.length));
@@ -79,6 +82,7 @@ function streamEntries(tail: string): Map<number, [number, number, number]> {
 
 test('the input bytes are kept and one section is appended', async () => {
   for (const name of STAMP_CASES) {
+    if (NO_SECTION.has(name)) continue;
     const input = stampCase(name);
     const { out } = await appendWith(input, [one]);
     expect(Buffer.compare(out.subarray(0, input.length), input), name).toBe(0);
@@ -91,7 +95,7 @@ test('section kind follows the last section; /Prev is chainStart', async () => {
   for (const [name, kind] of [['xref-table', 'table'], ['xref-stream', 'stream'], ['xref-stream-objstm', 'stream'], ['hybrid', 'table'], ['three-stream-updates', 'stream']] as const) {
     const input = stampCase(name);
     const { out, plan } = await appendWith(input, [one]);
-    expect(plan.form, name).toBe('update');
+    expect(plan.kind, name).toBe(kind);
     expect(sectionKindOf(appended(out, input)), name).toBe(kind);
     expect(prevOf(appended(out, input)), name).toBe(lastStartxref(input));
   }
@@ -134,49 +138,24 @@ test('new objects are numbered after the highest number in the file', async () =
   expect(plan.numbers[0]).toBeGreaterThan(7);
 });
 
-test('a file whose startxref leads to no section gets the full form (no /Prev, every object in force)', async () => {
-  const input = stampCase('startxref-nowhere');
-  const { out, plan, reading } = await appendWith(input, [one]);
-  const tail = appended(out, input);
-  expect(plan.form).toBe('full');
-  expect(prevOf(tail)).toBeUndefined();
-  const inForce: number[] = [];
-  for (let n = 1; n <= reading.reader.highestObjectNumber(); n += 1) if (reading.reader.inForce(n)) inForce.push(n);
-  expect(listedNumbers(tail)).toEqual(inForce.concat([plan.numbers[0]]));
-  // The table runs from 0 to /Size - 1; entry 0 heads the free list.
-  expect(tail).toMatch(/xref\r\n0 \d+\r\n\d{10} 65535 f\r\n/);
-});
-
-test('every file the reading repaired gets the full form; the others the update form', async () => {
-  for (const name of STAMP_CASES) {
-    const input = stampCase(name);
-    const { plan, repaired } = await appendWith(input, [one]);
-    expect(plan.form, name).toBe(repaired ? 'full' : 'update');
+test('a file whose startxref leads to no section is DAMAGED: no update without /Prev', async () => {
+  for (const name of NO_SECTION) {
+    await expect(appendWith(stampCase(name as (typeof STAMP_CASES)[number]), [one]), name).rejects.toMatchObject({ code: 'DAMAGED' });
+    await expectCode(stamp(stampCase(name as (typeof STAMP_CASES)[number]), { text: 'x' }), 'DAMAGED');
   }
 });
 
-test('the full form writes a stream with the data the reading took and its true /Length', async () => {
-  const input = stampCase('stream-length');
-  const { out, plan } = await appendWith(input, [one]);
-  expect(plan.form).toBe('full');
-  const tail = appended(out, input);
-  const m = /(?:^|\n)4 0 obj\n<<\/Length (\d+)>>\nstream\n/.exec(tail)!;
-  const data = tail.slice(m.index + m[0].length, tail.indexOf('\nendstream', m.index));
-  expect(Number(m[1])).toBe(data.length);
-  // With a wrong /Length the reading keeps the end of line before `endstream` as data.
-  expect(data).toMatch(/re f\n\n$/);
-});
-
-test('the full form writes the members of object streams as objects of their own, and no object or cross-reference stream', async () => {
-  const input = stampCase('xref-stream-objstm');
-  const { reading } = await appendWith(input, [one]);
-  const plan: UpdatePlan = { ...planUpdate(reading.reader, findCatalogRef(reading.reader), 1, true) };
-  const out = await drive(writeUpdate(reading.reader, plan, [one(plan.numbers[0])], undefined, reading.reader.work), reading.reader.work);
-  const tail = appended(out, input);
-  expect(tail).toMatch(/(?:^|\n)1 0 obj\n<<\/Type\/Catalog/);
-  expect(tail).not.toContain('/ObjStm');
-  expect(tail.match(/\/Type\/XRef/g)).toHaveLength(1); // the section's own stream only
-  expect((await open(out)).pageCount).toBe(2);
+test('every stamped file takes an ordinary update with /Prev; none is written again whole', async () => {
+  for (const name of STAMP_CASES) {
+    const input = stampCase(name);
+    let out: Uint8Array;
+    try {
+      out = (await stamp(input, { text: 'x' })).bytes;
+    } catch {
+      continue;
+    }
+    expect(prevOf(appended(out, input)), name).toBeDefined();
+  }
 });
 
 test('/Size, /Root (the catalog the reading used), /Info, /ID carried; no /Producer, no date', async () => {
@@ -204,7 +183,7 @@ test('a value that cannot be written is DAMAGED', async () => {
 });
 
 test('the same input gives the same bytes', async () => {
-  for (const name of ['xref-table', 'xref-stream', 'startxref-nowhere', 'hybrid'] as const) {
+  for (const name of ['xref-table', 'xref-stream', 'hybrid'] as const) {
     const a = (await appendWith(stampCase(name), [one])).out;
     const b = (await appendWith(stampCase(name), [one])).out;
     expect(Buffer.compare(a, b), name).toBe(0);
@@ -213,6 +192,7 @@ test('the same input gives the same bytes', async () => {
 
 test('the output reads back with the same pages, the new object in force', async () => {
   for (const name of STAMP_CASES) {
+    if (NO_SECTION.has(name)) continue;
     const input = stampCase(name);
     const { out, plan } = await appendWith(input, [one]);
     const before = await open(input);
@@ -254,26 +234,11 @@ test.skipIf(!hasTool('qpdf'))('bytes after %%EOF and no final end of line: qpdf 
   }
 });
 
-test('the full form leaves out the objects the reading could not parse, lists them free, and says which', async () => {
-  const input = stampCase('odd-object');
-  const { out, plan, repaired } = await appendWith(input, [one]);
-  expect(repaired).toBe(true);
-  expect(plan.form).toBe('full');
-  expect(plan.omitted).toEqual([9]);
-  expect(listedNumbers(appended(out, input))).not.toContain(9);
-  // The update form leaves nothing out.
-  expect((await appendWith(stampCase('xref-table'), [one])).plan.omitted).toEqual([]);
-});
-
-// The full form of an encrypted file: see stamp-encrypted.test.ts.
-
-test('a repaired file whose trailer /Size is past 2^31 is LIMIT_EXCEEDED, without a walk over the numbers', async () => {
-  const input = stampCase('entry-offsets');
+test('a file whose trailer /Size is past 2^31 is refused without a walk over the numbers', async () => {
+  const input = stampCase('xref-table');
   const t = text(input);
   const at = t.lastIndexOf('/Size ');
   const patched = new Uint8Array(Buffer.from(t.slice(0, at) + t.slice(at).replace(/\/Size \d+/, '/Size 2147483648'), 'latin1'));
-  const { plan } = await appendWith(stampCase('entry-offsets'), [one]);
-  expect(plan.form).toBe('full');
   const started = performance.now();
   await expectCode(stamp(patched, { text: 'x' }), 'LIMIT_EXCEEDED');
   expect(performance.now() - started).toBeLessThan(5_000);

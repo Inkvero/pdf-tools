@@ -1,8 +1,8 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// stamp(): a short text (one to three lines) on every page, added as an incremental update after the file's own bytes (written again
-// whole after them when the reading had to repair the file).
+// stamp(): a short text (one to three lines) on every page, added as an incremental update after the file's own bytes (a file
+// whose last cross-reference section is not sound is DAMAGED).
 
 import { objectCrypt } from './crypt.ts';
 import { analyse, findCatalogRef, type Reading } from './document.ts';
@@ -15,7 +15,7 @@ import { colourFor, isOwn, layoutStamp, ownColour, type ColourOp, type PageGeome
 import { stampFacts } from './stamp-report.ts';
 import { checkObjectValues, closeStream, collectPages, colourSpaceNameOf, DEFAULT_MEDIA_BOX, defaultCatches, fontNameOf, geometryOf, hasContents, nodeVersion, openStream, pageVersion, walkContents, type StampPage } from './stamp-page.ts';
 import type { StampResult } from './types.ts';
-import { planUpdate, updateForm, writeUpdate, type NewObject } from './update.ts';
+import { checkUpdatable, planUpdate, writeUpdate, type NewObject } from './update.ts';
 import { PdfDict, PdfName, PdfRef, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
@@ -109,8 +109,8 @@ export function* stampSteps(snapshot: StampSnapshot, work: Work): Generator<void
   const usesOwn = planned.some((p) => p.own);
   const count = FONT_OBJECTS + opens.order.length + closes.order.length + stamps.order.length + (usesOwn ? 1 : 0);
   const catalogRef = findCatalogRef(reader);
-  const form = yield* updateForm(reader, catalogRef);
-  const plan = planUpdate(reader, catalogRef, count, form === 'full', snapshot.limits.maxObjects);
+  yield* checkUpdatable(reader, catalogRef);
+  const plan = planUpdate(reader, catalogRef, count, snapshot.limits.maxObjects);
   const used = new Map<number, number>();
   const cpOf = new Map<number, number>();
   for (const [cp, gid] of font.cmap) if (gids.has(gid) && !cpOf.has(gid)) cpOf.set(gid, cp);
@@ -156,9 +156,8 @@ export function* stampSteps(snapshot: StampSnapshot, work: Work): Generator<void
     objects.push({ num, gen: parent.gen, value });
   }
 
-  // The output may be the input plus 1,024 bytes a page plus maxAddedBytes; a file written again whole (one whose
-  // only damage is entries that lead elsewhere) may be twice the input plus the same. The writing stops as soon as it would add more.
-  const allowed = snapshot.limits.maxAddedBytes + PER_PAGE * pages.length + (plan.form === 'full' ? snapshot.bytes.length : 0);
+  // The output may be the input plus 1,024 bytes a page plus maxAddedBytes. The writing stops as soon as it would add more.
+  const allowed = snapshot.limits.maxAddedBytes + PER_PAGE * pages.length;
   const cap = { bytes: allowed, error: () => limitError('maxAddedBytes', snapshot.limits.maxAddedBytes, 'the stamp would add more bytes than allowed') };
   // New objects of an encrypted file are encrypted with its own key and methods.
   const bytes = yield* writeUpdate(reader, plan, objects, reader.security ? objectCrypt(reader.security) : undefined, work, cap);

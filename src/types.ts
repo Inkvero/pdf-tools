@@ -581,8 +581,7 @@ export type StampPosition = 'bottom-left' | 'bottom-center' | 'bottom-right' | '
 /** The limit of `stamp` besides those of reading. */
 export interface StampLimits {
   /**
-   * Bytes the stamp may add to the file, beyond 1,024 per page. Default 5 000 000. (A file that needed repair is
-   * written again whole, so for it the added bytes are about the input's own length more.)
+   * Bytes the stamp may add to the file, beyond 1,024 per page. Default 5 000 000.
    */
   maxAddedBytes: number;
 }
@@ -617,7 +616,7 @@ export interface StampReport {
   truncated: boolean;
   /** The characters drawn as "?", each once. */
   replaced: string[];
-  /** Whether the file needed repair to be read (it was then written again whole, after its own bytes). */
+  /** Whether the file needed repair to be read (its last cross-reference section was sound: it took an ordinary update). */
   repaired: boolean;
   encrypted: boolean;
   signed: boolean;

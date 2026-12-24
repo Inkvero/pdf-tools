@@ -316,18 +316,6 @@ export function* keywordOffsets(bytes: Uint8Array, word: string, out: number[], 
   });
 }
 
-/** Whether two trailer values (/Root, /Encrypt, /ID) are the same: the same reference, or equal strings in an equal array. */
-function sameTrailerValue(a: PdfValue | undefined, b: PdfValue | undefined): boolean {
-  if (a === undefined || b === undefined) return a === b;
-  if (a instanceof PdfRef || b instanceof PdfRef) return a instanceof PdfRef && b instanceof PdfRef && a.num === b.num && a.gen === b.gen;
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-    return a.every((x, i) => sameTrailerValue(x, b[i]));
-  }
-  if (a instanceof PdfString && b instanceof PdfString) return Buffer.from(a.bytes()).equals(Buffer.from(b.bytes()));
-  return false;
-}
-
 export class Reader {
   readonly bytes: Uint8Array;
   readonly work: Work;
@@ -417,12 +405,10 @@ export class Reader {
   /** Offsets of sections that needed repair: a table subsection shorter than it says, a table whose trailer could not be read, a cross-reference stream without /W or with fewer rows than its entries. */
   private damagedSections = new Set<number>();
   /**
-   * Offsets of tables whose only departure from the one form is spaces before the end of line of a subsection
-   * header (`0 437 \n`, as some producers write it): readers read them alike. Counted in `xrefTableForm` for the
-   * description, and refused by the whole form, but not damage to the chain for an ordinary update.
+   * Whether the table being read has a subsection header with spaces before its end of line (`0 437 \n`, as some
+   * producers write it): readers read it alike. Counted in `xrefTableForm` for the description, but not damage to the
+   * chain for an ordinary update.
    */
-  private spacedSections = new Set<number>();
-  /** Whether the table being read has a subsection header with spaces before its end of line (see spacedSections). */
   private tableSpaced = false;
   /** Whether a trailer's syntax is read differently by pdf.js and qpdf. */
   trailerSyntax = false;
@@ -458,7 +444,7 @@ export class Reader {
   /**
    * Whether the `xref` keyword of a table of the chain, at the offset startxref or a /Prev gives, follows white space
    * other than an end of line (`endobj xref`, as some producers write it). Not counted in `chainOffsets`; the
-   * description and the whole form count it as such, an ordinary update does not.
+   * description counts it as such, an ordinary update does not.
    */
   xrefAfterSpace = false;
   /**
@@ -907,10 +893,7 @@ export class Reader {
       return yield* this.readTableOnly(at);
     } finally {
       if (this.xrefTableForm) this.damagedSections.add(at);
-      if (this.tableSpaced) {
-        this.spacedSections.add(at);
-        this.xrefTableForm = true;
-      }
+      if (this.tableSpaced) this.xrefTableForm = true;
       this.xrefTableForm ||= was;
     }
   }
@@ -1664,7 +1647,7 @@ export class Reader {
    * of its object under its generation, every compressed entry to its member through the object stream in force;
    * the newest trailer's /Root is `catalog`; and no lookup found an object the chain does not lead to. Three forms
    * some producers write, which every reader reads alike, are passed and no other: spaces before the end of line of
-   * a subsection header (spacedSections), `xref` after white space on its line (xrefAfterSpace), and an in-use entry
+   * a subsection header (tableSpaced), `xref` after white space on its line (xrefAfterSpace), and an in-use entry
    * that leads to no object header for a number with no definition and no reference (unusedEntry).
    */
   *chainSound(catalog: PdfRef): Generator<void, boolean, void> {
@@ -1717,61 +1700,6 @@ export class Reader {
     return !h || h.start !== at;
   }
 
-  /**
-   * Whether the file's only damage is cross-reference entries that lead elsewhere, so that every reader's repair
-   * finds what this reading finds (the whitelist for writing the file again whole). The chain is read without a
-   * break, a loop or an offset that drifts, and no section's syntax is read differently; no object stream; no
-   * bytes skipped as junk, no `obj` keyword with more than one reading or unaccounted for; every object number
-   * with a header is defined exactly once, by a definition that has `endobj`, parses as every reader parses it, and,
-   * for a stream, has the /Length of its data; every in-use entry of the chain lists such a number under its
-   * generation; every trailer in the file names the same /Root (`catalog`, the catalog the reading used), /Encrypt and
-   * /ID, and a /Size above every number defined. One pass over the definitions and one over the entries, each checked against the time limit.
-   */
-  *onlyEntriesLeadElsewhere(catalog: PdfRef): Generator<void, boolean, void> {
-    if (this.chainSections.length === 0 || this.chainBroken || this.chainOffsets || this.xrefAfterSpace) return false;
-    // Damage to the sections the chain uses, each noted by its offset; damage to a section no longer used does not count.
-    if (this.sectionDamage || this.chainSections.some((section) => this.damagedSections.has(section.offset) || this.spacedSections.has(section.offset))) return false;
-    if (this.objectStreams || this.ambiguousObj > 0 || this.unaccountedObj > 0 || this.junk.length > 0) return false;
-    // Plain tables only: a file with a cross-reference stream is not written again whole.
-    if (this.chainSections.some((section) => section.kind !== 'table')) return false;
-    const once = new Map<number, Definition>();
-    let highest = 0;
-    let steps = 0;
-    for (const d of this.defs) {
-      if ((++steps & 4095) === 0) {
-        this.work.checkpoint();
-        yield;
-      }
-      if (d.alternateOf) continue;
-      if (d.container || d.undecodable || d.unended || d.irregular || once.has(d.num)) return false;
-      // A copy filed under the number of an entry that leads to the header of another object: readers that check
-      // the number find no object there and read null, so writing it under that number would change what they show.
-      if (this.defsAt.get(d.offset)?.num !== d.num) return false;
-      const s = d.value instanceof PdfDict ? d.value.stream : undefined;
-      if (s && s.declaredLength !== s.data.length) return false;
-      once.set(d.num, d);
-      if (d.num > highest) highest = d.num;
-    }
-    for (const section of this.chainSections) {
-      for (const [num, e] of section.entries) {
-        if ((++steps & 4095) === 0) {
-          this.work.checkpoint();
-          yield;
-        }
-        if (e.type === 2) return false;
-        if (e.type === 1 && once.get(num)?.gen !== e.gen) return false;
-      }
-    }
-    const trailers = this.trailerDicts();
-    if (trailers.length === 0) return false;
-    const same = (a: PdfValue | undefined, b: PdfValue | undefined): boolean => sameTrailerValue(a, b);
-    for (const t of trailers) {
-      for (const key of ['Root', 'Encrypt', 'ID']) if (!same(t.get(key), trailers[0].get(key))) return false;
-      const size = t.get('Size');
-      if (typeof size !== 'number' || !Number.isSafeInteger(size) || size <= highest) return false;
-    }
-    return sameTrailerValue(trailers[0].get('Root'), catalog);
-  }
 
   /** Whether a reference read, in the file or in an object stream, names object number `num`. */
   isReferenced(num: number): boolean {
