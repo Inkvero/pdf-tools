@@ -42,6 +42,12 @@ describe('a repaired file with a sound last section takes an ordinary update', (
   }
 });
 
+test('the producer forms passed for an ordinary update still leave the embedded files described as incomplete', async () => {
+  for (const kind of ['subsection-header-spaces', 'xref-after-space', 'unused-entries-at-zero'] as const) {
+    expect((await open(SOUND_REPAIR_KINDS[kind]())).readEmbeddedFiles().complete, kind).toBe(false);
+  }
+});
+
 test('a file whose only damage is table entries that lead elsewhere is written again whole', async () => {
   const input = ENTRIES_ONLY_KIND();
   expect((await open(input)).inspect().structure.repaired).toBe(true);

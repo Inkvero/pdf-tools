@@ -1662,7 +1662,10 @@ export class Reader {
    * reader reads as it is: the last `startxref` and every /Prev (and /XRefStm) lead exactly to a section read, without
    * a break or a loop; no section's syntax is read differently; every in-use entry of the chain leads to the header
    * of its object under its generation, every compressed entry to its member through the object stream in force;
-   * the newest trailer's /Root is `catalog`; and no lookup found an object the chain does not lead to.
+   * the newest trailer's /Root is `catalog`; and no lookup found an object the chain does not lead to. Three forms
+   * some producers write, which every reader reads alike, are passed and no other: spaces before the end of line of
+   * a subsection header (spacedSections), `xref` after white space on its line (xrefAfterSpace), and an in-use entry
+   * that leads to no object header for a number with no definition and no reference (unusedEntry).
    */
   *chainSound(catalog: PdfRef): Generator<void, boolean, void> {
     if (this.chainSections.length === 0 || this.chainBroken || this.chainOffsets) return false;
@@ -1670,7 +1673,8 @@ export class Reader {
     if (this.sectionDamage || this.chainSections.some((section) => this.damagedSections.has(section.offset))) return false;
     const root = this.newestTrailer?.get('Root');
     if (!(root instanceof PdfRef) || root.num !== catalog.num || root.gen !== catalog.gen) return false;
-    if (this.repairing.size > 0) return false;
+    // In-use entries that lead to no object header, for numbers that have no definition and that nothing references.
+    const unused = new Set<number>();
     let steps = 0;
     for (const section of this.chainSections) {
       for (const [num, e] of section.entries) {
@@ -1680,12 +1684,38 @@ export class Reader {
         }
         if (e.type !== 1) continue;
         const d = this.defsAt.get(e.offset) ?? (this.headerOffset > 0 ? this.defsAt.get(e.offset + this.headerOffset) : undefined);
-        if (!d || d.num !== num || d.gen !== e.gen) return false;
+        if (d && d.num === num && d.gen === e.gen) continue;
+        if (d && d.num === num) return false;
+        if (!(yield* this.unusedEntry(num, e.offset))) return false;
+        unused.add(num);
       }
     }
+    for (const num of this.repairing) if (!unused.has(num)) return false;
     return yield* this.compressedEntriesHeld();
   }
 
+  /**
+   * Whether an in-use entry of `num` at `offset` that does not lead to its object is one readers all pass over: the
+   * offset holds no object header (only white space may stand before one), `num` has no definition of its own (at a
+   * header of its number; copies filed under it from the header of another object do not count), and no reference
+   * read anywhere in the file names it. The reading parses every object and trailer of the file, and the lexer
+   * records the number of every reference it reads, so the set is complete for a file read within the limits (a
+   * file beyond them is refused before this). A file with an object stream is not passed: its members' references
+   * are recorded only as far as the streams were decoded.
+   */
+  private *unusedEntry(num: number, offset: number): Generator<void, boolean, void> {
+    if (this.headerOffset > 0 || this.objectStreams || this.isReferenced(num)) return false;
+    for (const d of this.byNum.get(num) ?? []) if (!d.alternateOf && this.defsAt.get(d.offset)?.num === num) return false;
+    if (offset < 0 || offset >= this.bytes.length) return true;
+    let at = offset;
+    const end = Math.min(this.bytes.length, offset + WINDOW);
+    while (at < end && isSpace(this.bytes[at])) at += 1;
+    // White space beyond one window is not passed (fail closed): the walk stays bounded for every entry.
+    if (at === end && at < this.bytes.length) return false;
+    let h = this.lexer.headerQuick(at);
+    if (h === LONG) h = yield* this.lexer.headerSteps(at);
+    return !h || h.start !== at;
+  }
 
   /**
    * Whether the file's only damage is cross-reference entries that lead elsewhere, so that every reader's repair

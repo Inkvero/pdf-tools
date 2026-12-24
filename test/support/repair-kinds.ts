@@ -123,6 +123,10 @@ export const SOUND_REPAIR_KINDS = {
   'subsection-header-spaces': () => retable(build({ objects: objects() }), { spaces: true }),
   /** The `xref` keyword after a space on the line of the `endobj` before it (`endobj xref`). */
   'xref-after-space': () => retable(build({ objects: objects() }), { afterSpace: true }),
+  /** In-use entries at offset 0 (`%PDF-`) for numbers that have no object and that nothing refers to. */
+  'unused-entries-at-zero': () => retable(build({ objects: objects() }), { unused: [5, 7, 8] }),
+  /** The three producer forms together. */
+  'producer-forms-together': () => retable(build({ objects: objects() }), { spaces: true, unused: [5, 7, 8], afterSpace: true }),
   /** An XMP metadata stream that cannot be decoded. */
   'metadata-undecodable': () => build({ objects: objects([{ num: 5, dict: '/Type /Metadata /Subtype /XML /Filter /FlateDecode', stream: 'this is not flate data' }], {}, '/Metadata 5 0 R') }),
 } satisfies Record<string, () => Uint8Array>;
@@ -155,6 +159,15 @@ export const REFUSED_REPAIR_KINDS = {
   },
   /** An entry that leads to the header of another object (`0 0 obj` where object 5 was): readers that check the number read null for 5. */
   'entry-leads-to-another-number': () => patch(build({ objects: objects([{ num: 5, body: '<< /Title (Info) >>' }]), trailer: '/Info 5 0 R' }), '\n5 0 obj', '\n0 0 obj'),
+  /** An in-use entry at offset 0 for a number nothing defines but the trailer refers to: readers read it as they each repair. */
+  'entry-at-zero-for-a-referenced-number': () => retable(build({ objects: objects(), trailer: '/Extra 7 0 R' }), { unused: [7] }),
+  /** An in-use entry for a number nothing defines or refers to that leads to the header of another object. */
+  'unused-entry-at-another-header': () => {
+    const bytes = build({ objects: objects() });
+    const t = text(bytes);
+    const six = t.indexOf('\n6 0 obj') + 1;
+    return patch(retable(bytes, { unused: [7] }), '0000000000 00000 n \ntrailer', `${String(six).padStart(10, '0')} 00000 n \ntrailer`);
+  },
   /** Entries that lead elsewhere in a table whose subsection header has spaces before its end of line: not written again whole. */
   'entries-elsewhere-and-subsection-header-spaces': () => retable(shiftEntries(build({ objects: objects([{ num: 5, body: '<< /Title (Info) >>' }]), trailer: '/Info 5 0 R' }), 2), { spaces: true }),
   /** Entries that lead elsewhere in a table whose `xref` follows a space: not written again whole. */

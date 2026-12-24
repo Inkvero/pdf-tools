@@ -644,7 +644,11 @@ Which update a file takes:
   object under its generation (and every compressed one to its object stream), and the newest trailer names the
   catalog. This holds also when reading the file repaired something else, such as a stream whose `/Length` is not
   the length of its data, an object that cannot be parsed, or bytes between objects: those are left where they are,
-  and each reader reads them as it read the original.
+  and each reader reads them as it read the original. Three forms some producers write are read alike by every
+  reader and count as sound here, and only these: spaces before the end of line of a table's subsection header
+  (`0 437 `); the `xref` keyword after white space on its line (`endobj xref`) where `startxref` or `/Prev` leads to
+  it; and an in-use entry that leads to no object header, when its object number has no object in the file and
+  nothing in the file refers to it (in a file without object streams, whose every reference the reading has read).
 - **A file with plain cross-reference tables whose only damage is entries that lead elsewhere is written again
   whole**, after its own bytes: every object in force, the new versions in place of the old, with no link to the
   earlier sections, so that every reader reads the objects this reading found. Its new table lists the objects written,

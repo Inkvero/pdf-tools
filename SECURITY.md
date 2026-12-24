@@ -264,7 +264,9 @@ caller:
   moves them nor makes the update grow.
 - **A damaged file is attached to, not rewritten, where that is safe.** A file whose last cross-reference section is
   sound takes an ordinary update even if other parts needed repair, so each reader reads those parts as it read the
-  original. Only a file with plain cross-reference tables whose sole damage is entries that lead elsewhere, checked against a fixed list of conditions
+  original. Three producer forms that every reader reads alike count as sound, and no other: spaces before the end
+  of line of a subsection header, `xref` after white space on its line, and an in-use entry leading to no object
+  header for a number that has no object and no reference. Only a file with plain cross-reference tables whose sole damage is entries that lead elsewhere, checked against a fixed list of conditions
   (every object defined once and parsed alike, no entry leading to the header of another object, the trailers in
   agreement), is written again whole. Every other file
   that readers repair each in its own way is `DAMAGED`.
