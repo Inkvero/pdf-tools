@@ -263,9 +263,19 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rul
   const nextTag = function* (): Generator<void, { tag: Tag; text: string; gap?: { length: number; blank: boolean } } | null | undefined, void> {
     let marked = false;
     const gap = { length: 0, blank: true };
-    const note = (s: string): void => {
-      gap.length += s.length;
-      if (gap.blank && !BLANK.test(s)) gap.blank = false;
+    // The text from `from` to `to`, read through the Scan as take() would read it (its length charged), but not kept.
+    const note = (from: number, to: number): void => {
+      const length = Math.max(0, to - from);
+      gap.length += length;
+      if (!gap.blank || length === 0) {
+        scan.charge(length);
+        return;
+      }
+      const end = scan.spaces(from, length - 1);
+      if (end < to) {
+        gap.blank = false;
+        scan.charge(Math.max(0, to - end - 1));
+      }
     };
     while (i < n) {
       if (scan.due()) yield;
@@ -275,13 +285,13 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rul
         // One mark for a run of comments and processing instructions, so that a property value split by one is
         // not read as its first part. (The packet is well-formed: each ends.) The text before the first is the
         // text after the tag before it; the text after each is kept with the mark.
-        if (marked) note(scan.take(i, lt));
+        if (marked) note(i, lt);
         i = scan.at('<!--', lt) ? scan.find('-->', lt + 4, n) + 3 : scan.find('?>', lt + 2, n) + 2;
         marked = true;
         continue;
       }
       if (marked) {
-        note(scan.take(i, lt));
+        note(i, lt);
         i = lt;
         return { tag: MARK, text: '', gap };
       }
@@ -302,7 +312,7 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rul
       i = tag.end;
       return { tag, text: following(tag.end) };
     }
-    if (marked) note(scan.take(i, n));
+    if (marked) note(i, n);
     return marked ? { tag: MARK, text: '', gap } : null;
   };
 
