@@ -160,8 +160,19 @@ describe('the page-tree and contents checks of a stamp', () => {
       ['10,000 direct pages after 60,000 other /Kids entries', directPagesLongKids(60_000, 10_000)],
       ['one page with 95,000 empty content streams', manyEmptyStreams(95_000)],
     ];
+    // Each input runs twice after a collection, and the shorter longest step counts: a pause of the garbage collector
+    // (10 to 20 ms on these heaps) falls into whichever step is running, while a step that really grew is long both times.
+    const gc = (globalThis as { gc?: () => void }).gc;
     const before = sample();
-    const longest = inputs.map(([, input]) => longestSteps(input));
+    const longest = inputs.map(([, input]) => {
+      let best: ReturnType<typeof longestSteps> | undefined;
+      for (let run = 0; run < 2; run += 1) {
+        gc?.();
+        const got = longestSteps(input);
+        best = best ? { reading: Math.min(best.reading, got.reading), stamp: Math.min(best.stamp, got.stamp), error: got.error } : got;
+      }
+      return best!;
+    });
     const factor = slowdown([...before, ...sample()]);
     for (let i = 0; i < inputs.length; i += 1) {
       expect.soft(longest[i].stamp, `${inputs[i][0]}: the stamp's own steps`).toBeLessThan(allowance(15, factor, 50));

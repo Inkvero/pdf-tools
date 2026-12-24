@@ -131,8 +131,19 @@ describe('the steps of a stamp', () => {
       ['a repaired file of 5,000 pages', repaired(textPages(5_000, 1_000)), 'Beleg · 2026-12-22'],
       ['a form of 50,000 signature fields', manyFields(50, 1_000), 'Beleg · 2026-12-22'],
     ];
+    // Each input runs twice after a collection, and the shorter longest step counts: a pause of the garbage collector
+    // (10 to 20 ms on these heaps) falls into whichever step is running, while a step that really grew is long both times.
+    const gc = (globalThis as { gc?: () => void }).gc;
     const before = sample();
-    const longest = inputs.map(([, input, text]) => longestSteps(input, text));
+    const longest = inputs.map(([, input, text]) => {
+      let best = { reading: Infinity, stamp: Infinity };
+      for (let run = 0; run < 2; run += 1) {
+        gc?.();
+        const got = longestSteps(input, text);
+        best = { reading: Math.min(best.reading, got.reading), stamp: Math.min(best.stamp, got.stamp) };
+      }
+      return best;
+    });
     const factor = slowdown([...before, ...sample()]);
     for (let i = 0; i < inputs.length; i += 1) {
       expect(longest[i].stamp, `${inputs[i][0]}: the stamp's own steps`).toBeLessThan(allowance(15, factor, 50));
