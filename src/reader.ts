@@ -416,6 +416,14 @@ export class Reader {
   sectionDamage = false;
   /** Offsets of sections that needed repair: a table subsection shorter than it says, a table whose trailer could not be read, a cross-reference stream without /W or with fewer rows than its entries. */
   private damagedSections = new Set<number>();
+  /**
+   * Offsets of tables whose only departure from the one form is spaces before the end of line of a subsection
+   * header (`0 437 \n`, as some producers write it): readers read them alike. Counted in `xrefTableForm` for the
+   * description, and refused by the whole form, but not damage to the chain for an ordinary update.
+   */
+  private spacedSections = new Set<number>();
+  /** Whether the table being read has a subsection header with spaces before its end of line (see spacedSections). */
+  private tableSpaced = false;
   /** Whether a trailer's syntax is read differently by pdf.js and qpdf. */
   trailerSyntax = false;
   /** Whether a cross-reference table entry is not written as 10 digits, 5 digits and n or f, then an end of line. */
@@ -888,10 +896,15 @@ export class Reader {
   private *readTable(at: number): Generator<void, number, void> {
     const was = this.xrefTableForm;
     this.xrefTableForm = false;
+    this.tableSpaced = false;
     try {
       return yield* this.readTableOnly(at);
     } finally {
       if (this.xrefTableForm) this.damagedSections.add(at);
+      if (this.tableSpaced) {
+        this.spacedSections.add(at);
+        this.xrefTableForm = true;
+      }
       this.xrefTableForm ||= was;
     }
   }
@@ -921,7 +934,11 @@ export class Reader {
       if (n.value === 0 && first.value !== 0) this.xrefTableForm = true;
       // `first count` and the end of line right after (MuPDF reports a subsection with spaces before it broken).
       const eol = bytes[n.end] === 0x0d ? (bytes[n.end + 1] === 0x0a ? n.end + 2 : n.end + 1) : bytes[n.end] === 0x0a ? n.end + 1 : -1;
-      if (skipSpace(bytes, first.end) !== first.end + 1 || bytes[first.end] !== 0x20 || eol !== skipSpace(bytes, n.end)) this.xrefTableForm = true;
+      const single = skipSpace(bytes, first.end) === first.end + 1 && bytes[first.end] === 0x20;
+      const next = skipSpace(bytes, n.end);
+      // Spaces before that end of line (`0 437 \n`) are the one departure readers read alike: noted apart.
+      if (single && eol === -1 && bytes[n.end] === 0x20 && lineEndAt(bytes, n.end) === next) this.tableSpaced = true;
+      else if (!single || eol !== next) this.xrefTableForm = true;
       let j = skipSpace(bytes, n.end);
       let k = 0;
       for (; k < n.value; k += 1) {
@@ -1663,6 +1680,7 @@ export class Reader {
     return yield* this.compressedEntriesHeld();
   }
 
+
   /**
    * Whether the file's only damage is cross-reference entries that lead elsewhere, so that every reader's repair
    * finds what this reading finds (the whitelist for writing the file again whole). The chain is read without a
@@ -1676,7 +1694,7 @@ export class Reader {
   *onlyEntriesLeadElsewhere(catalog: PdfRef): Generator<void, boolean, void> {
     if (this.chainSections.length === 0 || this.chainBroken || this.chainOffsets) return false;
     // Damage to the sections the chain uses, each noted by its offset; damage to a section no longer used does not count.
-    if (this.sectionDamage || this.chainSections.some((section) => this.damagedSections.has(section.offset))) return false;
+    if (this.sectionDamage || this.chainSections.some((section) => this.damagedSections.has(section.offset) || this.spacedSections.has(section.offset))) return false;
     if (this.objectStreams || this.ambiguousObj > 0 || this.unaccountedObj > 0 || this.junk.length > 0) return false;
     // Plain tables only: a file with a cross-reference stream is not written again whole.
     if (this.chainSections.some((section) => section.kind !== 'table')) return false;

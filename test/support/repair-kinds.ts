@@ -29,7 +29,7 @@ const build = (options: BuildOptions): Uint8Array => buildPdf(options);
 const WRONG_LENGTH: PdfObject = { num: 7, dict: '/Type /Unused', stream: 'some data of a stream', length: 99 };
 
 /** Kinds a reading does not count as repaired, though readers may read them otherwise: listed for the test's own check. */
-export const NOT_REPAIRED_BY_READING: ReadonlySet<string> = new Set(['two-definitions-in-one-revision', 'junk-before-header']);
+export const NOT_REPAIRED_BY_READING: ReadonlySet<string> = new Set(['two-definitions-in-one-revision', 'junk-before-header', 'subsection-header-spaces']);
 
 /** One page whose contents stream has a /Length longer than its data: readers end its data in different places. */
 export const CONTENTS_LENGTH_WRONG = (): Uint8Array => build({ objects: objects([], { length: 99 }) });
@@ -54,6 +54,35 @@ function shiftEntries(bytes: Uint8Array, by: number): Uint8Array {
   const end = t.indexOf('trailer', at);
   const table = t.slice(at, end).replace(/^(\d{10}) (\d{5}) n/gm, (_, o: string, g: string) => `${String(Number(o) + by).padStart(10, '0')} ${g} n`);
   return latin1(t.slice(0, at) + table + t.slice(end));
+}
+
+/**
+ * `bytes` (one plain table) with the table written again as one subsection from 0: `spaces` puts a space before the
+ * end of line of the subsection header (`0 9 \n`); `unused` lists those numbers in use at offset 0, where `%PDF-`
+ * stands; `afterSpace` puts the `xref` keyword after a space on the line of the `endobj` before it. Every object
+ * offset stays, and so does that of `xref`.
+ */
+function retable(bytes: Uint8Array, { spaces = false, unused = [] as number[], afterSpace = false } = {}): Uint8Array {
+  const t = text(bytes);
+  const at = t.lastIndexOf('\nxref\n') + 1;
+  const end = t.indexOf('trailer', at);
+  const offsets = new Map<number, number>();
+  let num = 0;
+  for (const line of t.slice(at + 5, end).split('\n')) {
+    const sub = /^(\d+) (\d+)$/.exec(line);
+    if (sub) num = Number(sub[1]);
+    else if (/^\d{10} \d{5} [nf]/.test(line)) {
+      if (line[17] === 'n') offsets.set(num, Number(line.slice(0, 10)));
+      num += 1;
+    }
+  }
+  for (const n of unused) offsets.set(n, 0);
+  const size = Math.max(...offsets.keys()) + 1;
+  let table = `xref\n0 ${size}${spaces ? ' ' : ''}\n0000000000 65535 f \n`;
+  for (let n = 1; n < size; n += 1) table += offsets.has(n) ? `${String(offsets.get(n)).padStart(10, '0')} 00000 n \n` : '0000000000 00000 f \n';
+  const trailer = t.slice(end).replace(/\/Size \d+/, `/Size ${size}`);
+  const before = afterSpace ? `${t.slice(0, at - 1)} ` : t.slice(0, at);
+  return latin1(before + table + trailer);
 }
 
 /** Kinds that a reading repairs while the last cross-reference section stays sound: the stamp writes an ordinary update. */
@@ -90,6 +119,8 @@ export const SOUND_REPAIR_KINDS = {
       .replace(/startxref\n(\d+)/, (_, n: string) => `startxref\n${Number(n) - (again.length - body.length) + by}`);
     return latin1(first + shifted);
   },
+  /** Spaces before the end of line of the subsection header (`0 7 \n`), as some producers write it. */
+  'subsection-header-spaces': () => retable(build({ objects: objects() }), { spaces: true }),
   /** An XMP metadata stream that cannot be decoded. */
   'metadata-undecodable': () => build({ objects: objects([{ num: 5, dict: '/Type /Metadata /Subtype /XML /Filter /FlateDecode', stream: 'this is not flate data' }], {}, '/Metadata 5 0 R') }),
 } satisfies Record<string, () => Uint8Array>;
@@ -122,6 +153,8 @@ export const REFUSED_REPAIR_KINDS = {
   },
   /** An entry that leads to the header of another object (`0 0 obj` where object 5 was): readers that check the number read null for 5. */
   'entry-leads-to-another-number': () => patch(build({ objects: objects([{ num: 5, body: '<< /Title (Info) >>' }]), trailer: '/Info 5 0 R' }), '\n5 0 obj', '\n0 0 obj'),
+  /** Entries that lead elsewhere in a table whose subsection header has spaces before its end of line: not written again whole. */
+  'entries-elsewhere-and-subsection-header-spaces': () => retable(shiftEntries(build({ objects: objects([{ num: 5, body: '<< /Title (Info) >>' }]), trailer: '/Info 5 0 R' }), 2), { spaces: true }),
   /** Two trailers that name different catalogs, entries leading elsewhere. */
   'entries-elsewhere-and-trailers-disagree': () => {
     const t = text(shiftEntries(build({ objects: objects([{ num: 9, body: '<< /Type /Catalog /Pages 2 0 R >>' }]) }), 2));
