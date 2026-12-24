@@ -21,7 +21,7 @@ const T = 'Beleg · Ayşe Yılmaz · durch Đorđe Čolić · 2026-12-22';
  */
 const REFUSED: ReadonlySet<StampCaseName> = new Set([
   'open-inline-image', 'extra-Q-1025', 'page-in-two-kids-inherited', 'stream-length',
-  'startxref-nowhere', 'startxref-nowhere-updated', 'missing-xref-keyword', 'root-broken', 'prev-loop', 'truncated-last-section',
+  'startxref-nowhere', 'startxref-nowhere-updated', 'missing-xref-keyword', 'root-broken', 'prev-loop',
   'xref-short-subsection', 'xref-stream-no-W', 'xref-stream-short-rows',
 ]);
 

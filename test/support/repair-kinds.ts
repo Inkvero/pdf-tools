@@ -76,6 +76,20 @@ export const SOUND_REPAIR_KINDS = {
   'encrypted-stream-length': () => build({ objects: objects([WRONG_LENGTH]), trailer: '/Extra 7 0 R', encrypt: { user: '', owner: 'owner' } }),
   /** A cross-reference stream under a 1.4 header, and a stream whose /Length is wrong. */
   'version-1.4-xref-stream': () => build({ version: '1.4', xref: 'stream', objects: objects([WRONG_LENGTH]), trailer: '/Extra 7 0 R' }),
+  /**
+   * A file written again after its first version (no /Prev): the first version's table, which the chain no longer
+   * uses, has a subsection shorter than it says; the new one is sound.
+   */
+  'damaged-section-replaced': () => {
+    const first = text(build({ objects: objects() })).replace(/\nxref\n0 1\n/, '\nxref\n0 3\n');
+    const again = text(build({ objects: objects([{ num: 5, body: '<< /Title (Again) >>' }]), trailer: '/Info 5 0 R' }));
+    const body = again.slice(again.indexOf('\n1 0 obj') + 1);
+    const by = first.length;
+    const shifted = body
+      .replace(/^(\d{10}) (\d{5}) n/gm, (_, o: string, g: string) => `${String(Number(o) - (again.length - body.length) + by).padStart(10, '0')} ${g} n`)
+      .replace(/startxref\n(\d+)/, (_, n: string) => `startxref\n${Number(n) - (again.length - body.length) + by}`);
+    return latin1(first + shifted);
+  },
   /** An XMP metadata stream that cannot be decoded. */
   'metadata-undecodable': () => build({ objects: objects([{ num: 5, dict: '/Type /Metadata /Subtype /XML /Filter /FlateDecode', stream: 'this is not flate data' }], {}, '/Metadata 5 0 R') }),
 } satisfies Record<string, () => Uint8Array>;

@@ -639,7 +639,7 @@ number them more than `maxObjects` above the highest number the file defines (or
 Which update a file takes:
 
 - **After a sound last cross-reference section, an ordinary update** with `/Prev`: the last `startxref` and every
-  `/Prev` lead exactly to sections that are read as they are written, every in-use entry leads to the header of its
+  `/Prev` lead exactly to sections that are read as they are written (a section they do not lead to, such as that of a version written over, does not count), every in-use entry leads to the header of its
   object under its generation (and every compressed one to its object stream), and the newest trailer names the
   catalog. This holds also when reading the file repaired something else, such as a stream whose `/Length` is not
   the length of its data, an object that cannot be parsed, or bytes between objects: those are left where they are,

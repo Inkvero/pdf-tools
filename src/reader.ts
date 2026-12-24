@@ -409,11 +409,13 @@ export class Reader {
   /** Whether a cross-reference stream's data is not exactly as long as its entries declare. */
   xrefStreamSizes = false;
   /**
-   * Whether a cross-reference section, or what leads to one, needed repair: a table subsection shorter than it says,
-   * a section that could not be read, an offset that leads to no section, a cross-reference stream without /W or
-   * with fewer rows than its entries, trailers that disagree on /Encrypt or /ID.
+   * Whether the trailers needed repair: trailers that disagree on /Encrypt or /ID. Damage to one section is noted by
+   * its offset in `damagedSections`, so that a damaged section the chain does not use (an older, replaced one) does not
+   * count against the chain; a target that leads to no section breaks the chain where the chain uses it.
    */
   sectionDamage = false;
+  /** Offsets of sections that needed repair: a table subsection shorter than it says, a table whose trailer could not be read, a cross-reference stream without /W or with fewer rows than its entries. */
+  private damagedSections = new Set<number>();
   /** Whether a trailer's syntax is read differently by pdf.js and qpdf. */
   trailerSyntax = false;
   /** Whether a cross-reference table entry is not written as 10 digits, 5 digits and n or f, then an end of line. */
@@ -881,8 +883,20 @@ export class Reader {
     }
   }
 
-  /** A cross-reference table at `at` (the `xref` keyword); returns the offset after it. */
+  /** A cross-reference table at `at` (the `xref` keyword); returns the offset after it. Its own damage, of form or
+   * of length, is noted by its offset in `damagedSections` (the file-wide flags are kept for the description). */
   private *readTable(at: number): Generator<void, number, void> {
+    const was = this.xrefTableForm;
+    this.xrefTableForm = false;
+    try {
+      return yield* this.readTableOnly(at);
+    } finally {
+      if (this.xrefTableForm) this.damagedSections.add(at);
+      this.xrefTableForm ||= was;
+    }
+  }
+
+  private *readTableOnly(at: number): Generator<void, number, void> {
     const { bytes } = this;
     const entries = new Map<number, Entry>();
     // The one form every reader reads alike: `xref`, an end of line; each subsection `first count` with one
@@ -945,7 +959,7 @@ export class Reader {
       }
       if (k < n.value) {
         this.repaired = true;
-        this.sectionDamage = true;
+        this.damagedSections.add(at);
         i = j;
         break;
       }
@@ -971,7 +985,11 @@ export class Reader {
       const start = skipSpace(this.bytes, at + 7);
       const { value, end, alternate, odd, irregular, valueEnd } = yield* this.lexer.valueAtSteps(start);
       // Syntax readers read differently, or that pdf.js gives up on: noted for the description.
-      if (alternate !== undefined || odd || irregular || !plainGap(this.bytes, at + 7, start)) this.trailerSyntax = true;
+      if (alternate !== undefined || odd || irregular || !plainGap(this.bytes, at + 7, start)) {
+        this.trailerSyntax = true;
+        const table = this.sections.at(-1);
+        if (!standalone && table && table.kind === 'table' && !table.trailer && table.offset < at) this.damagedSections.add(table.offset);
+      }
       if (value instanceof PdfDict && (!value.has('Size') || !(yield* plainIntegers(value, this.bytes.subarray(at, valueEnd), ['Size', 'Prev', 'XRefStm'])))) this.trailerSize = true;
       if (value instanceof PdfDict) {
         const table = this.sections.at(-1);
@@ -987,7 +1005,8 @@ export class Reader {
       if (error instanceof PdfToolsError) throw error;
     }
     this.repaired = true;
-    this.sectionDamage = true;
+    const table = this.sections.at(-1);
+    if (!standalone && table && table.kind === 'table' && !table.trailer && table.offset < at) this.damagedSections.add(table.offset);
     return at + 7;
   }
 
@@ -1365,9 +1384,9 @@ export class Reader {
         return;
       }
     }
-    // Nothing readable there: the file is read from what the scan and the sequence of objects found.
+    // Nothing readable there: the file is read from what the scan and the sequence of objects found. (Where the chain
+    // uses this offset, the chain is broken: see buildChain.)
     this.repaired = true;
-    this.sectionDamage = true;
   }
 
   /**
@@ -1406,7 +1425,22 @@ export class Reader {
     }
   }
 
+  /** A cross-reference stream's entries; its own damage of form is noted by its offset in `damagedSections`. */
   private *readXrefStream(d: Definition, dict: PdfDict, raw: Uint8Array): Generator<void, void, void> {
+    const sizes = this.xrefStreamSizes;
+    const types = this.xrefEntryType;
+    this.xrefStreamSizes = false;
+    this.xrefEntryType = false;
+    try {
+      yield* this.readXrefStreamOnly(d, dict, raw);
+    } finally {
+      if (this.xrefStreamSizes || this.xrefEntryType) this.damagedSections.add(d.offset);
+      this.xrefStreamSizes ||= sizes;
+      this.xrefEntryType ||= types;
+    }
+  }
+
+  private *readXrefStreamOnly(d: Definition, dict: PdfDict, raw: Uint8Array): Generator<void, void, void> {
     const int = (v: PdfValue | undefined): number | undefined => {
       const x = this.resolve(v);
       return typeof x === 'number' && Number.isSafeInteger(x) && x >= 0 ? x : undefined;
@@ -1416,7 +1450,7 @@ export class Reader {
     if (w === null || w === undefined) {
       // Without /W it holds no entries (it may be an object stream typed /XRef, read as one elsewhere).
       this.repaired = true;
-      this.sectionDamage = true;
+      this.damagedSections.add(d.offset);
       return;
     }
     if (!Array.isArray(w) || w.length < 3) throw damaged('a cross-reference stream has no field widths', d.offset);
@@ -1448,7 +1482,7 @@ export class Reader {
     const rows = Math.floor(data.length / rowWidth);
     if (rows < total) {
       this.repaired = true;
-      this.sectionDamage = true;
+      this.damagedSections.add(d.offset);
     }
     // More data than /Index or /Size declares: readers that check the size refuse the section.
     if (data.length !== total * rowWidth) this.xrefStreamSizes = true;
@@ -1609,7 +1643,8 @@ export class Reader {
    */
   *chainSound(catalog: PdfRef): Generator<void, boolean, void> {
     if (this.chainSections.length === 0 || this.chainBroken || this.chainOffsets) return false;
-    if (this.sectionDamage || this.xrefTableForm || this.xrefEntryType || this.xrefStreamSizes || this.trailerSyntax) return false;
+    // Damage to the sections the chain uses, each noted by its offset; damage to a section no longer used does not count.
+    if (this.sectionDamage || this.chainSections.some((section) => this.damagedSections.has(section.offset))) return false;
     const root = this.newestTrailer?.get('Root');
     if (!(root instanceof PdfRef) || root.num !== catalog.num || root.gen !== catalog.gen) return false;
     if (this.repairing.size > 0) return false;
@@ -1640,7 +1675,8 @@ export class Reader {
    */
   *onlyEntriesLeadElsewhere(catalog: PdfRef): Generator<void, boolean, void> {
     if (this.chainSections.length === 0 || this.chainBroken || this.chainOffsets) return false;
-    if (this.sectionDamage || this.xrefTableForm || this.xrefEntryType || this.xrefStreamSizes || this.trailerSyntax) return false;
+    // Damage to the sections the chain uses, each noted by its offset; damage to a section no longer used does not count.
+    if (this.sectionDamage || this.chainSections.some((section) => this.damagedSections.has(section.offset))) return false;
     if (this.objectStreams || this.ambiguousObj > 0 || this.unaccountedObj > 0 || this.junk.length > 0) return false;
     // Plain tables only: a file with a cross-reference stream is not written again whole.
     if (this.chainSections.some((section) => section.kind !== 'table')) return false;
@@ -1723,6 +1759,8 @@ export class Reader {
         const x = this.resolve(s.trailer?.get('XRefStm'));
         const hybrid = typeof x === 'number' ? this.findSection(x) : undefined;
         if (hybrid && (this.sectionAt.get(x as number) !== hybrid || (this.bytes[(x as number) - 1] !== 0x0a && this.bytes[(x as number) - 1] !== 0x0d))) this.chainOffsets = true;
+        // An /XRefStm that leads to no cross-reference stream: readers differ on what the section then holds.
+        if (typeof x === 'number' && hybrid?.kind !== 'stream') this.chainOffsets = true;
         if (hybrid && hybrid.kind === 'stream' && !visited.has(hybrid)) {
           s.hybrid = hybrid;
           visited.add(hybrid);
