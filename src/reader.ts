@@ -811,7 +811,7 @@ export class Reader {
         let parsed: ParsedObject;
         try {
           // The header is read already: the object after it.
-          parsed = this.lexer.objectWith(header);
+          parsed = yield* this.lexer.objectWithSteps(header);
         } catch (error) {
           if (error instanceof PdfToolsError) throw error;
           // The object is there but cannot be parsed (a truncated file, a broken value): it is kept as an
@@ -936,7 +936,7 @@ export class Reader {
     if (!standalone) this.trailersRead.add(at);
     try {
       const start = skipSpace(this.bytes, at + 7);
-      const { value, end, alternate, odd, irregular, valueEnd } = this.lexer.valueAt(start);
+      const { value, end, alternate, odd, irregular, valueEnd } = yield* this.lexer.valueAtSteps(start);
       // Syntax readers read differently, or that pdf.js gives up on: noted for the description.
       if (alternate !== undefined || odd || irregular || !plainGap(this.bytes, at + 7, start)) this.trailerSyntax = true;
       if (value instanceof PdfDict && (!value.has('Size') || !(yield* plainIntegers(value, this.bytes.subarray(at, valueEnd), ['Size', 'Prev', 'XRefStm'])))) this.trailerSize = true;
@@ -992,14 +992,14 @@ export class Reader {
           this.repaired = true;
           this.claimed.add(num);
           if (other && other.valid) {
-            if (!this.defsAt.has(other.start)) found += this.readHidden(other.start, true);
+            if (!this.defsAt.has(other.start)) found += yield* this.readHidden(other.start, true);
             const target = this.defsAt.get(other.start);
             if (target) this.addDefinition({ ...target, num, hidden: true });
           }
           continue;
         }
         if (this.defsAt.has(header.start)) continue;
-        found += this.readHidden(header.start, true);
+        found += yield* this.readHidden(header.start, true);
       }
     }
     return found;
@@ -1019,7 +1019,7 @@ export class Reader {
       if (!h) continue;
       if (!h.valid) throw damaged('an object header has no valid object number', offset);
       if (this.defsAt.has(h.start)) continue;
-      found += this.readHidden(h.start);
+      found += yield* this.readHidden(h.start);
     }
     // Every other reading of a header: the value after its obj, under that number.
     for (const { objAt, list } of this.readings) {
@@ -1030,7 +1030,7 @@ export class Reader {
       let parsed: ParsedObject | undefined;
       try {
         this.work.object();
-        parsed = this.lexer.objectWith(header(missing[0]));
+        parsed = yield* this.lexer.objectWithSteps(header(missing[0]));
       } catch (error) {
         if (error instanceof PdfToolsError) throw error;
       }
@@ -1057,13 +1057,13 @@ export class Reader {
   }
 
   /** Reads a definition at `offset` that the sequence of objects did not reach. */
-  private readHidden(offset: number, pointed = false): number {
+  private *readHidden(offset: number, pointed = false): Generator<void, number, void> {
     if (this.tried.has(offset)) return 0;
     this.tried.add(offset);
     this.work.object();
     let parsed: ParsedObject | undefined;
     try {
-      parsed = this.lexer.objectAt(offset);
+      parsed = yield* this.lexer.objectAtSteps(offset);
     } catch (error) {
       if (error instanceof PdfToolsError) throw error;
       // At an offset a cross-reference entry gives, an object that cannot be parsed is kept as undecodable
@@ -1098,7 +1098,7 @@ export class Reader {
     for (const d of this.rereads) {
       yield;
       const readings: ReadOptions[] = [];
-      const first = this.lexer.objectAt(d.offset, { lengths: this.lengthsOf });
+      const first = yield* this.lexer.objectAtSteps(d.offset, { lengths: this.lengthsOf });
       const choices = Math.max(1, first?.lengthCandidates ?? 1);
       for (let k = 0; k < choices; k += 1) readings.push({ lengths: this.lengthsOf, lengthChoice: k });
       if (d.undecodable) readings.push({ mode: 'noNested' }, { mode: 'first' });
@@ -1108,7 +1108,7 @@ export class Reader {
         this.work.object();
         let parsed: ParsedObject | undefined;
         try {
-          parsed = this.lexer.objectAt(d.offset, options);
+          parsed = yield* this.lexer.objectAtSteps(d.offset, options);
         } catch (error) {
           if (error instanceof PdfToolsError) throw error;
           continue;
@@ -1318,7 +1318,7 @@ export class Reader {
       const h = this.lexer.headerAt(offset);
       if (!h) continue;
       if (!h.valid) throw damaged('an object header has no valid object number', h.start);
-      if (!this.defsAt.has(h.start)) this.readHidden(h.start, true);
+      if (!this.defsAt.has(h.start)) yield* this.readHidden(h.start, true);
       const d = this.defsAt.get(h.start);
       if (d && d.value instanceof PdfDict && d.value.stream) {
         yield* this.readXrefStreamOnce(d, d.value);
@@ -1687,9 +1687,9 @@ export class Reader {
 
   /**
    * Opens the security handler of an encrypted file. Without a password only the empty password is tried.
-   * Returns null for a file that is not encrypted.
+   * Returns null for a file that is not encrypted. A step of the reading (see openSecurity).
    */
-  openEncryption(password: string | undefined): { revision: number; userPassword: boolean } | null {
+  *openEncryption(password: string | undefined): Generator<void, { revision: number; userPassword: boolean } | null, void> {
     const encValue = this.trailer.Encrypt;
     if (encValue === undefined || encValue === null) return null;
     let enc: PdfValue | undefined = encValue;
@@ -1703,14 +1703,16 @@ export class Reader {
     if (!(enc instanceof PdfDict)) throw damaged('the encryption dictionary is missing');
     const ids = this.resolve(this.trailer.ID);
     const first = Array.isArray(ids) ? this.resolve(ids[0]) : undefined;
-    const id0 = first instanceof PdfString ? first.bytes() : new Uint8Array(0);
+    // (Decoded in steps, as every hash over it is made: its length is the file's.)
+    const id0 = first instanceof PdfString ? yield* first.bytesSteps() : new Uint8Array(0);
     const resolve = (v: PdfValue | undefined): PdfValue => this.resolve(v);
     const revision = revisionOf(enc, resolve);
-    const empty = openSecurity(enc, id0, '', resolve, () => this.work.checkpoint());
+    const checkpoint = (): void => this.work.checkpoint();
+    const empty = yield* openSecurity(enc, id0, '', resolve, checkpoint);
     let handler = empty;
     if (password !== undefined && password !== '') {
       // A password that does not fit is refused, unless the file opens without one (owner password only).
-      handler = openSecurity(enc, id0, password, resolve, () => this.work.checkpoint()) ?? empty;
+      handler = (yield* openSecurity(enc, id0, password, resolve, checkpoint)) ?? empty;
       if (!handler) throw new PdfToolsError('WRONG_PASSWORD', 'the password does not open the file', { revision });
     }
     if (!handler) throw new PdfToolsError('ENCRYPTED', 'the file needs a password', { revision });
@@ -1731,7 +1733,7 @@ export class Reader {
     let { names, parms } = filtersOf(dict, resolve);
     let data = raw ?? dict.stream!.data;
     if (d && this.security && this.encrypted(d)) {
-      ({ data, names, parms } = decryptStream(this.security, d.num, d.gen, dict, data, names, parms, resolve));
+      ({ data, names, parms } = yield* decryptStream(this.security, d.num, d.gen, dict, data, names, parms, resolve, () => this.work.checkpoint()));
     }
     return yield* decode(data, names, parms, this.work);
   }
@@ -1967,7 +1969,7 @@ export class Reader {
       let digits = false;
       let plain = false;
       try {
-        const r = lexer.valueAt(offset, { lengths: this.lengthsOf });
+        const r = yield* lexer.valueAtSteps(offset, { lengths: this.lengthsOf });
         ({ value, alternate: alternateValue } = r);
         // A member whose whole value is a reference: pypdf cannot read the object stream.
         irregular = r.irregular === true || value instanceof PdfRef;

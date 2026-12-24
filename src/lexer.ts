@@ -37,6 +37,17 @@ import type { Work } from './work.ts';
 const MAX_KEYWORD = 128;
 /** How many bytes a scan reads between two checks of the time limit. */
 const SCAN_CHECK = 1 << 20;
+/** Values of one object read between two steps, when the object is read in steps (see Lexer.paced). */
+const READ_STEP = 1024;
+/** Values read between two looks at the clock, and the time after which a step comes sooner than READ_STEP values. */
+const READ_LOOK = 64;
+const READ_STEP_MS = 2;
+/**
+ * The depth to which an object read in steps is read in steps (the default maxDepth); deeper, the rest of a value is
+ * read at once: generators nested as deep as maxDepth allows when raised would run out of stack where the reading at
+ * once does not.
+ */
+const STEP_DEPTH = 64;
 /**
  * The longest name in the accepted form: its bytes after the `/` as written, before any `#xx` is decoded (the `/`
  * not counted). A longer one is read as a token that is odd and irregular, without its value (no real file comes
@@ -373,6 +384,24 @@ export function plainGap(b: Uint8Array, from: number, to: number): boolean {
 /** Space, tab, CR or LF: the white space every reader skips alike. */
 const isPlainSpace = (c: number): boolean => c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d;
 
+/** A dictionary being read: its entries so far, whether a key is written with bytes above ASCII, and the keys of numbers not written as whole numbers. */
+interface OpenDict {
+  entries: [string, PdfValue][];
+  wideKeys: boolean;
+  reals: string[] | undefined;
+}
+
+/**
+ * A dictionary's items as qpdf pairs them, in order: a key that is not a name takes its value along; a key without a
+ * value before `>>` is null. (A name written in more than MAX_NAME bytes is never a key: the pair is left out.)
+ */
+function pairItems(items: PdfValue[], entries: [string, PdfValue][]): void {
+  for (let i = 0; i < items.length; i += 2) {
+    const k = items[i];
+    if (k instanceof PdfName && !isLongName(k.name)) entries.push([k.name, i + 1 < items.length ? items[i + 1] : null]);
+  }
+}
+
 /** Whether a key of `entries` is written twice. */
 function repeatsKey(entries: [string, PdfValue][]): boolean {
   if (entries.length <= 12) {
@@ -618,11 +647,23 @@ const FORM_TOKEN = 8;
 
 const isCmd = (t: Token, v: string): boolean => t.k === CMD && t.v === v;
 
-/** With how each encoding writes U+FFFD (as Latin-1 characters): a decoded U+FFFD without it marks invalid bytes. */
-const DECODERS = ([['utf-8', '\xef\xbf\xbd'], ['gbk', '\x84\x31\xa4\x37']] as const).map(([label, replacement]) => ({ lenient: new TextDecoder(label), strict: new TextDecoder(label, { fatal: true }), replacement }));
+/**
+ * With how each encoding writes U+FFFD (as Latin-1 characters): a decoded U+FFFD without it marks invalid bytes.
+ * (`later` decodes a part of bytes after the first: a byte order mark at its start is kept, as one decode of the whole
+ * keeps it there.)
+ */
+const DECODERS = ([['utf-8', '\xef\xbf\xbd'], ['gbk', '\x84\x31\xa4\x37']] as const).map(([label, replacement]) => ({
+  label,
+  lenient: new TextDecoder(label),
+  later: new TextDecoder(label, { ignoreBOM: true }),
+  strict: new TextDecoder(label, { fatal: true }),
+  replacement,
+}));
+
+type Decoder = (typeof DECODERS)[number];
 
 /** `bytes` decoded with `d`, or null when they are not valid in its encoding (an exception only in the rare case of a U+FFFD written in them). */
-function decodeOrNull(d: (typeof DECODERS)[number], bytes: Uint8Array): string | null {
+function decodeOrNull(d: Decoder, bytes: Uint8Array): string | null {
   const text = d.lenient.decode(bytes);
   if (!text.includes('\uFFFD')) return text;
   try {
@@ -662,18 +703,14 @@ const WIDE = /[\x80-\xff]/;
  * are decoded together, one call per encoding, joined by an ASCII byte none of them holds (an ASCII byte ends any
  * byte sequence in both encodings); only when every ASCII byte occurs in them is each name decoded on its own.
  */
-function pypdfNames(names: string[]): string[] {
+export function pypdfNames(names: string[]): string[] {
   const out = [...names];
   let pending = names.map((_, i) => i);
   let free = 0x0a;
   while (free < 128 && pending.some((i) => names[i].includes(String.fromCharCode(free)))) free = free === 0x0a ? 0 : free + 1 === 0x0a ? 0x0b : free + 1;
   if (free >= 128) free = -1;
   if (free < 0) {
-    const one = (d: (typeof DECODERS)[number], name: string): string | null => {
-      const t = d.lenient.decode(Buffer.from(name, 'latin1'));
-      return !t.includes('\uFFFD') ? t : name.includes(d.replacement) ? decodeOrNull(d, Buffer.from(name, 'latin1')) : null;
-    };
-    for (const i of pending) out[i] = one(DECODERS[0], names[i]) ?? one(DECODERS[1], names[i]) ?? names[i];
+    for (const i of pending) out[i] = nameText(names[i]);
     return out;
   }
   const separator = String.fromCharCode(free);
@@ -682,13 +719,193 @@ function pypdfNames(names: string[]): string[] {
     const texts = d.lenient.decode(Buffer.from(pending.map((i) => names[i]).join(separator), 'latin1')).split(separator);
     const left: number[] = [];
     pending.forEach((i, k) => {
-      const t = !texts[k].includes('\uFFFD') ? texts[k] : names[i].includes(d.replacement) ? decodeOrNull(d, Buffer.from(names[i], 'latin1')) : null;
+      const t = joinedText(d, names[i], texts[k]);
       if (t === null) left.push(i);
       else out[i] = t;
     });
     pending = left;
   }
   return out;
+}
+
+/** A name decoded on its own as pypdf decodes it (see pypdfNames). */
+function nameText(name: string): string {
+  const one = (d: Decoder): string | null => {
+    const t = d.lenient.decode(Buffer.from(name, 'latin1'));
+    return !t.includes('\uFFFD') ? t : name.includes(d.replacement) ? decodeOrNull(d, Buffer.from(name, 'latin1')) : null;
+  };
+  return one(DECODERS[0]) ?? one(DECODERS[1]) ?? name;
+}
+
+/** Name `name` decoded with `d`, from `text`, its part of the joined decode; null when it is not valid in `d`'s encoding. */
+const joinedText = (d: Decoder, name: string, text: string): string | null =>
+  !text.includes('\uFFFD') ? text : name.includes(d.replacement) ? decodeOrNull(d, Buffer.from(name, 'latin1')) : null;
+
+/**
+ * Bytes of keys above ASCII looked at, written or decoded between two steps of the check for keys pypdf decodes to
+ * one text, in a dictionary read in steps (see pypdfRepeatsSteps); each key counts KEY_COST bytes more, for the work
+ * done once per key.
+ */
+const KEY_STEP = 1 << 20;
+const KEY_COST = 64;
+
+/** The work done since the last step of that check: how much is left before the next. */
+interface Pace {
+  left: number;
+}
+
+/** Counts `n` bytes of work in `pace`: true when a step is due (and the count starts again). */
+function due(pace: Pace, n: number): boolean {
+  pace.left -= n;
+  if (pace.left > 0) return false;
+  pace.left = KEY_STEP;
+  return true;
+}
+
+/** As pypdfRepeats, in steps: `step` is called and a step given after every KEY_STEP bytes of keys (see KEY_STEP). */
+export function* pypdfRepeatsSteps(entries: [string, PdfValue][], step: () => void): Generator<void, boolean, void> {
+  const pace: Pace = { left: KEY_STEP };
+  const seen = new Set<string>();
+  const wide: string[] = [];
+  for (const [k] of entries) {
+    if (seen.has(k)) return true;
+    seen.add(k);
+    if (WIDE.test(k)) wide.push(k);
+    if (due(pace, k.length + KEY_COST)) {
+      step();
+      yield;
+    }
+  }
+  const decoded = new Map<string, string>();
+  const named = yield* pypdfNamesSteps(wide, step, pace);
+  for (let k = 0; k < wide.length; k += 1) {
+    if (named[k] !== wide[k]) decoded.set(wide[k], named[k]);
+    if (due(pace, wide[k].length + KEY_COST)) {
+      step();
+      yield;
+    }
+  }
+  const texts = new Set<string>();
+  for (const text of decoded.values()) {
+    if (texts.has(text) || (seen.has(text) && !decoded.has(text))) return true;
+    texts.add(text);
+    if (due(pace, text.length + KEY_COST)) {
+      step();
+      yield;
+    }
+  }
+  return false;
+}
+
+/**
+ * As pypdfNames, in steps (see pypdfRepeatsSteps). The ASCII bytes the names hold are found in one pass; the joined
+ * decode is made in parts (see joinedSteps).
+ */
+export function* pypdfNamesSteps(names: string[], step: () => void, pace: Pace = { left: KEY_STEP }): Generator<void, string[], void> {
+  const out = [...names];
+  let pending = names.map((_, i) => i);
+  const held = new Uint8Array(128);
+  for (const name of names) {
+    for (let i = 0; i < name.length; i += 1) {
+      const c = name.charCodeAt(i);
+      if (c < 128) held[c] = 1;
+    }
+    if (due(pace, name.length + KEY_COST)) {
+      step();
+      yield;
+    }
+  }
+  // The ASCII byte pypdfNames joins by: the first none of the names holds, in the order it tries them.
+  let free = 0x0a;
+  while (free < 128 && held[free] === 1) free = free === 0x0a ? 0 : free + 1 === 0x0a ? 0x0b : free + 1;
+  if (free >= 128) {
+    for (const i of pending) {
+      out[i] = nameText(names[i]);
+      if (due(pace, names[i].length + KEY_COST)) {
+        step();
+        yield;
+      }
+    }
+    return out;
+  }
+  for (const d of DECODERS) {
+    if (pending.length === 0) break;
+    const texts = yield* joinedSteps(d, pending.map((i) => names[i]), free, step, pace);
+    const left: number[] = [];
+    for (let k = 0; k < pending.length; k += 1) {
+      const i = pending[k];
+      const t = joinedText(d, names[i], texts[k]);
+      if (t === null) left.push(i);
+      else out[i] = t;
+      if (due(pace, names[i].length + texts[k].length + KEY_COST)) {
+        step();
+        yield;
+      }
+    }
+    pending = left;
+  }
+  return out;
+}
+
+/**
+ * `names` (their bytes as Latin-1 characters) joined by the ASCII byte `free`, decoded with `d` and split at `free`
+ * again, as pypdfNames does it at once; in steps. The joined bytes are decoded in parts of about KEY_STEP bytes, each
+ * ending where the decoder holds no byte of a sequence (UTF-8: after an ASCII byte; GBK: see gbkHeld), so that the
+ * parts decode to the text the whole decodes to.
+ */
+function* joinedSteps(d: Decoder, names: string[], free: number, step: () => void, pace: Pace): Generator<void, string[], void> {
+  const separator = String.fromCharCode(free);
+  let size = names.length - 1;
+  for (const name of names) size += name.length;
+  if (size <= KEY_STEP) return d.lenient.decode(Buffer.from(names.join(separator), 'latin1')).split(separator);
+  const bytes = Buffer.allocUnsafe(size);
+  for (let k = 0, at = 0; k < names.length; k += 1) {
+    if (k > 0) bytes[at++] = free;
+    at += bytes.write(names[k], at, 'latin1');
+    if (due(pace, names[k].length + KEY_COST)) {
+      step();
+      yield;
+    }
+  }
+  const texts: string[] = [];
+  // The text after the last `free` decoded so far: the start of the next name's text.
+  let open = '';
+  for (let from = 0; from < size; ) {
+    let to = Math.min(size, from + KEY_STEP);
+    if (d.label === 'gbk') {
+      for (let held = gbkHeld(bytes, from, to, 0); held !== 0 && to < size; to += 1) held = gbkHeld(bytes, to, to + 1, held);
+    } else {
+      while (to < size && bytes[to - 1] >= 0x80) to += 1;
+    }
+    const parts = (from === 0 ? d.lenient : d.later).decode(bytes.subarray(from, to)).split(separator);
+    if (parts.length === 1) open += parts[0];
+    else {
+      texts.push(open + parts[0]);
+      for (let k = 1; k < parts.length - 1; k += 1) texts.push(parts[k]);
+      open = parts[parts.length - 1];
+    }
+    if (due(pace, to - from)) {
+      step();
+      yield;
+    }
+    from = to;
+  }
+  texts.push(open);
+  return texts;
+}
+
+/**
+ * How many bytes of a byte sequence the GBK decoder (the gb18030 decoder of the Encoding Standard, which TextDecoder
+ * runs for GBK) holds after `b` from `from` to `to`, having held `held` before: 0, none (the bytes after then decode
+ * on their own as they would after these); 1, a first byte; 2, and a digit; 3, and a further first byte. Whether a
+ * sequence is valid does not matter: after an invalid one the decoder holds no byte either.
+ */
+function gbkHeld(b: Uint8Array, from: number, to: number, held: number): number {
+  for (let i = from; i < to; i += 1) {
+    const c = b[i];
+    held = held === 1 ? (c >= 0x30 && c <= 0x39 ? 2 : 0) : held === 3 ? 0 : c >= 0x81 && c <= 0xfe ? held + 1 : 0;
+  }
+  return held;
 }
 
 /** A parser over one buffer: the file, or the decompressed data of an object stream. */
@@ -741,6 +958,17 @@ export class Lexer {
    * buffer and the offset: cleared when the buffer changes.
    */
   private stopped: { offset: number; skip: 0 | 1 | 2; at: number; start: number; num: number; gen: number } | undefined;
+  /**
+   * Whether the value is read in steps. The token read then stops in a keyword that runs past SCAN_CHECK bytes (see
+   * stopWord), and the reading in steps reads the rest of it with a yield between two stretches (wordSteps).
+   */
+  private quick = false;
+  /**
+   * The keyword the token read stopped in, while its extent is still being found: its token (`end`, and this
+   * lexer's `pos`, are where the read stopped), and whether the lookahead's second token is owed, read once the
+   * keyword ends (see owe). Undefined otherwise: then every token read is whole.
+   */
+  private word: { t: Token; owed: boolean } | undefined;
 
   constructor(bytes: Uint8Array, work: Work) {
     this.bytes = bytes;
@@ -756,6 +984,7 @@ export class Lexer {
     this.escapes = [];
     this.escapesTo = 0;
     this.stopped = undefined;
+    this.word = undefined;
   }
 
   // ---- tokens (pdf.js Lexer.getObj) ----
@@ -875,8 +1104,16 @@ export class Lexer {
       this.pos = i + 1;
       return { k: CMD, v: String.fromCharCode(ch), start, end: i + 1 };
     }
+    // Its extent, with the time limit checked every SCAN_CHECK bytes, as for a long name or number. Read in steps, the
+    // read stops after the first SCAN_CHECK bytes instead (see stopWord).
     let j = i + 1;
-    while (j < b.length && CLASS[b[j]] === 0) j += 1;
+    for (;;) {
+      const stop = Math.min(b.length, j + SCAN_CHECK);
+      while (j < stop && CLASS[b[j]] === 0) j += 1;
+      if (j < stop || j >= b.length) break;
+      if (this.quick) return this.stopWord(i, j, odd);
+      this.work.checkpoint();
+    }
     if (!this.qpdf && b.subarray(i, j).includes(0x0b)) this.ambiguous = true;
     if (j - i > MAX_KEYWORD) odd.flag = true;
     this.pos = j;
@@ -885,6 +1122,73 @@ export class Lexer {
     if (word === 'false') return { k: LIT, v: false, start, end: j };
     if (word === 'null') return { k: LIT, v: null, start, end: j };
     return { k: CMD, v: word, start, end: j };
+  }
+
+  // ---- a long keyword, read in steps ----
+  // Read in steps, the token read stops in a keyword once its first SCAN_CHECK bytes are read, and notes it in `word`:
+  // its token holds what is known already (its first MAX_KEYWORD + 1 bytes, odd, and what the bytes read so far make
+  // it: irregular, ambiguous), with `end` and `pos` where it stopped. Nothing reads past it until it ends: the readings
+  // in steps test `word` after every part they read at once (each value among them), and wordSteps reads the rest in
+  // stretches of SCAN_CHECK bytes, a checkpoint and a yield before each, as the read at once checks the time between
+  // them. The token and the reading's flags are then what the read at once gives.
+
+  /** Notes the keyword from `i` whose first stretch ended at `j`, unended, and gives its token so far. */
+  private stopWord(i: number, j: number, odd: { flag: boolean }): Token {
+    const b = this.bytes;
+    if (!this.qpdf && b.subarray(i, j).includes(0x0b)) this.ambiguous = true;
+    // Longer than MAX_KEYWORD.
+    odd.flag = true;
+    this.pos = j;
+    const t: Token = { k: CMD, v: latin1(b.subarray(i, i + MAX_KEYWORD + 1)), start: i, end: j };
+    this.word = { t, owed: false };
+    return t;
+  }
+
+  /**
+   * One more stretch of the keyword in `word`: the bytes read are checked as the read at once checks the whole
+   * keyword (a vertical tab, a control byte). At its end, `word` is cleared and the owed token, if any, is read.
+   */
+  private wordStretch(w: { t: Token; owed: boolean }): void {
+    const b = this.bytes;
+    const CLASS = this.cls;
+    const from = w.t.end;
+    const stop = Math.min(b.length, from + SCAN_CHECK);
+    let j = from;
+    while (j < stop && CLASS[b[j]] === 0) j += 1;
+    if (!this.qpdf && b.subarray(from, j).includes(0x0b)) this.ambiguous = true;
+    if (this.hasControl(from, j)) w.t.irregular = true;
+    w.t.end = j;
+    this.pos = j;
+    if (j < stop || j >= b.length) {
+      this.word = undefined;
+      // (The owed token may be a long keyword too: then it is noted in turn.)
+      if (w.owed) this.buf2 = this.token();
+    }
+  }
+
+  /** The rest of the keyword in `word` (and of any the owed token starts), in steps; `paced` counts again from its end. */
+  private *wordSteps(): Generator<void, void, void> {
+    for (let w = this.word; w !== undefined; w = this.word) {
+      this.work.checkpoint();
+      yield;
+      this.wordStretch(w);
+    }
+    this.paceValues = this.objectValues;
+    this.paceAt = performance.now();
+    this.pacePos = this.pos;
+  }
+
+  /**
+   * As shift, for the last token a reference uses up (its `R`), when the token now after it is a keyword the read
+   * stopped in: the token after that one is owed, read once the keyword ends (wordStretch).
+   */
+  private owe(w: { t: Token; owed: boolean }): void {
+    if (this.buf1.form !== undefined) this.addForm(this.buf1.form, false);
+    if (this.buf1.odd) this.odd = true;
+    if (this.buf1.irregular) this.irregular = true;
+    this.consumedEnd = this.buf1.end;
+    this.buf1 = this.buf2;
+    w.owed = true;
   }
 
   /**
@@ -1188,7 +1492,9 @@ export class Lexer {
   private refill(at: number): void {
     this.pos = at;
     this.buf1 = this.token();
-    this.buf2 = this.token();
+    // (Read in steps, the first may be a keyword the read stopped in: the second is owed, see owe.)
+    if (this.word !== undefined) this.word.owed = true;
+    else this.buf2 = this.token();
   }
 
   private enter(): void {
@@ -1229,7 +1535,9 @@ export class Lexer {
             this.irregular = true;
           }
           this.shift();
-          this.shift();
+          // (Read in steps, the token after the `R` may be a keyword the read stopped in: see owe.)
+          if (this.word === undefined) this.shift();
+          else this.owe(this.word);
           // A reference to object 0, or with a generation a free entry or nothing has: qpdf reads null.
           if (t.v === 0 || gen >= 65535) this.irregular = true;
           // An object number above 8388607: MuPDF warns as it parses it (it parses a whole object stream at once).
@@ -1270,89 +1578,241 @@ export class Lexer {
     try {
       const out: PdfValue[] = [];
       while (!isCmd(this.buf1, ']') && this.buf1.k !== EOF) out.push(this.getObj());
-      if (this.buf1.k === EOF) {
-        // pdf.js gives up on the object; keep what was read.
-        this.odd = true;
-        return out;
-      }
-      this.shift();
-      return out;
+      return this.arrayEnd(out);
     } finally {
       this.depth -= 1;
     }
+  }
+
+  /** An array whose elements are read: its `]` used up. */
+  private arrayEnd(out: PdfValue[]): PdfValue[] {
+    if (this.buf1.k === EOF) {
+      // pdf.js gives up on the object; keep what was read.
+      this.odd = true;
+      return out;
+    }
+    this.shift();
+    return out;
   }
 
   private dict(): PdfDict {
     this.enter();
     try {
-      const entries: [string, PdfValue][] = [];
-      let wideKeys = false;
-      let reals: string[] | undefined;
+      const d: OpenDict = { entries: [], wideKeys: false, reals: undefined };
       if (this.qpdf) {
-        // qpdf pairs the items in order: a key that is not a name takes its value along; a key without a
-        // value before `>>` is null.
         const items: PdfValue[] = [];
         while (!isCmd(this.buf1, '>>') && this.buf1.k !== EOF) items.push(this.getObj());
-        for (let i = 0; i < items.length; i += 2) {
-          const k = items[i];
-          // (A name written in more than MAX_NAME bytes is never a key: the pair is left out.)
-          if (k instanceof PdfName && !isLongName(k.name)) entries.push([k.name, i + 1 < items.length ? items[i + 1] : null]);
-        }
+        pairItems(items, d.entries);
       }
       while (!this.qpdf && !isCmd(this.buf1, '>>') && this.buf1.k !== EOF) {
-        if (this.buf1.k !== NAME) {
-          // pdf.js: "key must be a name object"; the token is skipped.
-          this.ambiguous = true;
-          this.irregular = true;
-          this.countValue();
-          this.shift();
-          continue;
-        }
-        const key = this.buf1.v;
-        if (this.buf1.wide) wideKeys = true;
-        this.shift();
-        if ((this.buf1 as Token).k === EOF) break;
-        // A key without a value: pdf.js takes `>>` as its value and reads on; qpdf ends the dictionary.
-        if (isCmd(this.buf1, '>>')) this.ambiguous = true;
-        const written = this.buf1 as Token;
-        const value = this.getObj();
-        // A name written in more than MAX_NAME bytes is never a key (its object is odd): the entry is left out.
-        if (!isLongName(key)) entries.push([key, value]);
-        // A number not written as a whole number is noted with its key (see PdfDict.reals). (One longer than
-        // MAX_NUMBER bytes is not walked: no whole number a reader holds exactly is that long.)
-        if (typeof value === 'number' && written.k === NUM && (written.end - written.start > MAX_NUMBER || !wholeNumber(this.bytes, written.start, written.end))) (reals ??= []).push(key);
+        const key = this.dictKey(d);
+        if (key === null) continue;
+        const written = this.buf1;
+        this.dictEntry(d, key, written, this.getObj());
       }
-      // A key written twice: readers keep the first or the last. (Or two keys pypdf decodes to one text.)
-      if (entries.length > 1 && (wideKeys ? pypdfRepeats(entries) : repeatsKey(entries))) this.irregular = true;
-      const d = new PdfDict(entries);
-      if (reals) d.reals = reals;
-      if (this.buf1.k === EOF) {
-        this.odd = true;
-        return d;
-      }
-      if (isCmd(this.buf2, 'stream')) {
-        // The canonical form ends at `stream`: the data is not part of it.
-        this.addForm(this.buf1.form, false);
-        this.addForm(this.buf2.form, true);
-        this.formOpen = false;
-        // A stream after a dictionary that is not the object's top-level value: no producer writes it and
-        // readers disagree (pdf.js reads a stream, qpdf ends the dictionary and reads on in the data).
-        const nested = this.depth > 1;
-        if (nested) this.nestedStream = true;
-        if (!(nested && this.options.mode === 'noNested')) {
-          this.stream(d);
-          return d;
-        }
-      }
-      this.shift();
-      return d;
+      return this.dictEnd(d);
     } finally {
       this.depth -= 1;
     }
   }
 
-  /** The data of a stream whose dictionary just ended: pdf.js Parser.makeStream. */
+  /**
+   * Before a value of a dictionary, as pdf.js reads it: its key, used up; or null when there is no value to read for
+   * it, after a token that is not a name (skipped) or a key that the end of the data follows.
+   */
+  private dictKey(d: OpenDict): string | null {
+    if (this.buf1.k !== NAME) {
+      // pdf.js: "key must be a name object"; the token is skipped.
+      this.ambiguous = true;
+      this.irregular = true;
+      this.countValue();
+      this.shift();
+      return null;
+    }
+    const key = this.buf1.v;
+    if (this.buf1.wide) d.wideKeys = true;
+    this.shift();
+    if ((this.buf1 as Token).k === EOF) return null;
+    // A key without a value: pdf.js takes `>>` as its value and reads on; qpdf ends the dictionary.
+    if (isCmd(this.buf1, '>>')) this.ambiguous = true;
+    return key;
+  }
+
+  /** A dictionary's entry, its value read from the token `written` on. */
+  private dictEntry(d: OpenDict, key: string, written: Token, value: PdfValue): void {
+    // A name written in more than MAX_NAME bytes is never a key (its object is odd): the entry is left out.
+    if (!isLongName(key)) d.entries.push([key, value]);
+    // A number not written as a whole number is noted with its key (see PdfDict.reals). (One longer than
+    // MAX_NUMBER bytes is not walked: no whole number a reader holds exactly is that long.)
+    if (typeof value === 'number' && written.k === NUM && (written.end - written.start > MAX_NUMBER || !wholeNumber(this.bytes, written.start, written.end))) (d.reals ??= []).push(key);
+  }
+
+  /** A dictionary whose entries are read, at its `>>` (or the end of the data): the dictionary, with its stream data if a stream follows. */
+  private dictEnd(o: OpenDict): PdfDict {
+    const d = this.dictMade(o);
+    if (this.streamFollows()) this.stream(d);
+    return d;
+  }
+
+  /** The dictionary whose entries are read (see dictEnd); `repeats`: whether a key is written twice, when known. */
+  private dictMade(o: OpenDict, repeats = o.entries.length > 1 && (o.wideKeys ? pypdfRepeats(o.entries) : repeatsKey(o.entries))): PdfDict {
+    const { entries } = o;
+    // A key written twice: readers keep the first or the last. (Or two keys pypdf decodes to one text.)
+    if (repeats) this.irregular = true;
+    const d = new PdfDict(entries);
+    if (o.reals) d.reals = o.reals;
+    return d;
+  }
+
+  /** After a dictionary, at its `>>` (or the end of the data): true when its stream data is read next (see stream); otherwise its `>>` is used up. */
+  private streamFollows(): boolean {
+    if (this.buf1.k === EOF) {
+      this.odd = true;
+      return false;
+    }
+    if (isCmd(this.buf2, 'stream')) {
+      // The canonical form ends at `stream`: the data is not part of it.
+      this.addForm(this.buf1.form, false);
+      this.addForm(this.buf2.form, true);
+      this.formOpen = false;
+      // A stream after a dictionary that is not the object's top-level value: no producer writes it and
+      // readers disagree (pdf.js reads a stream, qpdf ends the dictionary and reads on in the data).
+      const nested = this.depth > 1;
+      if (nested) this.nestedStream = true;
+      if (!(nested && this.options.mode === 'noNested')) return true;
+    }
+    this.shift();
+    return false;
+  }
+
+  // ---- values in steps ----
+  // The same reading as getObj, array and dict, for the objects the reader reads where it gives way: an array or a
+  // dictionary is read by a generator that gives a step, after a checkpoint, every READ_STEP values of the object, or
+  // sooner when READ_STEP_MS have passed (the clock looked at every READ_LOOK values) or SCAN_CHECK bytes were read
+  // since the last step. Every other value is read by getObj, at once, as before.
+
+  /** The count of values, the time and the offset at the last step of the object read in steps, and when to look again. */
+  private paceValues = 0;
+  private paceAt = 0;
+  private pacePos = 0;
+  private paceNext = 0;
+
+  private paceStart(): void {
+    this.paceValues = 0;
+    this.paceAt = performance.now();
+    this.pacePos = this.pos;
+    this.paceNext = READ_LOOK;
+  }
+
+  /** After a value of an object read in steps: whether a step is due (see above). */
+  private paced(): boolean {
+    if (this.objectValues < this.paceNext && this.pos - this.pacePos < SCAN_CHECK) return false;
+    this.paceNext = this.objectValues + READ_LOOK;
+    const now = performance.now();
+    if (this.objectValues - this.paceValues < READ_STEP && now - this.paceAt < READ_STEP_MS && this.pos - this.pacePos < SCAN_CHECK) return false;
+    this.paceValues = this.objectValues;
+    this.paceAt = now;
+    this.pacePos = this.pos;
+    return true;
+  }
+
+  /** Whether the next value is an array or a dictionary. */
+  private opens(): boolean {
+    return this.buf1.k === CMD && (this.buf1.v === '[' || this.buf1.v === '<<');
+  }
+
+  /** As getObj, in steps, for a value that `opens`. */
+  private *getObjSteps(): Generator<void, PdfValue, void> {
+    if (this.depth >= STEP_DEPTH) {
+      // At maxDepth the value cannot be entered: getObj reads one more token and the limit error follows.
+      if (this.depth >= this.work.limits.maxDepth) return this.getObj();
+      // Deeper, the rest of the value is read at once (only with maxDepth raised), its keywords too, with their
+      // checkpoints.
+      this.quick = false;
+      try {
+        return this.getObj();
+      } finally {
+        this.quick = true;
+      }
+    }
+    this.countValue();
+    const t = this.buf1;
+    this.shift();
+    if (this.word !== undefined) yield* this.wordSteps();
+    return isCmd(t, '[') ? yield* this.arraySteps() : yield* this.dictSteps();
+  }
+
+  private *arraySteps(): Generator<void, PdfValue[], void> {
+    this.enter();
+    try {
+      const out: PdfValue[] = [];
+      while (!isCmd(this.buf1, ']') && this.buf1.k !== EOF) {
+        out.push(this.opens() ? yield* this.getObjSteps() : this.getObj());
+        // The value's last token read may have stopped in a keyword: it ends first (see wordSteps).
+        if (this.word !== undefined) yield* this.wordSteps();
+        else if (this.paced()) {
+          this.work.checkpoint();
+          yield;
+        }
+      }
+      return this.arrayEnd(out);
+    } finally {
+      this.depth -= 1;
+    }
+  }
+
+  private *dictSteps(): Generator<void, PdfDict, void> {
+    this.enter();
+    try {
+      const d: OpenDict = { entries: [], wideKeys: false, reals: undefined };
+      if (this.qpdf) {
+        const items: PdfValue[] = [];
+        while (!isCmd(this.buf1, '>>') && this.buf1.k !== EOF) {
+          items.push(this.opens() ? yield* this.getObjSteps() : this.getObj());
+          if (this.word !== undefined) yield* this.wordSteps();
+          else if (this.paced()) {
+            this.work.checkpoint();
+            yield;
+          }
+        }
+        pairItems(items, d.entries);
+      }
+      while (!this.qpdf && !isCmd(this.buf1, '>>') && this.buf1.k !== EOF) {
+        const key = this.dictKey(d);
+        if (key !== null) {
+          // (The key's shift may have stopped in a keyword after the value's first token: it ends first.)
+          if (this.word !== undefined) yield* this.wordSteps();
+          const written = this.buf1;
+          this.dictEntry(d, key, written, this.opens() ? yield* this.getObjSteps() : this.getObj());
+        }
+        if (this.word !== undefined) yield* this.wordSteps();
+        else if (this.paced()) {
+          this.work.checkpoint();
+          yield;
+        }
+      }
+      // (Keys above ASCII are compared in steps: see pypdfRepeatsSteps.)
+      const repeats = d.entries.length > 1 && (d.wideKeys ? yield* pypdfRepeatsSteps(d.entries, () => this.work.checkpoint()) : repeatsKey(d.entries));
+      const made = this.dictMade(d, repeats);
+      if (this.streamFollows()) yield* this.streamSteps(made);
+      return made;
+    } finally {
+      this.depth -= 1;
+    }
+  }
+
+  /** The data of a stream whose dictionary just ended (see streamSteps), at once: its steps are run to the end. */
   private stream(d: PdfDict): void {
+    for (const steps = this.streamSteps(d); !steps.next().done; );
+  }
+
+  /**
+   * The data of a stream whose dictionary just ended: pdf.js Parser.makeStream. Read in steps, a keyword the read
+   * stops in ends before the next part of the stream is read (one in the token after the stream ends where the
+   * reading tests after each value), and the search for the ends of stream data gives way (endsSteps); read at once,
+   * no keyword stops.
+   */
+  private *streamSteps(d: PdfDict): Generator<void, void, void> {
     const b = this.bytes;
     // The one form: `>>`, white space without comments, `stream`, then LF or CR LF (a CR alone, a comment or
     // anything else on the line is read differently: some readers start the data there, others after).
@@ -1377,6 +1837,7 @@ export class Lexer {
     if (wanted !== undefined && Number.isSafeInteger(wanted) && wanted >= 0 && start + wanted <= b.length) {
       this.pos = start + wanted;
       const next = this.token();
+      if (this.word !== undefined) yield* this.wordSteps();
       if (isCmd(next, 'endstream')) {
         length = wanted;
         this.pos = next.end;
@@ -1388,6 +1849,8 @@ export class Lexer {
       }
     }
     if (length < 0) {
+      // (A lexer the reader has given no ends to finds them here, as the one for object stream data does.)
+      if (this.endstreams === undefined) yield* this.endsSteps();
       const at = this.endstreamAt(start);
       if (at === undefined) {
         // pdf.js: "Missing endstream command". Keep the dictionary; the data is unknown.
@@ -1406,6 +1869,7 @@ export class Lexer {
       // pdf.js then reads the whole word that starts with `end` as one token.
       this.pos = at.offset;
       this.pos = this.token().end;
+      if (this.word !== undefined) yield* this.wordSteps();
     }
     d.stream = { data: b.subarray(start, start + length), declaredLength: typeof declared === 'number' ? declared : undefined, source: b, start };
     this.consumedEnd = this.pos;
@@ -1414,17 +1878,25 @@ export class Lexer {
 
   /**
    * The next end of stream data from `from`, as pdf.js finds it (#findStreamLength): `end` followed by
-   * `stream`, or by `steam` or `strea` and then SP, HT, CR or LF.
+   * `stream`, or by `steam` or `strea` and then SP, HT, CR or LF. (The ends are known: see endsSteps.)
    */
   private endstreamAt(from: number): { offset: number } | undefined {
-    if (!this.endstreams) {
-      // (A lexer the reader has given no ends to searches here, as the one for object stream data does.)
-      const ends: number[] = [];
-      for (const steps = streamEnds(this.bytes, ends); !steps.next().done; ) this.work.checkpoint();
-      this.endstreams = ends;
-    }
-    const at = firstAtLeast(this.endstreams, from);
+    const at = firstAtLeast(this.endstreams ?? [], from);
     return at === undefined ? undefined : { offset: at };
+  }
+
+  /**
+   * The ends of stream data in this buffer, when the reader has given none: found by streamEnds, with a checkpoint
+   * and a step after each part of its search (one window of the data, or ENDS_PER_STEP spellings of an end looked
+   * at). Read at once, the steps are run to the end, with the same checkpoints.
+   */
+  private *endsSteps(): Generator<void, void, void> {
+    const ends: number[] = [];
+    for (const steps = streamEnds(this.bytes, ends); !steps.next().done; ) {
+      this.work.checkpoint();
+      yield;
+    }
+    this.endstreams = ends;
   }
 
   /** The ends of stream data in this buffer, found by the caller (the reader finds them while it gives way). */
@@ -1445,7 +1917,44 @@ export class Lexer {
     return { ...first, alternate: second.value };
   }
 
+  /** As valueAt, in steps (see `paced`). */
+  *valueAtSteps(offset: number, options: ReadOptions = {}): Generator<void, ValueReading, void> {
+    const first = yield* this.readValueSteps(offset, false, options);
+    if (!first.ambiguous) return first;
+    const second = yield* this.readValueSteps(offset, true, options);
+    return { ...first, alternate: second.value };
+  }
+
   private readValue(offset: number, qpdf: boolean, options: ReadOptions): ValueReading & { ambiguous: boolean } {
+    this.startValue(qpdf, options, false);
+    try {
+      this.refill(offset);
+      return this.valueRead(this.getObj());
+    } finally {
+      this.endValue();
+    }
+  }
+
+  private *readValueSteps(offset: number, qpdf: boolean, options: ReadOptions): Generator<void, ValueReading & { ambiguous: boolean }, void> {
+    this.startValue(qpdf, options, true);
+    try {
+      this.refill(offset);
+      if (this.word !== undefined) yield* this.wordSteps();
+      this.paceStart();
+      const value = this.opens() ? yield* this.getObjSteps() : this.getObj();
+      // (A keyword the read stopped in after the value, in the lookahead: it ends before the reading does, as the read
+      // at once reads it whole.)
+      if (this.word !== undefined) yield* this.wordSteps();
+      return this.valueRead(value);
+    } finally {
+      this.endValue();
+    }
+  }
+
+  /** Before a value is read: what the reading notes, cleared; `quick` for a reading in steps (see stopWord). */
+  private startValue(qpdf: boolean, options: ReadOptions, quick: boolean): void {
+    this.quick = quick;
+    this.word = undefined;
     this.depth = 0;
     this.objectValues = 0;
     this.odd = false;
@@ -1460,30 +1969,36 @@ export class Lexer {
     this.formOpen = true;
     this.formBad = false;
     this.formComments = 0;
-    try {
-      this.refill(offset);
-      const value = this.getObj();
-      // The white space and comments after the value, up to the next token (`endobj`, or the next object).
-      this.addForm(this.buf1.form, true);
-      this.formOpen = false;
-      return {
-        form: this.formBad ? -1 : this.formComments,
-        value,
-        end: this.buf1.start,
-        valueEnd: this.consumedEnd,
-        odd: this.odd,
-        ambiguous: this.ambiguous,
-        nestedStream: this.nestedStream,
-        indirectLength: this.indirectLength,
-        lengthCandidates: this.lengthCandidates,
-        values: this.objectValues,
-        ...(this.irregular ? { irregular: true } : {}),
-      };
-    } finally {
-      this.qpdf = false;
-      this.cls = CLASS;
-      this.options = {};
-    }
+  }
+
+  /** The reading of `value`, once it is read. */
+  private valueRead(value: PdfValue): ValueReading & { ambiguous: boolean } {
+    // The white space and comments after the value, up to the next token (`endobj`, or the next object).
+    this.addForm(this.buf1.form, true);
+    this.formOpen = false;
+    return {
+      form: this.formBad ? -1 : this.formComments,
+      value,
+      end: this.buf1.start,
+      valueEnd: this.consumedEnd,
+      odd: this.odd,
+      ambiguous: this.ambiguous,
+      nestedStream: this.nestedStream,
+      indirectLength: this.indirectLength,
+      lengthCandidates: this.lengthCandidates,
+      values: this.objectValues,
+      ...(this.irregular ? { irregular: true } : {}),
+    };
+  }
+
+  /** After a value is read, or its reading failed. */
+  private endValue(): void {
+    // (A reading that failed may leave a keyword unended: the token is not used.)
+    this.quick = false;
+    this.word = undefined;
+    this.qpdf = false;
+    this.cls = CLASS;
+    this.options = {};
   }
 
   /**
@@ -1576,14 +2091,14 @@ export class Lexer {
   }
 
   /** The indirect object at `offset`, or undefined when there is no object header there. */
-  objectAt(offset: number, options: ReadOptions = {}): ParsedObject | undefined {
+  *objectAtSteps(offset: number, options: ReadOptions = {}): Generator<void, ParsedObject | undefined, void> {
     const header = this.headerAt(offset);
     if (!header) return undefined;
-    return this.objectWith(header, options);
+    return yield* this.objectWithSteps(header, options);
   }
 
-  /** The indirect object whose header is `header` (read or given): the value after its `obj`. */
-  objectWith(header: Header, options: ReadOptions = {}): ParsedObject {
+  /** The indirect object whose header is `header` (read or given): the value after its `obj`, read in steps (see `paced`). */
+  *objectWithSteps(header: Header, options: ReadOptions = {}): Generator<void, ParsedObject, void> {
     if (!header.valid) throw new ParseError('object number');
     const b = this.bytes;
     const start = skipSpace(b, header.after);
@@ -1595,7 +2110,7 @@ export class Lexer {
     const gap = gapForm(b, header.after, start);
     if (keywordAt(b, start, 'endobj')) return { num: header.num, gen: header.gen, value: null, end: start + 6, endobj: true, odd: false, objAt, ...none, irregular: true, plain: gap >= 0 && gap <= MAX_COMMENTS };
     if (start >= b.length) return { num: header.num, gen: header.gen, value: null, end: start, endobj: false, odd: false, objAt, ...none, plain: gap >= 0 && gap <= MAX_COMMENTS };
-    const r = this.valueAt(start, options);
+    const r = yield* this.valueAtSteps(start, options);
     const after = skipSpace(b, r.end);
     const endobj = keywordAt(b, after, 'endobj');
     // Between `obj` and the value, and between the value and `endobj`: no NUL, form feed or vertical tab.
