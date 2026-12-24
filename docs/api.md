@@ -619,7 +619,12 @@ it).
     poppler reads the bytes `/Length` gives, and on into what follows).
 - `/Resources` becomes a new dictionary: the resources in force, copied, with the stamp's font added to `/Font` under
   a name the page does not use (`/IvStamp`, or `/IvStamp1`, `/IvStamp2` … when that is taken); for the stamp's own
-  colour space (see **Colour** below) it is added to `/ColorSpace` the same way.
+  colour space (see **Colour** below) it is added to `/ColorSpace` the same way. Resources, or their `/Font`, that
+  readers read differently are `DAMAGED`, with the reason `'page resources that readers read differently'`: a stream
+  where a dictionary belongs (for example an object whose dictionary is not closed and runs on into the next object,
+  which this reading then takes as a stream), or an object whose syntax readers read differently (a key that is not
+  a name, a stray byte). Copied as this reading reads them, such resources would show the page as some readers never
+  showed it.
 - An inherited `/MediaBox`, `/CropBox` or `/Rotate` is written on the page itself.
 - A stream listed among a node's `/Kids` (an image, say) is not a page to any reader: it is left as it is, and gets
   no stamp. `open()` counts it as a page, so it is counted in `report.pages`, in `details.page` and against
@@ -792,6 +797,8 @@ Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIM
     - `'page contents that cannot be ended'`, `'page contents that leave more graphics states unbalanced than
       can be wrapped'` and `'page contents that readers read differently'`, for a page the wrapping cannot hold (see
       **What is written**);
+    - `'page resources that readers read differently'`, for a page whose resources or `/Font` would be copied as
+      only this reading reads them (see **What is written**);
     - `'a file that readers repair differently'`, for a file that can take neither an ordinary update nor be written
       again whole (see **What is written**);
     - `'a number that cannot be written'`, `'a stream inside another object'` and `'a word that is not a value'`,

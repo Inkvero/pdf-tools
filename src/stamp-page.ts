@@ -880,13 +880,23 @@ export const hasContents = (page: StampPage): boolean => {
   return c !== undefined && c !== null;
 };
 
-/** The resources in force for a page and their /Font, each with the definition that holds its direct strings. */
+/** The `DAMAGED` reason for a page whose resources, or their /Font, readers read differently. */
+export const RESOURCES_READ_DIFFERENTLY = 'page resources that readers read differently';
+
+/**
+ * The resources in force for a page and their /Font, each with the definition that holds its direct strings. The
+ * new version of the page copies them into one dictionary, as this reading reads them: resources or a /Font that is
+ * a stream (where readers want a dictionary, and the reading took the stream's dictionary), or that a definition of
+ * syntax readers read differently holds, are `DAMAGED` (`RESOURCES_READ_DIFFERENTLY`).
+ */
 function resourcesOf(reader: Reader, page: StampPage): { resDict: PdfDict | undefined; resHolder: Definition | undefined; fonts: PdfDict | undefined; fontHolder: Definition | undefined } {
   const resIn = inherited(reader, page.node, 'Resources');
   const res = resIn ? reader.resolveWithDefinition(resIn.value) : undefined;
   const resHolder = res?.definition ?? holderOf(reader, resIn?.on);
   const resDict = res?.value instanceof PdfDict ? res.value : undefined;
+  if (resDict && (resDict.stream || resHolder?.irregular)) throw damaged(RESOURCES_READ_DIFFERENTLY);
   const { dict: fonts, holder: fontHolder } = subResource(reader, resDict, resHolder, 'Font');
+  if (fonts && (fonts.stream || fontHolder?.irregular)) throw damaged(RESOURCES_READ_DIFFERENTLY);
   return { resDict, resHolder, fonts, fontHolder };
 }
 

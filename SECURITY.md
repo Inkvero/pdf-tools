@@ -250,6 +250,8 @@ caller:
   number written against letters, a `)` outside a string, a comment, string or word across a stream boundary, an
   inline image whose end readers find in different places), is `DAMAGED`: the stamp is never placed where the
   page's own content could undo or hide its graphics state.
+  The page's resources are copied into its new version only when every reader reads them alike: resources or a
+  `/Font` that are a stream, or of syntax readers read differently, are `DAMAGED` too.
 - **The font is read only from the package.** The text is drawn with a subset of Inter made when the package is
   built; a font of the file or of the system is never read, so no font parser sees hostile input. The text is the
   caller's, at most 500 characters, put in NFC; a character outside the font is refused or drawn as `?`.
