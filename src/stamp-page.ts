@@ -70,6 +70,7 @@ export function* collectPages(reader: Reader, catalog: PdfDict, work: Work): Gen
         continue;
       }
       yield* checks.checkParent(leaf, i + 1);
+      yield* checks.checkTypes(leaf, i + 1);
       seen.set(leaf.via.num, leaf);
       const holder = reader.inForce(leaf.via.num);
       pages.push({ num: leaf.via.num, gen: holder?.gen ?? leaf.via.gen, node: leaf, holder, direct: undefined });
@@ -80,6 +81,7 @@ export function* collectPages(reader: Reader, catalog: PdfDict, work: Work): Gen
     if (!parent || !(parent.via instanceof PdfRef)) throw damaged('a page that is neither an object nor in the /Kids of one');
     if (directSeen.has(leaf.node)) continue;
     yield* checks.checkParent(leaf, i + 1);
+    yield* checks.checkTypes(leaf, i + 1);
     directSeen.add(leaf.node);
     let indexOf = kidIndex.get(parent.node);
     if (!indexOf) {
@@ -114,6 +116,7 @@ export const PAGE_TREE_REASONS = {
   resources: 'a page whose /Resources is not a dictionary while a node above it has one',
   irregular: 'a page that readers read differently',
   cropWithoutMedia: 'a page with a /CropBox but no usable /MediaBox',
+  untyped: 'a page or page tree node without the /Type its place in the tree requires',
 } as const;
 
 const pageTreeDamaged = (kind: keyof typeof PAGE_TREE_REASONS, page: number): PdfToolsError =>
@@ -137,12 +140,20 @@ const NOT_FOUND: ParentFound = { links: Infinity, value: undefined };
  * compared: a tree whose pages share nodes, chains or equal values costs no more than one whose pages do not. The work
  * is counted across the checks, with a step every 4,096 values or links.
  */
+/** Whether `dict`'s /Type (resolved) is the name `name`. */
+function typed(reader: Reader, dict: PdfDict, name: string): boolean {
+  const t = reader.resolve(dict.get('Type'));
+  return t instanceof PdfName && t.name === name;
+}
+
 class TreeChecks {
   private ticks = 0;
   private readonly parents = new Map<string, Map<PdfDict, ParentFound>>();
   private readonly equal = new Map<object, Set<object>>();
   /** The nodes found held by definitions every reader reads alike. */
   private readonly regular = new Set<PageNode>();
+  /** The nodes below the root found typed /Pages. */
+  private readonly typed = new Set<PageNode>();
 
   private readonly reader: Reader;
   private readonly work: Work;
@@ -236,6 +247,23 @@ class TreeChecks {
         for (let d = this.reader.inForce(n.via.num); d; d = d.container) if (d.irregular) throw pageTreeDamaged('irregular', page);
       }
       this.regular.add(n);
+    }
+  }
+
+  /**
+   * A page that is a /Kids entry must be typed /Page, and every node between the root and it /Pages (a missing /Type
+   * counts as another): readers that go by /Type take such an entry for something else, or skip it. The root is no
+   * /Kids entry and is not looked at. Each node is looked at once.
+   */
+  *checkTypes(leaf: PageNode, page: number): Generator<void, void, void> {
+    if (leaf.up && !typed(this.reader, leaf.node, 'Page')) throw pageTreeDamaged('untyped', page);
+    for (let n = leaf.up; n?.up && !this.typed.has(n); n = n.up) {
+      if (this.due()) {
+        this.work.checkpoint();
+        yield;
+      }
+      if (!typed(this.reader, n.node, 'Pages')) throw pageTreeDamaged('untyped', page);
+      this.typed.add(n);
     }
   }
 

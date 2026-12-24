@@ -788,7 +788,7 @@ Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIM
     - `'the page tree is missing'` (as for `open`) and `'a page tree without pages'`: there is nothing to stamp;
     - `'a page that is neither an object nor in the /Kids of one'`: a page written directly in the `/Kids` of a node
       that is itself not an object, or one that cannot be found in its parent's `/Kids`;
-    - the five reasons of a page tree that readers read differently, below, each with `details.page`.
+    - the six reasons of a page tree that readers read differently, below, each with `details.page`.
   - **The catalog:** `'the catalog is not an indirect object'`, for a catalog written directly in the trailer (the
     update must write the catalog's object number).
   - **Writing:**
@@ -824,6 +824,10 @@ Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIM
     above it, and a usable `/CropBox` in force. Some readers draw such a page at the crop box and some at the default
     612 by 792 points, and the default box written on the new version would bring in a crop box the others ignored.
     Without a usable `/CropBox` the page is stamped at the default size.
+  - `'a page or page tree node without the /Type its place in the tree requires'`: a page listed in `/Kids` whose
+    `/Type` is not `/Page`, or a node between the root and a page whose `/Type` is not `/Pages` (a missing `/Type`
+    counts). Readers that go by `/Type` take such an entry for something else or skip it, so the pages they show
+    differ. The root of the page tree is not looked at.
 - `LIMIT_EXCEEDED` with `details.limit` `'maxAddedBytes'`;
 - `LIMIT_EXCEEDED` with `details.limit` `'maxObjectValues'` for a page whose merged resources would pass
   `maxObjectValues`: the new version of a page holds its resources and `/Font` copied into one object, so resources
