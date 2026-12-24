@@ -34,6 +34,10 @@ export const NOT_REPAIRED_BY_READING: ReadonlySet<string> = new Set(['two-defini
 /** One page whose contents stream has a /Length longer than its data: readers end its data in different places. */
 export const CONTENTS_LENGTH_WRONG = (): Uint8Array => build({ objects: objects([], { length: 99 }) });
 
+/** Page contents with an indirect /Length (object 8): `right` the length of the data, or 9 more (into `endstream`). */
+export const CONTENTS_LENGTH_INDIRECT = (right: boolean): Uint8Array =>
+  build({ objects: objects([{ num: 8, body: String(CONTENT.length + (right ? 0 : 9)) }], { length: '8 0 R' }), trailer: '/Extra 8 0 R' });
+
 /** `bytes` with `from` replaced by `to` once (same length, so every offset stays). */
 function patch(bytes: Uint8Array, from: string, to: string): Uint8Array {
   if (from.length !== to.length) throw new Error('a patch keeps the length');

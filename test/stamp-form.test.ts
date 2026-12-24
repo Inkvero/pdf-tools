@@ -10,7 +10,7 @@ import { READ_DIFFERENTLY } from '../src/stamp-page.ts';
 import { REPAIRED_DIFFERENTLY } from '../src/update.ts';
 import { lastStartxref, text } from './support/build.ts';
 import { availableReaders, extractText } from './support/readers.ts';
-import { CONTENTS_LENGTH_WRONG, ENTRIES_ONLY_KIND, NOT_REPAIRED_BY_READING, REFUSED_REPAIR_KINDS, SOUND_REPAIR_KINDS, type RefusedRepairKind, type SoundRepairKind } from './support/repair-kinds.ts';
+import { CONTENTS_LENGTH_INDIRECT, CONTENTS_LENGTH_WRONG, ENTRIES_ONLY_KIND, NOT_REPAIRED_BY_READING, REFUSED_REPAIR_KINDS, SOUND_REPAIR_KINDS, type RefusedRepairKind, type SoundRepairKind } from './support/repair-kinds.ts';
 import { expectCode } from './support/tools.ts';
 
 const T = 'Received 2026-12-22';
@@ -74,4 +74,14 @@ test('page contents whose /Length is not the length of their data are read diffe
   // pdf.js and MuPDF end the data at `endstream`, poppler reads the bytes /Length gives and on into what follows.
   const error = await expectCode(stamp(CONTENTS_LENGTH_WRONG(), { text: T }), 'DAMAGED');
   expect(error.details).toMatchObject({ reason: READ_DIFFERENTLY });
+});
+
+test('an indirect /Length that is the length of the data is stamped; one that is not is DAMAGED', async () => {
+  const right = CONTENTS_LENGTH_INDIRECT(true);
+  expect((await open(right)).inspect().structure.repaired).toBe(false);
+  const { bytes } = await stamp(right, { text: T });
+  expect(prevOf(tailOf(right, bytes))).toBe(lastStartxref(right));
+  for (const tool of availableReaders()) expect((await extractText(tool, bytes))[0], tool).toContain(T);
+  const wrong = await expectCode(stamp(CONTENTS_LENGTH_INDIRECT(false), { text: T }), 'DAMAGED');
+  expect(wrong.details).toMatchObject({ reason: READ_DIFFERENTLY });
 });

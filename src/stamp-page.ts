@@ -508,7 +508,7 @@ export function* walkContents(reader: Reader, page: StampPage, work: Work): Gene
     if (!(value instanceof PdfDict) || !value.stream) continue;
     // A /Length that is not the length of the data: pdf.js and MuPDF end the data at `endstream`, poppler reads the
     // bytes /Length gives (and on into what follows), so readers do not split the stream alike.
-    if (reader.resolve(value.get('Length')) !== value.stream.data.length) throw damaged(READ_DIFFERENTLY);
+    if (!lengthFits(reader.resolve(value.get('Length')), value.stream.data)) throw damaged(READ_DIFFERENTLY);
     const data = yield* reader.streamData(definition, value);
     // What the stream before ended in: readers that join the streams (poppler) and readers that put an end of line
     // between them (pdf.js) read on differently.
@@ -879,6 +879,19 @@ export const hasContents = (page: StampPage): boolean => {
   const c = page.node.node.get('Contents');
   return c !== undefined && c !== null;
 };
+
+/**
+ * Whether a stream's /Length (resolved) ends its data where every reader ends it: the length of the data, or of the
+ * data without the one end of line before `endstream` (the reading keeps that end of line when it found the end by
+ * looking for `endstream`, as for a /Length by reference not known when the stream was read). Exact, and no scan.
+ */
+function lengthFits(length: unknown, data: Uint8Array): boolean {
+  if (typeof length !== 'number' || !Number.isSafeInteger(length) || length < 0) return false;
+  const extra = data.length - length;
+  if (extra === 0) return true;
+  if (extra === 1) return data[length] === 0x0a || data[length] === 0x0d;
+  return extra === 2 && data[length] === 0x0d && data[length + 1] === 0x0a;
+}
 
 /** The `DAMAGED` reason for a page whose resources, or their /Font, readers read differently. */
 export const RESOURCES_READ_DIFFERENTLY = 'page resources that readers read differently';
