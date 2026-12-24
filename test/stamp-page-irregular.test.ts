@@ -67,6 +67,26 @@ test('a page written directly in the /Kids of such a node is DAMAGED', async () 
   await refused(input, 1);
 });
 
+test('a regular page held in an object stream of syntax readers read differently is DAMAGED', async () => {
+  const input = (extra: string | undefined): Uint8Array => buildPdf({
+    xref: 'stream',
+    objects: [
+      { num: 4, dict: '', stream: 'BT /F1 12 Tf 72 200 Td (one) Tj ET' },
+      { num: 8, body: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>' },
+    ],
+    objectStreams: [{ num: 9, ...(extra ? { extra } : {}), members: [
+      { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+      { num: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
+      { num: 3, body: `<< ${PAGE} /Contents 4 0 R >>` },
+      { num: 6, body: '<< /Font << /F1 8 0 R >> >>' },
+    ] }],
+  });
+  // The page's own syntax is read alike; only the object stream's dictionary has a key that is not a name.
+  await refused(input('(k) 1'), 1);
+  const { report } = await stamp(input(undefined), { text: T });
+  expect(report.pages).toBe(1);
+});
+
 test('the same file with every object read alike is stamped', async () => {
   const input = twoPages();
   const { bytes, report } = await stamp(input, { text: T });
