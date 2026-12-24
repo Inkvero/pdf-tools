@@ -89,11 +89,17 @@ function manyFonts(n: number): Uint8Array {
   });
 }
 
-/** `bytes` with its last startxref pointing nowhere: the reading repairs it, and the stamp writes every object again. */
+/**
+ * `bytes` with every in-use entry of its table one byte early (on the end of line before the header; two bytes on would
+ * land inside a longer number and lead to another object): the reading repairs it from the objects found, and
+ * the stamp, since nothing else is wrong, writes every object again.
+ */
 function repaired(bytes: Uint8Array): Uint8Array {
   const t = text(bytes);
-  const at = t.lastIndexOf(`startxref\n${lastStartxref(bytes)}`);
-  return new Uint8Array(Buffer.from(`${t.slice(0, at)}startxref\n9\n%%EOF\n`, 'latin1'));
+  const at = t.lastIndexOf('\nxref\n', lastStartxref(bytes)) + 1;
+  const end = t.indexOf('trailer', at);
+  const table = t.slice(at, end).replace(/^(\d{10}) (\d{5}) n/gm, (_, o: string, g: string) => `${String(Number(o) - 1).padStart(10, '0')} ${g} n`);
+  return new Uint8Array(Buffer.from(t.slice(0, at) + table + t.slice(end), 'latin1'));
 }
 
 /** One page and a form of `parents` fields with `kids` signature fields each, none signed. */
