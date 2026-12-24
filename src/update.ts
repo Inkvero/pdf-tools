@@ -11,7 +11,7 @@
 
 import { deflateSync } from 'node:zlib';
 import type { ObjectCrypt } from './crypt.ts';
-import { damaged, PdfToolsError } from './errors.ts';
+import { damaged, limitError, PdfToolsError } from './errors.ts';
 import { DEFAULT_LIMITS } from './options.ts';
 import type { Reader } from './reader.ts';
 import { ByteWriter, writeStreamDictSteps, writeValueSteps, type RefSteps } from './serialise.ts';
@@ -37,7 +37,7 @@ export interface UpdatePlan {
   prev: number;
   /** The new objects' numbers, ascending (not always consecutive: referenced numbers are passed over); with the `stream` kind, the last is the cross-reference stream's own. */
   numbers: number[];
-  /** The trailer's /Size: one past the highest number the section lists (with the `stream` kind's own object). */
+  /** The trailer's /Size: the old /Size, or one past the highest number the section lists (with the `stream` kind's own object) when that is larger. */
   size: number;
   /** /Root (the catalog the reading used), /Info, /Encrypt, /ID as in force. */
   trailer: [string, PdfValue][];
@@ -65,9 +65,12 @@ const isStreamBody = (v: PdfValue | StreamBody): v is StreamBody => v !== null &
  * reading used, and `newObjects` new objects. A file whose last `startxref` leads to no section is `DAMAGED`
  * (`checkUpdatable` refuses it first).
  *
- * New objects take the first numbers above the highest the file defines (and its /Size less one) that no reference in
- * the file names: a reference to an object the file does not define must not come to lead to a new object, and the
- * numbers stay near the file's own, where every reader reads them (qpdf ignores numbers far above the file's length).
+ * New objects take the first numbers above the highest the file defines that no reference in the file names: a
+ * reference to an object the file does not define must not come to lead to a new object, and the numbers stay near the
+ * file's own, where every reader reads them (qpdf ignores numbers far above the file's length). The trailer's /Size is
+ * no floor (a producer may write it far above the objects); a number with only a cross-reference entry, neither
+ * defined nor referenced, may be taken, as the update's entry is the later one. The update's /Size is the larger of
+ * the old /Size and one past the last new number; an old /Size above MAX_OBJECT_NUMBER + 1 is `LIMIT_EXCEEDED`.
  * They must stay within `maxObjects` of that highest number, and at or below MAX_OBJECT_NUMBER, the largest object
  * number readers accept: otherwise `LIMIT_EXCEEDED` (`maxObjects`).
  */
@@ -75,10 +78,14 @@ export function planUpdate(reader: Reader, catalogRef: PdfRef, newObjects: numbe
   const kind = reader.newestSectionKind();
   const prev = reader.chainStart();
   if (kind === undefined || prev === undefined) throw damaged(REPAIRED_DIFFERENTLY);
+  // The update repeats the old /Size when it is the larger: one past the largest number readers accept is the most it
+  // may be.
+  const declared = reader.declaredSize();
+  if (declared - 1 > MAX_OBJECT_NUMBER) throw limitError('maxObjects', maxObjects, "the file's /Size is above the largest object number readers accept");
   const own = reader.highestObjectNumber();
   // The new objects' numbers, then (for a cross-reference stream) the stream's own.
   const numbers = reader.freeNumbersAbove(own, newObjects + (kind === 'stream' ? 1 : 0), maxObjects, MAX_OBJECT_NUMBER);
-  const size = (numbers.at(-1) ?? own) + 1;
+  const size = Math.max(declared, (numbers.at(-1) ?? own) + 1);
   const trailer: [string, PdfValue][] = [['Root', catalogRef]];
   for (const key of ['Info', 'Encrypt', 'ID'] as const) {
     const v = reader.trailer[key];
@@ -197,7 +204,7 @@ export function* writeUpdate(reader: Reader, plan: UpdatePlan, objects: readonly
     w.text(`trailer\n<</Size ${plan.size}${trailerText()}>>\nstartxref\n${xrefAt}\n%%EOF\n`);
   } else {
     // The cross-reference stream is the last new object, listed in its own section; it is never encrypted.
-    const self = plan.size - 1;
+    const self = plan.numbers.at(-1)!;
     const at = base + w.length;
     offsets.set(self, { offset: at, gen: 0 });
     const nums = [...offsets.keys()].sort((a, b) => a - b);

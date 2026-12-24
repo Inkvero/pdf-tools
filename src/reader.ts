@@ -1742,13 +1742,21 @@ export class Reader {
     return out;
   }
 
-  /** The highest object number in the file: of every definition read, and the trailer's /Size less one. */
+  /**
+   * The highest object number the file defines: of every definition read under its own number (in an object stream,
+   * or at a header that names it), a copy filed under an entry's number from another object's header aside. The
+   * trailer's /Size does not count: a producer may write it far above the objects.
+   */
   highestObjectNumber(): number {
     let n = 0;
-    for (const d of this.defs) if (d.num > n) n = d.num;
-    const size = this.resolve(this.trailer.Size);
-    if (typeof size === 'number' && Number.isSafeInteger(size) && size - 1 > n) n = size - 1;
+    for (const d of this.defs) if (d.num > n && (d.container !== undefined || this.defsAt.get(d.offset)?.num === d.num)) n = d.num;
     return n;
+  }
+
+  /** The trailer's /Size when it is a whole number, else 0. */
+  declaredSize(): number {
+    const size = this.resolve(this.trailer.Size);
+    return typeof size === 'number' && Number.isSafeInteger(size) && size > 0 ? size : 0;
   }
 
   /**
