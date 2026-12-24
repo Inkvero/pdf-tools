@@ -919,6 +919,8 @@ const KEPT_LIST = 4096;
 export class Lexer {
   /** Whether a reference with a generation other than 0 was read (the description compares generations only then). */
   generations = false;
+  /** The highest object number of any reference read. */
+  highestReference = 0;
   private bytes: Uint8Array;
   private readonly work: Work;
   private pos = 0;
@@ -1563,6 +1565,7 @@ export class Lexer {
             return null;
           }
           if (gen !== 0) this.generations = true;
+          if (t.v > this.highestReference) this.highestReference = t.v;
           return new PdfRef(t.v, gen);
         }
         return t.v;

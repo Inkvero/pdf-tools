@@ -1573,6 +1573,11 @@ export class Reader {
     return this.chainSections[0]?.kind;
   }
 
+  /** The highest object number of any reference read, in the file or in an object stream (0 when there is none). */
+  highestReference(): number {
+    return Math.max(this.lexer.highestReference, this.streamLexer?.highestReference ?? 0);
+  }
+
   /** The highest object number in the file: of every definition read, and the trailer's /Size less one. */
   highestObjectNumber(): number {
     let n = 0;

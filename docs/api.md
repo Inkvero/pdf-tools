@@ -623,7 +623,10 @@ it).
   `maxPages` all the same.
 
 Nothing else in the file is changed. The update's cross-reference section is of the kind of the file's last one
-(table or stream). A file the reading had to repair is written again whole, after its own bytes: every object in
+(table or stream). The new objects are numbered above every object number the file defines or refers to, and above
+its trailer's `/Size` less one, so that a reference to an object the file lacks still leads to none. When that would
+number them more than `maxObjects` above the highest number the file defines (or its `/Size` less one), or past
+8,388,607, the largest object number readers accept, the stamp is `LIMIT_EXCEEDED` (`maxObjects`). A file the reading had to repair is written again whole, after its own bytes: every object in
 force, the new versions in place of the old, with no link to the earlier sections. Object streams and
 cross-reference streams are not written again (their members become plain objects), and an object the reading
 could not parse is left out and listed as free, so it reads as `null`, as it did when the file was read;
@@ -1409,7 +1412,7 @@ not compared; they see what `inspect().active.embeddedFile` counts, which `compl
 | --- | --- | --- |
 | `maxBytes` | 20 000 000 | size of the input, checked before anything is parsed |
 | `maxPages` | 2 000 | pages |
-| `maxObjects` | 250 000 | object definitions read (every revision, every object stream, hidden ones, and each copy of an object-stream member filed under another number); separately, cross-reference entries in all sections together, nodes of the page tree, `obj` keywords looked at while scanning for object headers, and ends of stream data the scan keeps (every `endstream`, and `endsteam` or `endstrea` before SP, HT, CR or LF, the three in one count), each anywhere in the file, also in comments, strings and stream data, so that what the scan does and keeps for them is bounded. The keywords and ends are counted first: a file with more of them than the limit is refused with `LIMIT_EXCEEDED` whatever else is wrong with it (an encrypted file is not `ENCRYPTED` then, a damaged one not `DAMAGED`) |
+| `maxObjects` | 250 000 | object definitions read (every revision, every object stream, hidden ones, and each copy of an object-stream member filed under another number); separately, cross-reference entries in all sections together, nodes of the page tree, `obj` keywords looked at while scanning for object headers, and ends of stream data the scan keeps (every `endstream`, and `endsteam` or `endstrea` before SP, HT, CR or LF, the three in one count), each anywhere in the file, also in comments, strings and stream data, so that what the scan does and keeps for them is bounded. For `stamp()`, also how far above the file's own highest object number the stamp's new objects may be numbered (see **What is written**). The keywords and ends are counted first: a file with more of them than the limit is refused with `LIMIT_EXCEEDED` whatever else is wrong with it (an encrypted file is not `ENCRYPTED` then, a damaged one not `DAMAGED`) |
 | `maxValues` | 2 000 000 | values parsed, all objects together |
 | `maxObjectValues` | 100 000 | values in one object (each object of an object stream counts on its own) |
 | `maxSections` | 10 000 | cross-reference sections (tables and streams, also those found only through an offset); separately, each of the keywords `xref`, `trailer` and `startxref` the scan keeps (after the start of data, whitespace or a delimiter, and before the end of data, whitespace or a delimiter; anywhere in the file, also in comments, strings, names and stream data), each in a count of its own. These are counted before the sections, after the `obj` keywords and the ends of stream data: a file with more of one of them than the limit is refused with `LIMIT_EXCEEDED` whatever else is wrong with it. When several counts are over, the first in that order names the limit |

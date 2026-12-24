@@ -109,7 +109,7 @@ export function* stampSteps(snapshot: StampSnapshot, work: Work): Generator<void
   // The stamp's own colour space, when a page draws in it: one ICC profile stream, shared by those pages.
   const usesOwn = planned.some((p) => p.own);
   const count = FONT_OBJECTS + opens.order.length + closes.order.length + stamps.order.length + (usesOwn ? 1 : 0);
-  const plan = planUpdate(reader, findCatalogRef(reader), count, repaired);
+  const plan = planUpdate(reader, findCatalogRef(reader), count, repaired, snapshot.limits.maxObjects);
   const used = new Map<number, number>();
   const cpOf = new Map<number, number>();
   for (const [cp, gid] of font.cmap) if (gids.has(gid) && !cpOf.has(gid)) cpOf.set(gid, cp);

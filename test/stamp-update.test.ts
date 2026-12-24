@@ -267,7 +267,7 @@ test('the full form leaves out the objects the reading could not parse, lists th
 
 // The full form of an encrypted file: see stamp-encrypted.test.ts.
 
-test('a repaired file whose trailer /Size is past 2^31 is refused by the output cap, without a walk over the numbers', async () => {
+test('a repaired file whose trailer /Size is past 2^31 is LIMIT_EXCEEDED, without a walk over the numbers', async () => {
   const input = stampCase('stream-length');
   const t = text(input);
   const at = t.lastIndexOf('/Size ');

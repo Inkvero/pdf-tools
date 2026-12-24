@@ -20,7 +20,8 @@
 
 import { deflateSync } from 'node:zlib';
 import { decryptString, type ObjectCrypt } from './crypt.ts';
-import { PdfToolsError } from './errors.ts';
+import { limitError, PdfToolsError } from './errors.ts';
+import { DEFAULT_LIMITS } from './options.ts';
 import type { Reader } from './reader.ts';
 import { ByteWriter, writeStreamDictSteps, writeValueSteps, type RefSteps } from './serialise.ts';
 import { isName, PdfDict, PdfRef, PdfString, type PdfValue } from './values.ts';
@@ -55,19 +56,31 @@ export interface UpdatePlan {
   omitted: number[];
 }
 
+/** The largest object number readers accept (MuPDF refuses a higher one; ISO 32000, Annex C). */
+export const MAX_OBJECT_NUMBER = 8_388_607;
+
 const isStreamBody = (v: PdfValue | StreamBody): v is StreamBody => v !== null && typeof v === 'object' && !Array.isArray(v) && 'data' in v && 'dict' in v;
 
 /**
  * The plan of the update for a file read by `reader` (its object streams read), the reference of the catalog the
  * reading used, and `newObjects` new objects. `repaired`: whether the reading repaired the file (the inspection's
  * `structure.repaired`): such a file gets the full form.
+ *
+ * New objects are numbered above every number the file defines or refers to (a reference to an object the file does
+ * not define must not come to lead to a new object), and the trailer's /Size less one. They must stay within
+ * `maxObjects` of the highest number the file defines (and its /Size less one), and at or below MAX_OBJECT_NUMBER,
+ * the largest object number readers accept: otherwise `LIMIT_EXCEEDED` (`maxObjects`).
  */
-export function planUpdate(reader: Reader, catalogRef: PdfRef, newObjects: number, repaired: boolean): UpdatePlan {
+export function planUpdate(reader: Reader, catalogRef: PdfRef, newObjects: number, repaired: boolean, maxObjects: number = DEFAULT_LIMITS.maxObjects): UpdatePlan {
   const newest = reader.newestSectionKind();
   const form = newest === undefined || repaired ? 'full' : 'update';
   const kind = newest ?? 'table';
-  const firstNew = reader.highestObjectNumber() + 1;
+  const own = reader.highestObjectNumber();
+  const firstNew = Math.max(own, reader.highestReference()) + 1;
   const size = firstNew + newObjects + (kind === 'stream' ? 1 : 0);
+  if (size - 1 > own + maxObjects || size - 1 > MAX_OBJECT_NUMBER) {
+    throw limitError('maxObjects', maxObjects, "the stamp's objects would take numbers too far above those the file defines");
+  }
   const trailer: [string, PdfValue][] = [['Root', catalogRef]];
   for (const key of ['Info', 'Encrypt', 'ID'] as const) {
     const v = reader.trailer[key];
