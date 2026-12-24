@@ -256,7 +256,7 @@ describe('the e-invoice declaration keeps its own rules beside the identificatio
     expect(drive(eInvoiceClaim(bytes, () => {}))).toBeNull();
     expect(drive(pdfaClaim(bytes, () => {}))).toEqual(claim(3, 'B'));
   });
-    it('gives no declaration when a comment stands inside rdf:RDF, where the identification reads its claim', () => {
+  it('gives no declaration when a comment stands inside rdf:RDF, where the identification reads its claim', () => {
     const bytes = utf8(packet(`<!-- note -->${desc(`${A} pdfaid:part="3" pdfaid:conformance="B"`)}${fx}`));
     expect(drive(eInvoiceClaim(bytes, () => {}))).toBeNull();
     expect(drive(pdfaClaim(bytes, () => {}))).toEqual(claim(3, 'B'));

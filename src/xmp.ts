@@ -29,11 +29,11 @@ const SCHEMAS = new Map<string, EInvoiceClaim['schema']>([
 const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
 /** A language tag of the plain form: letters, then subtags of letters and digits, each of 1 to 8. */
 const LANGUAGE = /^[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*$/;
-/** A character outside printable ASCII, or one RFC 3986 allows nowhere in an address. One class: no backtracking. */
 /** Patterns tested through the Scan, each on a value already taken and charged. */
 const BLANK = /^[ \t\r\n]*$/;
 const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 const RAW_SPACE = /[\t\n\r]/;
+/** A character outside printable ASCII, or one RFC 3986 allows nowhere in an address. One class: no backtracking. */
 const NOT_ADDRESS = /[^\x21-\x7e]|[<>"{}|\\^`]/;
 const XML_NAMESPACE = 'http://www.w3.org/XML/1998/namespace';
 const PROPERTIES = ['DocumentType', 'DocumentFileName', 'Version', 'ConformanceLevel'] as const;
@@ -119,9 +119,15 @@ interface Rule {
    * value gives no value either way.
    */
   commentsInRdf: boolean;
+  /**
+   * Whether a wanted property written outside the two forms read (an attribute of a node element about the
+   * document, or its child element with a plain value) makes the packet unread, where the statement could be about
+   * the document (the identification): never skipped, since it could be a second value.
+   */
+  closed: boolean;
 }
-const INVOICE_RULE: Rule = { about: 'empty', utf16: false, commentsInRdf: false };
-const IDENTIFICATION_RULE: Rule = { about: 'any', utf16: true, commentsInRdf: true };
+const INVOICE_RULE: Rule = { about: 'empty', utf16: false, commentsInRdf: false, closed: false };
+const IDENTIFICATION_RULE: Rule = { about: 'any', utf16: true, commentsInRdf: true, closed: true };
 
 interface Tag {
   name: string;
@@ -438,7 +444,14 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rul
       attrs.push({ ...a, value: v });
     }
     const isRdf = (x: { uri: string | null; local: string }, local: string): boolean => x.uri === RDF && x.local === local;
-    if (isRdf(el, 'RDF')) rdfRoots += 1;
+    if (isRdf(el, 'RDF')) {
+      // rdf:RDF is neither a node element nor a property element: one inside RDF content is not a root, and an
+      // RDF/XML parser rejects the packet.
+      if (parent !== undefined && parent.role !== 'other') return null;
+      rdfRoots += 1;
+      // Nor does it take attributes other than namespace bindings and xml:lang (xml:base gives none below).
+      if (rule.closed && attrs.some((a) => !(a.uri === XML_NAMESPACE && (a.local === 'lang' || a.local === 'base')))) return null;
+    }
     // xml:base anywhere moves relative references, rdf:about="" among them, to another resource.
     if (attrs.some((a) => a.uri === XML_NAMESPACE && a.local === 'base')) return null;
     const lang = attrs.find((a) => a.uri === XML_NAMESPACE && a.local === 'lang')?.value ?? parent?.lang ?? '';
@@ -502,18 +515,24 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rul
     if (role === 'node') {
       // Any subject other than the document an absolute URI, so that it is never the document whatever the base.
       for (const a of attrs) {
-        if (a.local === 'about' && (a.uri === RDF || a.uri === null) && a.value !== '' && !scan.fits(SCHEME, a.value, a.value.length)) return null;
+        if (a.uri === RDF && a.local === 'about' && a.value !== '' && !scan.fits(SCHEME, a.value, a.value.length)) return null;
       }
     }
-    // A node about the document: an rdf:Description or a typed node, wherever it stands, with rdf:about="" (RDF/XML
-    // still reads the unqualified about and ID of older writers as rdf:about and rdf:ID), or with any rdf:about
-    // for the identification. Without an about it is a blank node, not the document.
-    const about =
-      role === 'node' &&
-      attrs.every(
-        (a) => !((a.uri === RDF || (a.uri === null && (a.local === 'about' || a.local === 'ID'))) && (a.local === 'ID' || a.local === 'nodeID' || (rule.about === 'empty' && a.local === 'about' && a.value !== ''))),
-      ) &&
-      attrs.some((a) => (a.uri === RDF || a.uri === null) && a.local === 'about');
+    // A node about the document: an rdf:Description, a container or a typed node, wherever it stands, with
+    // rdf:about="", or with any rdf:about for the identification. (A node element has no other RDF attribute and no
+    // unqualified one: both give null above.) Without an about it is a blank node, not the document.
+    const about = role === 'node' && attrs.some((a) => a.uri === RDF && a.local === 'about' && (rule.about === 'any' || a.value === ''));
+    if (rule.closed) {
+      // The two forms read are an attribute of such a node and its child element with a plain value. A wanted
+      // property anywhere else where the statement could be about the document makes the packet unread: among the
+      // property attributes of a property element with rdf:resource (a statement about that resource), on rdf:RDF,
+      // or outside RDF content. One about a blank node (a node element without rdf:about, a property element of
+      // parseType Resource, property attributes without rdf:resource) is not about the document, and not read.
+      const isWanted = (x: { uri: string | null; local: string }): boolean => x.uri !== null && (wanted.get(x.uri)?.has(x.local) ?? false);
+      const resource = role === 'property' && attrs.some((a) => a.uri === RDF && a.local === 'resource');
+      if (attrs.some(isWanted) && (resource || role === 'rdf' || role === 'other')) return null;
+      if (isWanted(el) && role === 'other') return null;
+    }
     if (about) {
       for (const a of attrs) {
         const schema = a.uri === null || !wanted.has(a.uri) ? undefined : a.uri;

@@ -594,9 +594,17 @@ way. A claim is read only when all of these hold, and otherwise `pdfa` is `null`
    and processing instructions between the elements inside `rdf:RDF` are skipped (one inside a property value still
    gives no value);
 2. `part` and `conformance` (for PDF/UA: `part`) are in the identification namespace
-   (`http://www.aiim.org/pdfa/ns/id/`; PDF/UA: `http://www.aiim.org/pdfua/ns/id/`) by the binding in scope, as an
-   attribute of an `rdf:Description` (or a typed node) with `rdf:about`, whatever its value, or as its child element
-   with a plain text value; the packet may have more than one `rdf:RDF`, and all of them are read;
+   (`http://www.aiim.org/pdfa/ns/id/`; PDF/UA: `http://www.aiim.org/pdfua/ns/id/`) by the binding in scope, in one
+   of two forms only: as an attribute of an `rdf:Description` (or a container or a typed node) whose `rdf:about` is
+   empty or an absolute address (a relative `rdf:about`, `rdf:ID`, `rdf:nodeID` and `xml:base` give no claim), or
+   as its child element with a plain text value. Such a name outside the two forms, where the statement could be
+   about the document, gives no claim: among the attributes of a property element with `rdf:resource`, on
+   `rdf:RDF`, or outside `rdf:RDF`. Statements about an unnamed node (a description without `rdf:about`, a property
+   of `rdf:parseType="Resource"`, the attributes of a property element without `rdf:resource`) are not read: such a
+   node has no name, and the document is only ever the subject a name gives (`rdf:about` empty or an address), so
+   nothing makes an unnamed node the document. The packet may have more than one
+   `rdf:RDF`, and all of them are read, but an `rdf:RDF` inside another one's content gives no claim, and `rdf:RDF`
+   takes no attribute but namespace bindings and `xml:lang`;
 3. each property has one value in the whole packet: two different values, in one `rdf:RDF` or in two, give no claim;
 4. the part is one digit from 1 to 4 (PDF/UA: 1 to 9), the conformance empty or one of A, B, U, F, E in either
    case, white space around a value dropped;
@@ -604,7 +612,7 @@ way. A claim is read only when all of these hold, and otherwise `pdfa` is `null`
 
 So a declaration inside a comment, a processing instruction, a CDATA section or text, or under a prefix bound to
 another namespace, is no claim, and a packet that is not well-formed gives none. Unlike the e-invoice declaration,
-a description about another resource (a non-empty `rdf:about`) counts, and a second `rdf:RDF` does not make the
+a description about another resource (a non-empty absolute `rdf:about`) counts, and a second `rdf:RDF` does not make the
 claim `null`: generators write the PDF/A claim in the first `rdf:RDF` and an extension schema in a second one.
 
 ## `Metadata`
