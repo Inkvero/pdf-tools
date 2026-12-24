@@ -95,7 +95,6 @@ const ALLOWED: [RegExp, string][] = [
   [/(key|k|tag)\.startsWith\('xmlns:'\)/, 'a name of at most 1 024 bytes, six characters compared'],
   [/uri\.startsWith\(':'\)/, 'a namespace name of at most 2 048 bytes, one character compared'],
   [/^if \(v !== null && v !== v\.trim\(\)\) return null;$/, 'a namespace name of at most 2 048 bytes'],
-  [/scan\.take\(lt \+ 2, end\)\.trim\(\)/, 'an end tag, taken and charged'],
   [/^if \(tag\.name\.startsWith\('\/'\)\) \{$/, 'a tag name, taken and charged, one character compared'],
 ];
 

@@ -30,7 +30,6 @@ const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
 /** A language tag of the plain form: letters, then subtags of letters and digits, each of 1 to 8. */
 const LANGUAGE = /^[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*$/;
 /** Patterns tested through the Scan, each on a value already taken and charged. */
-const BLANK = /^[ \t\r\n]*$/;
 const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 const RAW_SPACE = /[\t\n\r]/;
 /** A character outside printable ASCII, or one RFC 3986 allows nowhere in an address. One class: no backtracking. */
@@ -137,11 +136,21 @@ interface Tag {
   end: number;
 }
 
+/** The text after a tag: whether it is all white space, and the text itself when it is at most MAX_VALUE characters. */
+interface Text {
+  value: string | null;
+  blank: boolean;
+}
+const NO_TEXT: Text = { value: '', blank: true };
+
 /** Where comments and processing instructions were (one for a run of them). */
 const MARK: Tag = { name: '!', attributes: [], selfClosing: true, end: 0 };
 
-/** The start tag at `at` (just after `<`), or null when it does not read as one. */
-function startTag(scan: Scan, at: number): Tag | null {
+/**
+ * The start tag at `at` (just after `<`), or null when it does not read as one. Names are short (the check allows
+ * at most 1 024 bytes); white space and values are searched in steps.
+ */
+function* startTag(scan: Scan, at: number): Generator<void, Tag | null, void> {
   const n = scan.text.length;
   const space = (c: number): boolean => c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d;
   const nameEnd = (from: number, stop: (c: number) => boolean): number => scan.run(from, n, (c) => !space(c) && !stop(c));
@@ -150,21 +159,21 @@ function startTag(scan: Scan, at: number): Tag | null {
   if (name === '') return null;
   const attributes: [string, string][] = [];
   for (;;) {
-    i = scan.run(i, n, space);
+    i = yield* scan.blanks(i, n);
     const c = scan.code(i);
     if (c === 0x3e) return { name, attributes, selfClosing: false, end: i + 1 };
     if (c === 0x2f && scan.code(i + 1) === 0x3e) return { name, attributes, selfClosing: true, end: i + 2 };
     const from = i;
     i = nameEnd(i, (d) => d === 0x3d || d === 0x3e || d === 0x2f);
     const key = scan.take(from, i);
-    i = scan.run(i, n, space);
+    i = yield* scan.blanks(i, n);
     if (key === '' || scan.code(i) !== 0x3d) return null;
-    i = scan.run(i + 1, n, space);
+    i = yield* scan.blanks(i + 1, n);
     const quote = scan.code(i);
     if (quote !== 0x22 && quote !== 0x27) return null;
-    const close = scan.find(quote === 0x22 ? '"' : "'", i + 1, n);
+    const close = yield* scan.seek(quote === 0x22 ? '"' : "'", i + 1, n);
     if (close < 0) return null;
-    attributes.push([key, scan.take(i + 1, close)]);
+    attributes.push([key, yield* scan.taking(i + 1, close)]);
     i = close + 1;
   }
 }
@@ -246,7 +255,9 @@ function* read(packet: XmpPacket, wanted: ReadonlyMap<string, ReadonlySet<string
     // None of the namespaces written out in the packet: no declaration, and nothing to parse. (One written with a
     // character reference gives none either: a conservative null.)
     const n = xmp.length;
-    if (![...wanted.keys()].some((uri) => scan.find(uri, 0, n) >= 0)) return null;
+    let written = false;
+    for (const uri of wanted.keys()) if ((written = (yield* scan.seek(uri, 0, n)) >= 0)) break;
+    if (!written) return null;
     // (The packet's text is decoded once, for the check and for the reading; the check is made once a packet.)
     if (!(yield* packet.wellFormed(checkpoint))) return null;
     return yield* walk(scan, wanted, rule);
@@ -266,18 +277,18 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rul
    * needs of the text between and after them (its length, and whether it is all white space), not the text itself:
    * nothing is kept per comment or processing instruction either. Null at the end, or for something not read.
    */
-  const nextTag = function* (): Generator<void, { tag: Tag; text: string; gap?: { length: number; blank: boolean } } | null | undefined, void> {
+  const nextTag = function* (): Generator<void, { tag: Tag; text: Text; gap?: { length: number; blank: boolean } } | null | undefined, void> {
     let marked = false;
     const gap = { length: 0, blank: true };
     // The text from `from` to `to`, read through the Scan as take() would read it (its length charged), but not kept.
-    const note = (from: number, to: number): void => {
+    const note = function* (from: number, to: number): Generator<void, void, void> {
       const length = Math.max(0, to - from);
       gap.length += length;
       if (!gap.blank || length === 0) {
         scan.charge(length);
         return;
       }
-      const end = scan.spaces(from, length - 1);
+      const end = yield* scan.blanks(from, to);
       if (end < to) {
         gap.blank = false;
         scan.charge(Math.max(0, to - end - 1));
@@ -285,41 +296,46 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rul
     };
     while (i < n) {
       if (scan.due()) yield;
-      const lt = scan.find('<', i, n);
+      const lt = yield* scan.seek('<', i, n);
       if (lt < 0) break;
       if (scan.at('<!--', lt) || scan.at('<?', lt)) {
         // One mark for a run of comments and processing instructions, so that a property value split by one is
         // not read as its first part. (The packet is well-formed: each ends.) The text before the first is the
         // text after the tag before it; the text after each is kept with the mark.
-        if (marked) note(i, lt);
-        i = scan.at('<!--', lt) ? scan.find('-->', lt + 4, n) + 3 : scan.find('?>', lt + 2, n) + 2;
+        if (marked) yield* note(i, lt);
+        i = scan.at('<!--', lt) ? (yield* scan.seek('-->', lt + 4, n)) + 3 : (yield* scan.seek('?>', lt + 2, n)) + 2;
         marked = true;
         continue;
       }
       if (marked) {
-        note(i, lt);
+        yield* note(i, lt);
         i = lt;
-        return { tag: MARK, text: '', gap };
+        return { tag: MARK, text: NO_TEXT, gap };
       }
       // A CDATA section (a DOCTYPE is not well-formed here): not read.
       const c1 = scan.code(lt + 1);
       if (c1 === 0x21) return undefined;
-      const following = (from: number): string => {
-        const next = scan.find('<', from, n);
-        return scan.take(from, next < 0 ? n : next);
+      /** The text from `from` to the next tag: whether it is all white space, and itself when a value could be read from it. */
+      const following = function* (from: number): Generator<void, Text, void> {
+        const next = yield* scan.seek('<', from, n);
+        const to = next < 0 ? n : next;
+        const blank = (yield* scan.blanks(from, to)) >= to;
+        return { value: to - from > MAX_VALUE ? null : scan.take(from, to), blank };
       };
       if (c1 === 0x2f) {
-        const end = scan.find('>', lt, n);
+        // An end tag: its name (at most 1 024 bytes of ASCII name characters, by the check), then white space.
+        const end = yield* scan.seek('>', lt, n);
+        const name = scan.take(lt + 2, scan.nameEnd(lt + 2, end - lt - 3));
         i = end + 1;
-        return { tag: { name: `/${scan.take(lt + 2, end).trim()}`, attributes: [], selfClosing: false, end: end + 1 }, text: following(i) };
+        return { tag: { name: `/${name}`, attributes: [], selfClosing: false, end: end + 1 }, text: yield* following(i) };
       }
-      const tag = startTag(scan, lt + 1);
+      const tag = yield* startTag(scan, lt + 1);
       if (!tag) return undefined;
       i = tag.end;
-      return { tag, text: following(tag.end) };
+      return { tag, text: yield* following(tag.end) };
     }
-    if (marked) note(i, n);
-    return marked ? { tag: MARK, text: '', gap } : null;
+    if (marked) yield* note(i, n);
+    return marked ? { tag: MARK, text: NO_TEXT, gap } : null;
   };
 
   // The elements, with namespaces resolved in scope: one map of prefix to the stack of its bindings, a binding
@@ -368,11 +384,10 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rul
     return true;
   };
   let rdfRoots = 0;
-  const blank = (t: string): boolean => scan.fits(BLANK, t, t.length);
   /** Text in the element open at the top of the stack: white space only in RDF structure; noted in a property. */
-  const content = (t: string): boolean => {
+  const content = (t: Text): boolean => {
     const owner = stack.at(-1);
-    if (!owner || blank(t)) return true;
+    if (!owner || t.blank) return true;
     if (owner.role === 'rdf' || owner.role === 'node' || owner.role === 'resource') return false;
     if (owner.role === 'property') owner.text = true;
     return true;
@@ -538,7 +553,7 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rul
         const schema = a.uri === null || !wanted.has(a.uri) ? undefined : a.uri;
         if (!schema) continue;
         // A value as written with a raw tab or end of line: not every RDF/XML parser normalises it.
-        if (wanted.get(schema)!.has(a.local) && scan.fits(RAW_SPACE, a.value, a.value.length)) return null;
+        if (wanted.get(schema)!.has(a.local) && (a.value.length > MAX_VALUE || scan.fits(RAW_SPACE, a.value, MAX_VALUE))) return null;
         if (a.value.length > MAX_VALUE || !add(schema, a.local, yield* xmlValue(a.value, true, scan), lang)) return null;
       }
     }
@@ -548,7 +563,8 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rul
         // A plain value: the text up to the matching end tag, nothing in between, no attribute but xml:lang, and no
         // raw carriage return (not every RDF/XML parser turns it into a line feed).
         const plain = !tag.selfClosing && following?.tag.name === `/${tag.name}` && attrs.every((a) => a.uri === XML_NAMESPACE && a.local === 'lang');
-        if (!plain || text.length > MAX_VALUE || scan.index(text, '\r') >= 0 || !add(schema, el.local, yield* xmlValue(text, false, scan), lang)) return null;
+        const value = text.value;
+        if (!plain || value === null || scan.index(value, '\r') >= 0 || !add(schema, el.local, yield* xmlValue(value, false, scan), lang)) return null;
       }
     }
     if (parent?.role === 'property') parent.children += 1;

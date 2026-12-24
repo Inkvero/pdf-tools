@@ -125,6 +125,42 @@ export class Scan {
     return i;
   }
 
+  // ---- the same over input-sized stretches, in steps of at most STEP characters, the checkpoint between two steps
+  // when it is due: no single step looks at more than STEP characters, however long the stretch ----
+
+  /** Where `needle` first starts at or after `from` and ends by `to` (as find), searched in steps; -1 when nowhere. */
+  *seek(needle: string, from: number, to: number): Generator<void, number, void> {
+    const end = Math.min(to, this.text.length);
+    for (let k = from; k < end; k += STEP) {
+      // Each step reaches needle.length - 1 characters into the next, so a needle across the edge is found.
+      const found = this.find(needle, k, Math.min(end, k + STEP + needle.length - 1));
+      if (found >= 0) return found;
+      if (this.due()) yield;
+    }
+    return -1;
+  }
+
+  /** The end of the run of XML white space from `at`, reading no further than `to` (as spaces), in steps. */
+  *blanks(at: number, to: number): Generator<void, number, void> {
+    let i = at;
+    for (;;) {
+      const limit = Math.min(to, i + STEP);
+      const end = this.spaces(i, limit - i - 1);
+      if (end < limit || limit >= to) return end;
+      i = end;
+      if (this.due()) yield;
+    }
+  }
+
+  /** The text from `from` to `to` (as take), its length charged in steps. */
+  *taking(from: number, to: number): Generator<void, string, void> {
+    for (let k = from; k < to; k += STEP) {
+      this.charge(Math.min(STEP, to - k));
+      if (this.due()) yield;
+    }
+    return this.text.slice(from, Math.max(from, to));
+  }
+
   // ---- short strings already taken from the text, or capped: each operation charges their length ----
 
   /** Where `needle` first stands in `s`; -1 when nowhere. */
