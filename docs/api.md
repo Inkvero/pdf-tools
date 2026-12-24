@@ -581,7 +581,7 @@ a password (an owner password only). An encrypted file that needs a password is
 `ENCRYPTED`; there is no password option. Every page the page tree holds is stamped, also a page written directly in
 its parent's `/Kids` (it is stamped through a new version of that parent, which must itself be an object: otherwise
 `DAMAGED`, see below) and a page without a usable media box (it is given the 612 by 792 point box readers use for
-it).
+it; beside a usable `/CropBox`, where readers do not agree on its size, the page is `DAMAGED`, see below).
 
 **What is written.** For each page, a new version of the page object, with every key it has or inherits kept, except:
 
@@ -788,7 +788,7 @@ Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIM
     - `'the page tree is missing'` (as for `open`) and `'a page tree without pages'`: there is nothing to stamp;
     - `'a page that is neither an object nor in the /Kids of one'`: a page written directly in the `/Kids` of a node
       that is itself not an object, or one that cannot be found in its parent's `/Kids`;
-    - the four reasons of a page tree that readers read differently, below, each with `details.page`.
+    - the five reasons of a page tree that readers read differently, below, each with `details.page`.
   - **The catalog:** `'the catalog is not an indirect object'`, for a catalog written directly in the trailer (the
     update must write the catalog's object number).
   - **Writing:**
@@ -820,6 +820,10 @@ Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIM
     page written directly in `/Kids`, the node holding it), is of syntax readers read differently (a key that is not
     a name, a stray byte), or sits in an object stream of such syntax. Written again as this reading reads it, the
     page would show as some readers never showed it (MuPDF, for example, drops the whole dictionary).
+  - `'a page with a /CropBox but no usable /MediaBox'`: no `/MediaBox` of four numbers with an area on the page or
+    above it, and a usable `/CropBox` in force. Some readers draw such a page at the crop box and some at the default
+    612 by 792 points, and the default box written on the new version would bring in a crop box the others ignored.
+    Without a usable `/CropBox` the page is stamped at the default size.
 - `LIMIT_EXCEEDED` with `details.limit` `'maxAddedBytes'`;
 - `LIMIT_EXCEEDED` with `details.limit` `'maxObjectValues'` for a page whose merged resources would pass
   `maxObjectValues`: the new version of a page holds its resources and `/Font` copied into one object, so resources

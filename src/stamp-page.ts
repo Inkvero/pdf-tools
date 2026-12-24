@@ -59,6 +59,9 @@ export function* collectPages(reader: Reader, catalog: PdfDict, work: Work): Gen
     for (const key of INHERITED_KEYS) yield* checks.inherit(leaf, key);
     yield* checks.checkResources(leaf, i + 1);
     yield* checks.checkRegular(leaf, i + 1);
+    // Without a usable media box, readers draw the page at their default size; beside a usable crop box some take
+    // the crop box instead, and the default box the new version writes would bring in a crop box others ignored.
+    if (!boxOf(reader, inherited(reader, leaf, 'MediaBox')?.value) && boxOf(reader, inherited(reader, leaf, 'CropBox')?.value)) throw pageTreeDamaged('cropWithoutMedia', i + 1);
     if (leaf.via instanceof PdfRef) {
       // A page object met again: its paths must agree (the first was checked against its /Parent already).
       const first = seen.get(leaf.via.num);
@@ -110,6 +113,7 @@ export const PAGE_TREE_REASONS = {
   parent: 'a page whose /Parent leads to other inherited attributes than the nodes that list it',
   resources: 'a page whose /Resources is not a dictionary while a node above it has one',
   irregular: 'a page that readers read differently',
+  cropWithoutMedia: 'a page with a /CropBox but no usable /MediaBox',
 } as const;
 
 const pageTreeDamaged = (kind: keyof typeof PAGE_TREE_REASONS, page: number): PdfToolsError =>
