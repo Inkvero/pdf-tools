@@ -545,7 +545,7 @@ describe('the XMP declaration', () => {
     ['another description about an absolute URI', `${props()}<rdf:Description rdf:about="uuid:3e8c" xmlns:fx="${FACTUR_X}"><fx:Note>x</fx:Note></rdf:Description>`],
     ['an xmpMM history entry about the document, as some producers write it', props(' xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/" xmlns:stEvt="http://ns.adobe.com/xap/1.0/sType/ResourceEvent#"', (n, v) => (n === 'Version' ? `<xmpMM:History><rdf:Seq><rdf:li><rdf:Description rdf:about=""><stEvt:action>converted</stEvt:action></rdf:Description></rdf:li></rdf:Seq></xmpMM:History><fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
     ['a nested blank description', props(' xmlns:dc="http://purl.org/dc/elements/1.1/"', (n, v) => (n === 'Version' ? `<dc:relation><rdf:Description><dc:title>x</dc:title></rdf:Description></dc:relation><fx:${n}>${v}</fx:${n}>` : `<fx:${n}>${v}</fx:${n}>`))],
-    ['one property twice with one value, in two languages', props('', (n, v) => `<fx:${n}>${v}</fx:${n}><fx:${n} xml:lang="de">${v}</fx:${n}>`)],
+    ['another description about an absolute URI with a raw tab in a value', `${props()}<rdf:Description rdf:about="uuid:3e8c" xmlns:fx="${FACTUR_X}" fx:DocumentType="IN\tVOICE"/>`],
   ])('%s: the declaration is read', async (_name, description) => {
     expect((await report(xmpDoc(packetWith(description)))).eInvoice).toEqual(claim(FACTUR));
   });
@@ -594,13 +594,18 @@ describe('the XMP declaration', () => {
     ['a property with another attribute in the XML namespace', props('', (n, v) => `<fx:${n} xml:space="preserve">${v}</fx:${n}>`)],
     ['a property with a lang attribute of another namespace', props(' xmlns:o="urn:o"', (n, v) => `<fx:${n} o:lang="en">${v}</fx:${n}>`)],
     ['one property name that starts with a colon, among the others', `<rdf:Description rdf:about="" xmlns="${FACTUR_X}" xmlns:fx="${FACTUR_X}">${Object.entries(FACTUR.props).map(([n, v], i) => (i === 0 ? `<:${n}>${v}</:${n}>` : `<fx:${n}>${v}</fx:${n}>`)).join('')}</rdf:Description>`],
+    ['one property twice with one value, in two languages', props('', (n, v) => `<fx:${n}>${v}</fx:${n}><fx:${n} xml:lang="de">${v}</fx:${n}>`)],
     ['a property name that starts with a colon (not a qualified name)', `<rdf:Description rdf:about="">${Object.entries(FACTUR.props).map(([n, v]) => `<:${n} xmlns="${FACTUR_X}">${v}</:${n}>`).join('')}</rdf:Description>`],
   ])('%s: no declaration', async (_name, description) => {
     expect((await report(xmpDoc(packetWith(description)))).eInvoice).toBeNull();
   });
 
-  it('properties written as empty elements: a declaration of empty values', async () => {
-    const r = await report(xmpDoc(packetWith(props('', (n) => `<fx:${n}/>`))));
+  it('properties written as empty element tags: no declaration', async () => {
+    expect((await report(xmpDoc(packetWith(props('', (n) => `<fx:${n}/>`))))).eInvoice).toBeNull();
+  });
+
+  it('properties written as empty elements with end tags: a declaration of empty values', async () => {
+    const r = await report(xmpDoc(packetWith(props('', (n) => `<fx:${n}></fx:${n}>`))));
     expect(r.eInvoice).toEqual({ schema: 'factur-x', documentType: '', documentFileName: '', version: '', conformanceLevel: '' });
   });
 
@@ -2219,15 +2224,24 @@ describe('the e-invoice declaration is read only from the subset of XML the chec
     ['property attributes with parseType Resource', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:Other fx:a="1" rdf:parseType="Resource"/></rdf:Description>`)],
     ['parseType Resource with a datatype', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:R rdf:parseType="Resource" rdf:datatype="urn:d"><fx:x>a</fx:x></fx:R></rdf:Description>`)],
     ['property attributes with a datatype', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE</fx:DocumentType><fx:Other fx:a="1" rdf:datatype="urn:t"/></rdf:Description>`)],
+    ['the namespace written only with a character reference', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X.replace('#', '&#35;')}"><fx:DocumentType>INVOICE</fx:DocumentType></rdf:Description>`)],
+    ['a language tag written with a reference', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType xml:lang="&#101;n">INVOICE</fx:DocumentType></rdf:Description>`)],
   ])('%s: no declaration', async (_name, xmp) => {
     expect(await read(xmp)).toBeNull();
   });
 
   it.each([
-    ['a raw CR LF in a property value, a line feed', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE\r\nX</fx:DocumentType></rdf:Description>`), 'INVOICE\nX'],
-    ['a raw tab in a property value written as an attribute, a space', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}" fx:DocumentType="IN\tVOICE"/>`), 'IN VOICE'],
-    ['a raw carriage return in a property value written as an attribute, a space', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}" fx:DocumentType="IN\rVOICE"/>`), 'IN VOICE'],
-    ['a raw line feed in a property value written as an attribute, a space', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}" fx:DocumentType="IN\nVOICE"/>`), 'IN VOICE'],
+    ['a raw CR LF in a property value', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE\r\nX</fx:DocumentType></rdf:Description>`)],
+    ['a raw tab in a property value written as an attribute', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}" fx:DocumentType="IN\tVOICE"/>`)],
+    ['a raw carriage return in a property value written as an attribute', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}" fx:DocumentType="IN\rVOICE"/>`)],
+    ['a raw line feed in a property value written as an attribute', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}" fx:DocumentType="IN\nVOICE"/>`)],
+  ])('%s: no declaration (not every RDF/XML parser normalises it)', async (_name, xmp) => {
+    expect(await read(xmp)).toBeNull();
+  });
+
+  it.each([
+    ['a raw line feed in a property value', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}"><fx:DocumentType>INVOICE\nX</fx:DocumentType></rdf:Description>`), 'INVOICE\nX'],
+    ['a tab and a carriage return written as references in an attribute', packet(`<rdf:Description rdf:about="" xmlns:fx="${FACTUR_X}" fx:DocumentType="IN&#9;VO&#13;ICE"/>`), 'IN\tVO\rICE'],
   ])('%s: read as an XML parser reports it', async (_name, xmp, value) => {
     expect((await read(xmp))?.documentType).toBe(value);
   });

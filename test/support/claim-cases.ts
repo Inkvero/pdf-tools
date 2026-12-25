@@ -82,8 +82,12 @@ export const CASES: Case[] = [
   { name: 'reads a hexadecimal character reference in an element value', text: one(A, '<pdfaid:part>&#x33;</pdfaid:part><pdfaid:conformance>&#65;</pdfaid:conformance>'), expected: claim(3, 'A') },
   { name: 'gives no claim for a value holding an escaped less-than sign', text: one(A, '<pdfaid:part>2&lt;</pdfaid:part>'), expected: null },
   { name: 'gives no claim for a property name in another case', text: one(`${A} pdfaid:Part="2"`), expected: null },
-  { name: 'reads a part with a raw tab in the attribute, which XML turns into a space', text: one(`${A} pdfaid:part="\t2"`), expected: claim(2) },
-  { name: 'reads a part with a raw carriage return in the element, which XML turns into a line feed', text: one(A, '<pdfaid:part>2\r\n</pdfaid:part>'), expected: claim(2) },
+  { name: 'gives no claim for a part with a raw tab in the attribute', text: one(`${A} pdfaid:part="\t2"`), expected: null },
+  { name: 'gives no claim for a part with a raw line feed in the attribute', text: one(`${A} pdfaid:part="2\n"`), expected: null },
+  { name: 'gives no claim for a part with a raw carriage return in the attribute', text: one(`${A} pdfaid:part="2\r"`), expected: null },
+  { name: 'gives no claim for a part with a raw carriage return in the element', text: one(A, '<pdfaid:part>2\r\n</pdfaid:part>'), expected: null },
+  { name: 'reads a part with a tab written as a reference in the attribute', text: one(`${A} pdfaid:part="&#9;2"`), expected: claim(2) },
+  { name: 'reads a part with a raw line feed in the element', text: one(A, '<pdfaid:part>2\n</pdfaid:part>'), expected: claim(2) },
   { name: 'gives no claim for a value longer than the cap', text: one(A, `<pdfaid:part>2${' '.repeat(5000)}</pdfaid:part>`), expected: null },
   { name: 'gives no claim for another property of the namespace longer than the cap', text: one(`${A} pdfaid:part="2" pdfaid:amd="${'x'.repeat(4097)}"`), expected: null },
   { name: 'reads the claim beside a value of another namespace longer than the cap', text: one(`${A} pdfaid:part="2" xmlns:dc="${DC}" dc:description="${'x'.repeat(5000)}"`), expected: claim(2) },
@@ -142,8 +146,12 @@ export const CASES: Case[] = [
   { name: 'gives no claim for two different conformances', text: packet(desc(`${A} pdfaid:part="2" pdfaid:conformance="A"`) + desc(`${A} pdfaid:conformance="B"`)), expected: null },
   { name: 'gives no claim for two values that differ only in white space', text: packet(desc(`${A} pdfaid:part="2"`) + desc(`${A} pdfaid:part=" 2"`)), expected: null },
   { name: 'gives no claim for part under two prefixes of the namespace on one element (one attribute twice)', text: one(`${A} xmlns:id="${PDFAID}" pdfaid:part="2" id:part="3"`), expected: null },
-  { name: 'reads one value in two languages as one value', text: packet(desc(A, '<pdfaid:part xml:lang="en">2</pdfaid:part>') + desc(A, '<pdfaid:part xml:lang="de">2</pdfaid:part>')), expected: claim(2) },
+  { name: 'gives no claim for one value in two languages', text: packet(desc(A, '<pdfaid:part xml:lang="en">2</pdfaid:part>') + desc(A, '<pdfaid:part xml:lang="de">2</pdfaid:part>')), expected: null },
+  { name: 'gives no claim for one value with and without a language', text: one(`${A} pdfaid:part="2"`, '<pdfaid:part xml:lang="en">2</pdfaid:part>'), expected: null },
+  { name: 'reads one value twice in the language of its description', text: one(`${A} xml:lang="en" pdfaid:part="2"`, '<pdfaid:part>2</pdfaid:part>'), expected: claim(2) },
   { name: 'gives no claim for a language tag not of the plain form', text: one(A, '<pdfaid:part xml:lang="e n">2</pdfaid:part>'), expected: null },
+  { name: 'gives no claim for a language tag written with a reference', text: one(A, '<pdfaid:part xml:lang="&#101;n">2</pdfaid:part>'), expected: null },
+  { name: 'gives no claim for a namespace written only with a character reference', text: one(`xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id&#47;" pdfaid:part="2"`), expected: null },
 
   // ---- which descriptions count
   { name: 'reads a description with a non-empty rdf:about', text: packet(desc(`${A} pdfaid:part="2"`, '', 'rdf:about="uuid:6f0c1a2e-0000-4000-8000-000000000001"')), expected: claim(2) },
@@ -172,7 +180,8 @@ export const CASES: Case[] = [
   { name: 'gives no claim for a property element with rdf:parseType Resource', text: one(A, '<pdfaid:part rdf:parseType="Resource"><rdf:value>2</rdf:value></pdfaid:part>'), expected: null },
   { name: 'gives no claim for a property element with rdf:datatype', text: one(A, `<pdfaid:part rdf:datatype="http://www.w3.org/2001/XMLSchema#integer">2</pdfaid:part>`), expected: null },
   { name: 'gives no claim for an empty part element', text: one(A, '<pdfaid:part/>'), expected: null },
-  { name: 'reads an empty conformance element as none', text: one(`${A} pdfaid:part="2"`, '<pdfaid:conformance/>'), expected: claim(2) },
+  { name: 'gives no claim for an empty conformance element tag', text: one(`${A} pdfaid:part="2"`, '<pdfaid:conformance/>'), expected: null },
+  { name: 'reads an empty conformance element with an end tag as none', text: one(`${A} pdfaid:part="2"`, '<pdfaid:conformance></pdfaid:conformance>'), expected: claim(2) },
   { name: 'gives no claim when xml:base is set', text: one(`${A} xml:base="http://example.com/" pdfaid:part="2"`), expected: null },
 
   // ---- the packet as a whole
