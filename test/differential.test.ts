@@ -69,6 +69,14 @@ function countFromQpdf(json: { qpdf: [unknown, Record<string, Json>] }): ActiveC
     }
     return v;
   };
+  /** A link address by the four rules: a string (qpdf writes `u:` text or `b:` hex), directly or through one reference. */
+  const ordinaryAddress = (value: Json | undefined): boolean => {
+    let v: Json = value ?? null;
+    if (isRef(v)) v = valueOf(objects[`obj:${v}`] ?? null);
+    if (typeof v !== 'string' || /^\d+ \d+ R$/.test(v)) return false;
+    const b = v.startsWith('b:') ? Buffer.from(v.slice(2), 'hex') : v.startsWith('u:') ? Buffer.from(v.slice(2), 'utf8') : null;
+    return b !== null && b.length <= 2048 && b.every((c) => c >= 0x21 && c <= 0x7e) && /^(https?:\/\/|mailto:)/i.test(b.toString('latin1'));
+  };
   const counts = zero();
   const ACTIVE = ['/JavaScript', '/Launch', '/URI', '/SubmitForm', '/ImportData', '/GoToR', '/GoToE', '/Sound', '/Movie', '/Rendition', '/RichMediaExecute', '/GoTo3DView'];
   /** An action counts when its type is active, it has a script, or its /Next chain holds one that is. */
@@ -90,7 +98,10 @@ function countFromQpdf(json: { qpdf: [unknown, Record<string, Json>] }): ActiveC
     const type = resolve(d['/Type'] ?? null);
     if (s === '/JavaScript' || '/JS' in d) counts.javascript += 1;
     if (s === '/Launch') counts.launch += 1;
-    if (s === '/URI') counts.uri += 1;
+    if (s === '/URI') {
+      counts.uri += 1;
+      if (!ordinaryAddress(d['/URI'])) counts.uriOther += 1;
+    }
     if (s === '/SubmitForm') counts.submitForm += 1;
     if (s === '/ImportData') counts.importData += 1;
     if (s === '/GoToR') counts.goToRemote += 1;

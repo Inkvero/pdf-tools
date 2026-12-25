@@ -8,7 +8,7 @@ import type { ActiveCounts, ActiveKind, Inspection } from '../../src/index.ts';
 import { escapeName, type DocParts, type PdfObject } from './build.ts';
 
 export const KINDS: ActiveKind[] = [
-  'javascript', 'launch', 'uri', 'submitForm', 'importData', 'embeddedFile', 'xfa', 'richMedia', 'openAction',
+  'javascript', 'launch', 'uri', 'uriOther', 'submitForm', 'importData', 'embeddedFile', 'xfa', 'richMedia', 'openAction',
   'additionalActions', 'goToRemote', 'goToEmbedded', 'media', 'threeD', 'unresolved',
 ];
 
@@ -152,6 +152,14 @@ export const CASES: KindCase[] = [
     counts: { additionalActions: 1, uri: 1 },
     object: (n) => `<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] ${n('AA')} << /U << /S /URI /URI {{https://secret.example.invalid/aa}} >> >> >>`,
     refer: { page: '/Annots [9 0 R]' },
+  },
+  {
+    kind: 'uriOther',
+    counts: { uri: 1, uriOther: 1 },
+    object: (n) => action(n, 'URI', '/URI {{file://SECRET-host/share/x.exe}}'),
+    refer: { page: link('9 0 R') },
+    typeKey: 'S',
+    typeName: 'URI',
   },
 ];
 
