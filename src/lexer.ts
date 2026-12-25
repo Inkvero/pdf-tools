@@ -913,6 +913,9 @@ function gbkHeld(b: Uint8Array, from: number, to: number, held: number): number 
 }
 
 /** A parser over one buffer: the file, or the decompressed data of an object stream. */
+/** The most items a reused list of the lexer keeps room for between two values (see Lexer.lists). */
+const KEPT_LIST = 4096;
+
 export class Lexer {
   /** Whether a reference with a generation other than 0 was read (the description compares generations only then). */
   generations = false;
@@ -930,7 +933,8 @@ export class Lexer {
    * One reused list per nesting level for the items of an array read in steps, and one for the entries of an open
    * dictionary: a value is read into its level's list and copied at its close into a list of exactly its items, so
    * that no array the reader keeps has room to spare. A list is taken from its level while in use (another value at
-   * that level, meanwhile, gets a new one). (An array read at once is grown on its own and copied the same way.)
+   * that level, meanwhile, gets a new one). A list that grew past KEPT_LIST items is not kept, so that what the
+   * lexer holds between values stays small. (An array read at once is grown on its own and copied the same way.)
    */
   private readonly lists: (PdfValue[] | undefined)[] = [];
   private readonly entryLists: ([string, PdfValue][] | undefined)[] = [];
@@ -1684,7 +1688,7 @@ export class Lexer {
 
   /** The reused list given back to its level, once the dictionary is read or its reading stopped. */
   private releaseEntries(d: OpenDict): void {
-    this.entryLists[this.depth] = d.list;
+    if (d.list.length <= KEPT_LIST) this.entryLists[this.depth] = d.list;
   }
 
   /** A dictionary whose entries are read, at its `>>` (or the end of the data): the dictionary, with its stream data if a stream follows. */
@@ -1798,7 +1802,7 @@ export class Lexer {
       }
       return this.arrayEnd(list.slice(0, n));
     } finally {
-      this.lists[this.depth] = list;
+      if (list.length <= KEPT_LIST) this.lists[this.depth] = list;
       this.depth -= 1;
     }
   }
