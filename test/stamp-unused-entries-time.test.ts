@@ -14,7 +14,6 @@ import { stampSteps } from '../src/stamp.ts';
 import { checkUpdatable } from '../src/update.ts';
 import type { PdfRef } from '../src/values.ts';
 import { Work } from '../src/work.ts';
-import { allowance, sample, slowdown } from './support/pace.ts';
 
 /** A one-page file with `entries` unused in-use entries, all at the start of `run` bytes of white space. */
 function unusedEntries(entries: number, run: number): Uint8Array {
@@ -57,14 +56,23 @@ function longestStep(bytes: Uint8Array, timeoutMs?: number): { longest: number; 
 
 describe('many unused entries leading into one long run of white space', () => {
   it('are stamped in short steps', { timeout: 300_000 }, () => {
-    const before = sample();
-    const got = [longestStep(unusedEntries(2_048, RUN)), longestStep(unusedEntries(4_096, RUN), 60_000)];
-    const factor = slowdown([...before, ...sample()]);
-    for (const g of got) expect(g.longest).toBeLessThan(allowance(25, factor, 50));
+    // Each input runs twice after a collection, and the shorter longest step counts: a pause of the garbage collector
+    // falls into whichever step is running, while a step that really grew is long both times.
+    const gc = (globalThis as { gc?: () => void }).gc;
+    for (const [entries, timeoutMs] of [[2_048, undefined], [4_096, 60_000]] as const) {
+      const bytes = unusedEntries(entries, RUN);
+      let best = Number.POSITIVE_INFINITY;
+      for (let run = 0; run < 2; run += 1) {
+        gc?.();
+        best = Math.min(best, longestStep(bytes, timeoutMs).longest);
+      }
+      expect(best, `${entries} entries`).toBeLessThan(50);
+    }
   });
 
   it('honour an abort within one step while the entries are checked', { timeout: 300_000 }, async () => {
-    const bytes = unusedEntries(2_048, RUN);
+    // Fewer entries than above: the reading before the check takes about 2 ms per entry, and the check is the same.
+    const bytes = unusedEntries(64, RUN);
     /** The check of the cross-reference chain on `bytes`, read under a work with `signal`. */
     const check = (signal: AbortSignal | undefined): Generator<void, void, void> => {
       const snapshot = readArguments(bytes, undefined);

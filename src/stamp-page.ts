@@ -624,7 +624,7 @@ export function* walkContents(reader: Reader, page: StampPage, pageNumber: numbe
  */
 export const INLINE_IMAGE = 'page contents with an inline image';
 
-/** The `details.reason` of page contents that some reader would split into other operators, or end elsewhere. */
+/** The `details.reason` of page contents that some reader would split into other operators. */
 export const READ_DIFFERENTLY = 'page contents that readers read differently';
 
 /** The longest word every reader reads as one (pdf.js stops at a longer one). */
