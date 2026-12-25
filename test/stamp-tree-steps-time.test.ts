@@ -115,15 +115,22 @@ function deepNullResources(depth: number, n: number): Uint8Array {
   return buildPdf({ objects });
 }
 
-/** A comb of `n` nodes: node k holds page k and node k + 1; every page has /Resources null, no node has /Resources. */
-function combNullResources(n: number): Uint8Array {
+/**
+ * A comb of `n` nodes: node k holds page k and node k + 1; every page has /Resources null, no node has /Resources.
+ * With `outside`, each page's /Parent names one node outside the tree with the root's /MediaBox, so the /Parent chain
+ * is one link and the page is stamped; without it, each names the node that lists it, and a page more than 255 links
+ * below the root's /MediaBox is refused.
+ */
+function combNullResources(n: number, outside: boolean): Uint8Array {
   const objects: PdfObject[] = [{ num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' }];
+  const other = 2 + 2 * n;
+  if (outside) objects.push({ num: other, body: '<< /Type /Pages /MediaBox [0 0 300 200] >>' });
   for (let k = 0; k < n; k += 1) {
     const node = 2 + 2 * k;
     const next = k < n - 1 ? ` ${node + 2} 0 R` : '';
     objects.push(
       { num: node, body: `<< /Type /Pages${k > 0 ? ` /Parent ${node - 2} 0 R` : ' /MediaBox [0 0 300 200]'} /Count ${n - k} /Kids [${node + 1} 0 R${next}] >>` },
-      { num: node + 1, body: `<< /Type /Page /Parent ${node} 0 R /Resources null >>` },
+      { num: node + 1, body: `<< /Type /Page /Parent ${outside ? other : node} 0 R /Resources null >>` },
     );
   }
   return buildPdf({ objects });
@@ -154,11 +161,18 @@ function manyEmptyStreams(n: number): Uint8Array {
   return buildPdf({ objects });
 }
 
-/** One page under a chain of `depth` /Pages nodes, no /Rotate anywhere: the look-up of the nearest /Rotate key walks it. */
-function deepChain(depth: number): Uint8Array {
+/**
+ * One page under a chain of `depth` /Pages nodes: the look-up of the nearest /Rotate key walks it. With `outside`, the
+ * only /Rotate is on the root, and the page's /Parent names one node outside the tree with the same /Rotate (the
+ * /Parent chain one link, the page stamped); without it, there is no /Rotate anywhere and the page's /Parent names
+ * the node that lists it (a chain past 255 links with /CropBox and /Rotate not found: refused).
+ */
+function deepChain(depth: number, outside: boolean): Uint8Array {
   const objects: PdfObject[] = [{ num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' }];
-  for (let k = 2; k < depth + 2; k += 1) objects.push({ num: k, body: `<</Type/Pages/Kids[${k + 1} 0 R]${k > 2 ? `/Parent ${k - 1} 0 R` : ''}/Count 1>>` });
-  objects.push({ num: depth + 2, body: `<< /Type /Page /Parent ${depth + 1} 0 R /MediaBox [0 0 300 200] /Resources << >> /Contents ${depth + 3} 0 R >>` }, { num: depth + 3, dict: '', stream: '0 0 1 rg 100 100 50 50 re f' });
+  for (let k = 2; k < depth + 2; k += 1) objects.push({ num: k, body: `<</Type/Pages/Kids[${k + 1} 0 R]${k > 2 ? `/Parent ${k - 1} 0 R` : outside ? '/Rotate 0' : ''}/Count 1>>` });
+  const other = depth + 4;
+  if (outside) objects.push({ num: other, body: '<< /Type /Pages /Rotate 0 >>' });
+  objects.push({ num: depth + 2, body: `<< /Type /Page /Parent ${outside ? other : depth + 1} 0 R /MediaBox [0 0 300 200] /Resources << >> /Contents ${depth + 3} 0 R >>` }, { num: depth + 3, dict: '', stream: '0 0 1 rg 100 100 50 50 re f' });
   return buildPdf({ objects });
 }
 
@@ -169,10 +183,12 @@ describe('the page-tree and contents checks of a stamp', () => {
       ['one page reached 10,000 times through 10 nodes with equal /Resources of 50,000 values', equalResources(10, 1_000, 50_000)],
       ['3,000 pages whose /Parent names a node with an equal /Resources of 50,000 values', parentOtherNode(3_000, 50_000)],
       ['10,000 pages with /Resources null under a chain of 20,000 nodes', deepNullResources(20_000, 10_000)],
-      ['a comb of 5,000 pages with /Resources null', combNullResources(5_000)],
+      ['a comb of 5,000 pages with /Resources null, their /Parent outside', combNullResources(5_000, true)],
       ['10,000 direct pages after 40,000 other /Kids entries', directPagesLongKids(40_000, 10_000)],
       ['one page with 95,000 empty content streams', manyEmptyStreams(95_000)],
-      ['one page under a chain of 200,000 /Pages nodes without /Rotate', deepChain(200_000)],
+      ['one page under a chain of 200,000 /Pages nodes, /Rotate on the root only, its /Parent outside', deepChain(200_000, true)],
+      ['a comb of 5,000 pages with /Resources null, refused past 255 /Parent links', combNullResources(5_000, false)],
+      ['one page under a chain of 200,000 /Pages nodes without /Rotate, refused past 255 /Parent links', deepChain(200_000, false)],
     ];
     // Each input runs twice after a collection, and the shorter longest step counts: a pause of the garbage collector
     // (10 to 20 ms on these heaps) falls into whichever step is running, while a step that really grew is long both times.
@@ -198,9 +214,9 @@ describe('the page-tree and contents checks of a stamp', () => {
     // pages, each stamped, would have more values than maxObjectValues.
     const limits: Record<number, string> = { 2: 'maxAddedBytes', 5: 'maxObjectValues' };
     // A page whose /Parent chain goes on past 255 links while one of the inherited keys is still not found along it is
-    // refused, the chain not followed further: the deep tree and the comb (their /MediaBox on the root, more than 255
-    // links up from the deepest pages) and the 200,000-node chain (no /CropBox or /Rotate anywhere).
-    const parent: Record<number, number> = { 3: 1, 4: 256, 7: 1 };
+    // refused, the chain not followed further: the deep tree and the second comb (their /MediaBox on the root, more
+    // than 255 links up from the deepest pages) and the second 200,000-node chain (no /CropBox or /Rotate anywhere).
+    const parent: Record<number, number> = { 3: 1, 8: 256, 9: 1 };
     longest.forEach((l, i) => {
       if (limits[i]) expect(l.error, inputs[i][0]).toMatchObject({ code: 'LIMIT_EXCEEDED', details: { limit: limits[i] } });
       else if (parent[i]) expect(l.error, inputs[i][0]).toMatchObject({ code: 'DAMAGED', details: { reason: PAGE_TREE_REASONS.parent, page: parent[i] } });
