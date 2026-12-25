@@ -584,36 +584,61 @@ The inspection never holds text from the file.
 
 ### The PDF/A claim
 
-`pdfa` is read from the XMP packet as an RDF reading gives it, with the reading of the e-invoice declaration (see
+`pdfa` is read from the XMP packet as an RDF reading gives it, by the same reading as the e-invoice declaration (see
 [`EInvoiceClaim`](#einvoiceclaim)); `merge()` reads the PDF/UA claim it names in `report.inputs[i].claims` the same
-way. A claim is read only when all of these hold, and otherwise `pdfa` is `null`:
+way. **A claim is read only from packets of the usual XMP form; any other packet gives `null`.** The usual form is
+the one XMP writers produce, and inside it the claim is the one a full RDF/XML reading of the packet gives. A packet
+is of the usual form when all of these hold:
 
-1. the packet is UTF-8 text (a byte order mark allowed), or UTF-16 after a byte order mark (`FE FF` or `FF FE`; its
-   XML declaration may then name UTF-16), and well-formed XML by the check of embedded XML files, with no CDATA
-   section and no unbound prefix, in the RDF/XML shape described for the e-invoice declaration, except that comments
-   and processing instructions between the elements inside `rdf:RDF` are skipped (one inside a property value still
-   gives no value);
-2. `part` and `conformance` (for PDF/UA: `part`) are in the identification namespace
-   (`http://www.aiim.org/pdfa/ns/id/`; PDF/UA: `http://www.aiim.org/pdfua/ns/id/`) by the binding in scope, in one
-   of two forms only: as an attribute of an `rdf:Description` (or a container or a typed node) whose `rdf:about` is
-   empty or an absolute address (a relative `rdf:about`, `rdf:ID`, `rdf:nodeID` and `xml:base` give no claim), or
-   as its child element with a plain text value. Such a name outside the two forms, where the statement could be
-   about the document, gives no claim: among the attributes of a property element with `rdf:resource`, on
-   `rdf:RDF`, or outside `rdf:RDF`. Statements about an unnamed node (a description without `rdf:about`, a property
-   of `rdf:parseType="Resource"`, the attributes of a property element without `rdf:resource`) are not read: such a
-   node has no name, and the document is only ever the subject a name gives (`rdf:about` empty or an address), so
-   nothing makes an unnamed node the document. The packet may have more than one
-   `rdf:RDF`, and all of them are read, but an `rdf:RDF` inside another one's content gives no claim, and `rdf:RDF`
-   takes no attribute but namespace bindings and `xml:lang`;
-3. each property has one value in the whole packet: two different values, in one `rdf:RDF` or in two, give no claim;
-4. the part is one digit from 1 to 4 (PDF/UA: 1 to 9), the conformance empty or one of A, B, U, F, E in either
-   case, white space around a value dropped;
-5. every value is at most 4 096 characters as written; the reading checks the time limit and the abort as it goes.
+1. **Well-formed XML.** The packet is well-formed by the check of embedded XML files (which reads no DTD; see
+   `XmlCheck`), in UTF-8 (a byte order mark allowed) or, for the PDF/A and PDF/UA claims, in UTF-16 after a byte
+   order mark (`FE FF` or `FF FE`; its XML declaration may then name UTF-16). Outside the root there are only
+   comments, processing instructions and white space.
+2. **The root.** The root is `x:xmpmeta` or `x:xapmeta` (namespace `adobe:ns:meta/`, attributes only namespace
+   bindings and attributes in that namespace), holding 1 to 8 `rdf:RDF` elements side by side with only white space,
+   comments and processing instructions between them; or the root is one `rdf:RDF`. The statements of all of them
+   are read together.
+3. **`rdf:RDF`** has no attribute but namespace bindings, and holds only top-level `rdf:Description` elements and
+   white space. No comment, processing instruction or CDATA section stands anywhere inside an `rdf:RDF`.
+4. **A top-level `rdf:Description`** has `rdf:about` empty or an absolute address. Besides it, it has only namespace
+   bindings, `xml:lang`, and property attributes: qualified, not in the RDF namespace, and with no prefix beginning
+   with `xml` in any case. It holds property elements. There is no `xml:base`, `rdf:ID` or `rdf:nodeID` anywhere.
+5. **A property element** is qualified and not in the RDF namespace (except `rdf:li` in a container and `rdf:value`
+   in a struct). Its attributes are namespace bindings, `xml:lang`, and one of `rdf:parseType="Resource"` or
+   `rdf:resource`, and it is one of:
+   - a plain value: text only, or empty;
+   - an address: `rdf:resource` and no content at all, not even white space;
+   - a struct: `rdf:parseType="Resource"` holding property elements, or one `rdf:Description` child (attributes as
+     in rule 4; with `rdf:about` empty or an absolute address, or without it);
+   - an array: one `rdf:Bag`, `rdf:Seq` or `rdf:Alt` child with namespace bindings only, holding only `rdf:li`
+     property elements, each of which may hold one `rdf:Description` as a struct does;
+   - an empty element with property attributes and nothing else: no attribute in the RDF namespace, no content at
+     all, not even white space, the attributes as in rule 4.
 
-So a declaration inside a comment, a processing instruction, a CDATA section or text, or under a prefix bound to
-another namespace, is no claim, and a packet that is not well-formed gives none. Unlike the e-invoice declaration,
-a description about another resource (a non-empty absolute `rdf:about`) counts, and a second `rdf:RDF` does not make the
-claim `null`: generators write the PDF/A claim in the first `rdf:RDF` and an extension schema in a second one.
+   At most 32 property levels.
+6. **Where a claim stands.** `part` and `conformance` (for PDF/UA: `part`) are read only in the identification
+   namespace (`http://www.aiim.org/pdfa/ns/id/`; PDF/UA: `http://www.aiim.org/pdfua/ns/id/`), by the binding in
+   scope, as an attribute of a top-level `rdf:Description` or as its child element with a plain value. A property of
+   that namespace anywhere else (in a nested description, a struct, an array, among the attributes of a property
+   element, as an address or a struct itself) gives no claim. Each of the three readings (PDF/A, PDF/UA, e-invoice)
+   applies this rule to its own namespaces.
+7. **The values.** Each property has one value in the whole packet: two different values, in one `rdf:RDF` or in
+   two, give no claim (one value in two languages is one value). The part is one digit from 1 to 4 (PDF/UA: 1 to 9),
+   the conformance empty or one of A, B, U, F, E in either case, white space around a value dropped. The subject is
+   any `rdf:about`.
+
+Limits, also part of the form: at most 8 `rdf:RDF` elements; at most 32 property levels; every value at most 4 096
+characters as written (a value: a property value in the namespaces read, or the value of `rdf:about`,
+`rdf:resource` or `rdf:datatype`, counted as written; namespace names too);
+`rdf:about` and `rdf:resource` in printable ASCII without a space or any of `<` `>` `"` `{` `}` `|` `\` `^` and a
+backquote; language tags of at most 64 characters, a first subtag of 1 to 8 letters and further subtags of 1 to 8
+letters or digits; and the reading's work budget. The reading checks the time limit and the abort as it goes.
+
+So a declaration inside a comment, a processing instruction, a CDATA section or text, under a prefix bound to
+another namespace or one beginning with `xml`, in a packet with a comment inside `rdf:RDF`, or in any form outside
+the usual one, is no claim, and a packet that is not well-formed gives none. Values are the text as an XML parser
+reports it: the five predefined entities and character references decoded, ends of line turned into line feeds,
+and in attributes white space turned into spaces.
 
 ## `Metadata`
 
@@ -637,45 +662,23 @@ The properties of an invoice extension schema in the XMP packet. Declared, not v
 | `version` | `string \| null`: `Version` |
 | `conformanceLevel` | `string \| null`: `ConformanceLevel`, the profile, for example `'EN 16931'`, `'BASIC'` or `'XRECHNUNG'` |
 
-The properties are read as an RDF reading gives them to the document: those of every node element about the
-document (an `rdf:Description` or a typed node, wherever it stands, with `rdf:about=""`; the rdf namespace recognised
-by its URI, under any prefix; no `rdf:ID` or `rdf:nodeID`), written as its attributes or as its child elements with
-a plain text value (no child elements or comments, no attribute but `xml:lang`). A description without `rdf:about`
-is a blank node, not the document. Prefixes are resolved in scope: a binding on the element or one of its ancestors.
-A property nested in the value of another property, or one about another resource, is not the document's. The
-namespaces are compared exactly (a namespace in another case is another namespace). Values are the text as an XML
-parser reports it: the five predefined entities and character references decoded, white space kept (not trimmed).
-Order-X (`urn:factur-x:pdfa:CrossIndustryDocument:1p0#`) declares an order, not an invoice, and is not read.
+The properties are read by the reading of [the PDF/A claim](#the-pdfa-claim): **a claim is read only from packets
+of the usual XMP form; any other packet gives `null`.** The packet must be UTF-8 (a byte order mark allowed). The
+properties count only as attributes of a top-level `rdf:Description` with `rdf:about=""`, or as its child elements
+with a plain text value, in any of the packet's `rdf:RDF` elements; a property of the three namespaces anywhere else
+gives `null`, and a description about another resource does not count. Prefixes are resolved in scope: a binding
+on the element or one of its ancestors. The namespaces are compared exactly (a namespace in another case is another
+namespace). Values are the text as an XML parser reports it: the five predefined entities and character references
+decoded, white space kept (not trimmed). Order-X (`urn:factur-x:pdfa:CrossIndustryDocument:1p0#`) declares an
+order, not an invoice, and is not read.
 
-`eInvoice` is `null` when the packet declares no invoice, and also when it does not say one thing for sure:
-properties in more than one of the namespaces; a property with two values, or one value in two languages; an
-`xml:base` anywhere; a subject (`rdf:about`) that is neither empty nor an absolute URI (white space, or a relative
-reference, may name the document); a packet that is not well-formed XML (the check of embedded XML files, which
-reads no DTD) or that holds a CDATA section, an unbound prefix, a name that starts with a colon, or more than one
-`rdf:RDF`; or a property element that is not a plain text value. It is also `null` for a packet outside the subset of XML the check of embedded XML files accepts (read on the
-packet's own bytes: UTF-8 only, names in ASCII, namespaces checked on every element; see `XmlCheck`), for a packet
-with a comment or processing instruction inside `rdf:RDF`, and for any packet outside the shape of RDF/XML
-producers write: node elements (`rdf:Description`, `rdf:Bag`, `rdf:Seq`, `rdf:Alt` or a typed node) with
-`rdf:about`; property elements with `rdf:resource`, `rdf:datatype` or `rdf:parseType="Resource"`, `rdf:li` only in a
-container, at most one node element in a property; nothing else in the RDF namespace (`rdf:ID`, `rdf:nodeID`,
-`rdf:bagID`, `rdf:aboutEach`, `rdf:li` as an attribute, `rdf:parseType="Literal"`), and no unqualified attribute.
-It is also `null` for a packet that is not namespace-well-formed (a name that is not a qualified name, an
-undeclared prefix, the prefixes `xml` and `xmlns` or their namespaces bound otherwise, a prefix bound to no
-namespace, two attributes with one expanded name), and for any packet outside the RDF/XML content model: text other
-than white space in `rdf:RDF` or a node element, and a property element holding more than one of text, a node
-element, `rdf:resource`, or property elements with `rdf:parseType="Resource"`. These cases were checked against
-lxml 6.2.1, expat 2.7.4, rdflib 7.6.0 and pyoxigraph 0.5.13 on generated packets, also packets they reject: for every packet the
-library reports a declaration for that a parser accepted, that parser gave the document exactly those values. A
-value is given only for packets in this subset (also: language tags anywhere in the packet of at most 64 characters, a first subtag of 1 to 8 letters and further subtags of 1 to 8 letters or digits; property values used for the declaration written without a raw carriage return, and as attributes without a raw tab or end of line; every value the reading decodes (a namespace name, `rdf:about`, `rdf:resource`, `rdf:datatype`, a property of the declaration) of at most 4 096 characters as written; inside `rdf:RDF`:
-`rdf:about`, `rdf:resource` and `rdf:datatype` in printable ASCII without a space or any of
-`<` `>` `"` `{` `}` `|` `\` `^` and a backquote, no element without a namespace, no unqualified attribute, and
-property attributes only on an empty property element): one outside it gives `null`, even where a parser reads
-it. A parser may still refuse a packet in the subset for reasons outside it (its own limits, or a stricter grammar
-of addresses or language tags).
+`eInvoice` is `null` when the packet declares no invoice, when it is not of the usual form, and when it does not say
+one thing for sure: properties in more than one of the namespaces, or a property with two different values.
 
 Some generators write the invoice declaration in a second `rdf:RDF` beside a first one that holds other metadata.
-Readers that take only the first `rdf:RDF` of a packet (pdf.js, pypdf and pikepdf do) see no declaration there;
-exiftool reads it. Because readers disagree, the library reports `null` for such a packet.
+Every `rdf:RDF` of the root is read, so such a packet gives its declaration. (Earlier versions gave `null` for such a
+packet; readers that take only the first `rdf:RDF` of a packet, as pdf.js, pypdf and pikepdf do, see no declaration
+there.)
 
 ## `EmbeddedFiles`
 

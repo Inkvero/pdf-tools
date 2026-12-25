@@ -316,7 +316,9 @@ may refuse a document the check accepts. No schema is applied. A malformed docum
 ### E-invoices
 
 `readMetadata().eInvoice` is what the XMP metadata declares about an embedded e-invoice in the Factur-X or ZUGFeRD
-extension schema (XRechnung included, in the Factur-X schema); like `pdfa`, it is declared, not validated.
+extension schema (XRechnung included, in the Factur-X schema); like `pdfa`, it is declared, not validated. Both are
+read from the structure of the packet: a claim is read only from packets of the usual XMP form; any other packet gives
+`null` ([docs/api.md](docs/api.md#the-pdfa-claim) states the form).
 
 ### Example: accepting an e-invoice
 
@@ -441,7 +443,8 @@ that has it, so a file whose last trailer drops `/Encrypt` is still read, and re
 
 - **It does not render.** It reads page contents only in `readPageImage`, within fixed caps, and it never decodes images or fonts, so it does not find malformed images or
   fonts made to attack a viewer's decoders.
-- **It does not validate PDF/A.** `pdfa` is what the file claims in its XMP metadata. Use veraPDF to validate.
+- **It does not validate PDF/A.** `pdfa` is what the file claims in its XMP metadata (a claim is read only from
+  packets of the usual XMP form; any other packet gives `null`). Use veraPDF to validate.
 - **It does not check signatures** (planned).
 - **It looks inside embedded files only to measure them and check XML.** An embedded file is counted, described and
   decoded to measure its size; an XML file is checked for well-formedness. Nothing else inside an embedded file is
