@@ -61,7 +61,7 @@ the file it makes in memory, and changes none of its inputs.
 - *Parser differences remain possible, in two narrow places.* Odd syntax is read as pdf.js reads it, both ways where pdf.js and qpdf differ, and an object pdf.js gives up on counts as `unresolved`. A header with comments between its tokens is read forwards (in the sequence of objects and at cross-reference offsets); wherever it stands, every number it may define is a candidate and it counts as `unresolved` ([docs/syntax.md](docs/syntax.md#object-headers)). What remains: a value that two parsers both accept but read differently.
 - *Spelled-out headers in uncompressed text count as unresolved.* A document whose visible text contains an object header spelled out (`1 0 obj`), stored uncompressed, is reported as `unresolved`. On 238 files (the 98 of the next item, with such text planted in every generated document, and qpdf's `--qdf` and uncompressed rewrites of 70 of them) this was the only cause of an `unresolved` count in an undamaged file (18 of 238, all rewrites; no header had more than one reading). The same 18, and nothing else, account for every count in the damage classes of the rewrites, except the cut-off tail, where the cut last object (often the cross-reference stream) is unreadable in 97 more; pdf.js opens none of those 115; in compressed data the measured rate is about 3·10⁻⁴ false counts per MB.
 - *Cut-off files are refused or count as unresolved.* On 98 files (output of Typst including PDF/A, macOS Quartz, LibreOffice, Ghostscript including PDF/A, pdf-lib, qpdf's rewrites of them: linearised, with object streams, encrypted with an empty user password; and a few dozen real-world documents), none was refused or counted anything as unresolved undamaged, nor with a wrong `startxref` (3 late, 2 early, past the end), 18 bytes inserted after the first object, a mail header, garbage after the end, or with the Info dictionary, a font, the outlines, the metadata, the structure tree or an annotation appearance deleted. With the last 1 % cut off, 19 of 98 were refused (no catalog left, or an object stream cut) and 34 counted the cut object as unresolved; of those 53, pdf.js opened 5.
-- *Time and memory have a floor.* Under the default limits the worst of the hostile test files took 1.27 s (1.54 s for the largest embedded XML the check reads) and about [MEASURE rss, was 460 MB] more memory (peak of two inspections in one process, Node [MEASURE Node version]), the longest step among those files (scanning a 19 MB string) kept the event loop for 131 ms, and an abort at 200 ms took effect at most 4 ms after `abort()` ran in every file still running then (see below). Typical files cost far less: opening one takes about 11 to 19 % longer than in 0.1.0 without embedded files (median and total over the published files without any; 20 to 28 % for files of 10 000 to 40 000 generated objects) and about 30 to 40 % longer for a published e-invoice (median and total; the slowest tenth 50 to 70 % or more). Timings compare the two versions in one process, alternating which runs first, and take the median of 21 runs of each file (7 for files with embedded files), with a load average of 3 to 5 from other work; they vary by several per cent with the machine and its load, which the ranges cover. Run inspections in a child process with its own heap limit for hard isolation ([docs/server.md](docs/server.md)); a worker thread with `resourceLimits` keeps the main thread free but, as measured there, does not reliably contain memory exhaustion.
+- *Time and memory have a floor.* Under the default limits the worst of the hostile test files took 1.27 s (1.54 s for the largest embedded XML the check reads) and about 510 MB more resident memory (peak of two inspections in one process, Node 26.13.1), the longest step among those files (scanning a 19 MB string) kept the event loop for 131 ms, and an abort at 200 ms took effect at most 4 ms after `abort()` ran in every file still running then (see below). Typical files cost far less: opening one takes about 11 to 19 % longer than in 0.1.0 without embedded files (median and total over the published files without any; 20 to 28 % for files of 10 000 to 40 000 generated objects) and about 30 to 40 % longer for a published e-invoice (median and total; the slowest tenth 50 to 70 % or more). Timings compare the two versions in one process, alternating which runs first, and take the median of 21 runs of each file (7 for files with embedded files), with a load average of 3 to 5 from other work; they vary by several per cent with the machine and its load, which the ranges cover. Run inspections in a child process with its own heap limit for hard isolation ([docs/server.md](docs/server.md)); a worker thread with `resourceLimits` keeps the main thread free but, as measured there, does not reliably contain memory exhaustion.
 - *Counts are not verdicts.* A `uri` count is often an ordinary link (`uriOther` counts the links whose address is not
   an ordinary web or mail link, but an ordinary address may still lead anywhere); a `javascript` count may be harmless. A file with no active content can still be unpleasant to read.
 - *Certificate-encrypted files are not read* (`UNSUPPORTED_SECURITY`).
@@ -183,10 +183,10 @@ narrow; everything else is refused. What it reads, what it refuses and what it w
   entries took steps of at most 20 ms (Node 26, an Apple-silicon machine). Reading such an input has longer
   steps (see *Running out of time or memory* above).
 - **Memory.** Besides the inputs the caller holds, a merge needs:
-  - **the input being added**: it is read as `open` reads it, which peaks at about [MEASURE heap, was 1.6 to 2 KB] per object of the
+  - **the input being added**: it is read as `open` reads it, which peaks at about 0.8 to 1.5 KB of heap per object of the
     input, and copied, which adds a few hundred bytes per object. An input of 249,990 small objects (16.4 MB, at
-    the default `maxObjects` of 250,000) peaks at about [MEASURE rss, was 500 MB] for `open()` alone and [MEASURE rss, was 650 to 680 MB] for one
-    merger `add`, measured on Node [MEASURE Node version] on an Apple-silicon machine. This is let go when the add ends; only one input
+    the default `maxObjects` of 250,000) peaks at about 330 to 360 MB of resident memory for `open()` alone and 490 to 560 MB for one
+    merger `add`, measured on Node 26.13.1 on an Apple-silicon machine. This is let go when the add ends; only one input
     is read at a time. Lower `maxObjects` to lower it.
   - **the merged file**: the copied objects, and at the end the written file besides them, so about twice the
     output.
@@ -197,20 +197,20 @@ narrow; everything else is refused. What it reads, what it refuses and what it w
     entry. **These lists have no limit on their total.** It is bounded only by `maxInputs` times what each input
     reaches (at most its `maxObjects`): at the defaults, 2,000 copies of one input of 250,000 objects make 500 million
     entries, about 6 to 8 GB, for a merged file little larger than one input.
-  - **At the default merge limits, measured** (Node [MEASURE Node version] on an Apple-silicon machine with 48 GB, one `merge` in a fresh
+  - **At the default merge limits, measured** (Node 26.13.1 on an Apple-silicon machine with 48 GB, one `merge` in a fresh
     process):
-    - Ten inputs that make 2,000,000 objects (133 MB in all) peaked at about [MEASURE rss, was 1,900 MB] of resident memory with Node's
-      default heap, and at about [MEASURE rss, was 1,000 MB] with `--max-old-space-size=500`. Most of the difference is what reading the
+    - Ten inputs that make 2,000,000 objects (128 MB in all) peaked at about 1,360 to 1,610 MB of resident memory with Node's
+      default heap, and at about 1,000 MB with `--max-old-space-size=500`. Most of the difference is what reading the
       inputs leaves to the garbage collector, which a large heap collects late; a smaller heap limit lowers the peak.
-    - Twenty-six inputs that make a file of 500,000,000 bytes peaked at about [MEASURE rss, was 1,550 MB], about a third of it the inputs
+    - Twenty-six inputs that make a file of 500,000,000 bytes peaked at about 1,540 MB, about a third of it the inputs
       themselves: `merge` needs all of them at once. `createMerger` takes one input at a time and keeps no
       reference to it, so a caller can let each input go after its `add`.
   - **With untrusted inputs**, set the limits on your side for the memory you have: `maxInputs` and `maxObjects`
     bound the lists (their product is the most entries) and `maxObjects` the reading of each input. For example,
     `maxInputs: 200` and `maxObjects: 50_000` bound the lists to 10 million entries (about 160 MB) and the reading of
-    one input to about [MEASURE rss, was 100 MB]. Or limit the inputs you pass in, by count and by size, before calling.
+    one input to about 160 MB of resident memory (under 70 MB of heap). Or limit the inputs you pass in, by count and by size, before calling.
 - **Time and size, measured.** On 500 generated three-page letters sharing a 512 KB logo, the whole merge took about
-  1.0 s and a peak RSS of about [MEASURE rss, was 200 MB] (Node [MEASURE Node version], an Apple-silicon machine), for a 7.1 MB result.
+  1.0 s and a peak RSS of about 120 MB (Node 26.13.1, an Apple-silicon machine), for a 6.9 MB result.
 - **Not covered**: the result is checked by this library's reader, `qpdf --check` and Poppler's `pdfinfo` in the
   tests, not rendered and compared with its inputs; whether a merged file that claims PDF/A-2b conforms
   (nothing checks it at run time; the tests check it with veraPDF on generated inputs only); whether a content stream,
@@ -220,102 +220,104 @@ narrow; everything else is refused. What it reads, what it refuses and what it w
 
 The hostile files of `test/support/reproducers.ts`, each inspected under the default limits in a fresh Node 26 process on an Apple-silicon laptop (measured with other work running on the machine; on an idle machine the times are somewhat lower). Node itself starts at about 50 MB; "start" is the resident memory after the test file was made in the same process, so the difference to the peak is what the inspection took. "Longest gap" is the longest time the event loop did not run.
 
+The column "Peak RSS (start)" was measured again for this release, under Node 26.13.1, on an Apple-silicon laptop with nothing else running: resident memory of one inspection, the larger of two fresh processes, with the file made in the measured process as described above, except the six rows marked † and the five rows of a long name, number or string of escapes, whose file was read from disk into memory before the call (their "start" is the memory with the file read). The other columns are from the earlier measurements described here.
+
 The six rows marked † were measured all six the same way, on an Apple-silicon laptop with nothing else running, under Node 26.15.0: each file read from disk into memory before the call (so their "start" is the memory with the file read), the time and the longest gap the median of 11 runs, the abort of 5. The other rows were measured with other work running on the machine, which gives higher figures than this. The two rows on document metadata use the long-text files of `test/metadata-text.test.ts`; the longest gap of the XMP row is zlib's inflation of its stream, the single step named under "Running out of time or memory" above.
 
-| File | Size | Time | Longest gap | Abort at 200 ms took effect | Peak RSS (start), over two runs [MEASURE rss, every row of this column] | Result |
+| File | Size | Time | Longest gap | Abort at 200 ms took effect | Peak RSS (start), over two runs | Result |
 | --- | --- | --- | --- | --- | --- | --- |
-| many cross-reference streams with large /Index | 0.0 MB | 4 ms | 4 ms | done before | 96 MB (94) | `LIMIT_EXCEEDED` maxObjects |
-| many definitions of one object, referred to many times | 0.7 MB | 108 ms | 12 ms | done before | 218 MB (99) | inspected |
-| one array of 4.9 million empty dictionaries † | 19.6 MB | 27 ms | 10 ms | done before | 162 MB (97) | `LIMIT_EXCEEDED` maxObjectValues |
-| stream data full of headers that open unterminated strings | 19.0 MB | 186 ms | 100 ms | done before | 216 MB (148) | `LIMIT_EXCEEDED` maxObjects |
-| stream data full of headers that open strings closed only at the end | 9.9 MB | 139 ms | 56 ms | done before | 207 MB (121) | `LIMIT_EXCEEDED` maxObjects |
-| stream data full of headers that open hex strings closed only at the end | 18.0 MB | 178 ms | 102 ms | done before | 223 MB (144) | `LIMIT_EXCEEDED` maxObjects |
-| twenty objects of 99 000 empty dictionaries † | 7.9 MB | 441 ms | 13 ms | 7 ms | 368 MB (75) | inspected |
-| object streams decompressing to 100 MB of spaces | 0.1 MB | 508 ms | 122 ms | 0 ms | 269 MB (113) | `LIMIT_EXCEEDED` maxInflateBytes |
-| a /Prev chain of 300 000 empty tables | 14.8 MB | 64 ms | 57 ms | done before | 211 MB (198) | `LIMIT_EXCEEDED` maxSections |
-| 20 000 cross-reference streams found one through another | 4.8 MB | 363 ms | 19 ms | 1 ms | 296 MB (132) | `LIMIT_EXCEEDED` maxSections |
-| 124 000 one-object object streams | 11.8 MB | 1273 ms | 55 ms | 0 ms | 497 MB (157) | inspected |
-| one comment of 19 MB | 19.0 MB | 190 ms | 30 ms | done before | 168 MB (148) | inspected |
-| a string of 19 MB of nested parentheses | 19.0 MB | 194 ms | 131 ms | done before | 365 MB (147) | inspected |
-| a name of 19 MB as a dictionary key | 18.9 MB | 128 ms | 64 ms | done before | 210 MB (191) | inspected |
-| a name of 19 MB with a vertical tab in it, as a key (read the pdf.js and the qpdf way) | 18.9 MB | 186 ms | 121 ms | 1 ms | 210 MB (191) | inspected |
-| ten `%trailer` lines, then a name of 19 MB (read once for each) | 18.9 MB | 612 ms | 63 ms | 0 ms | 195 MB (153) | inspected |
-| a number of 19 MB in an object stream | 18.9 MB | 158 ms | 63 ms | done before | 210 MB (191) | inspected |
-| a string of 19 MB of escapes readers read differently (`\q`) | 18.9 MB | 120 ms | 62 ms | done before | 210 MB (191) | inspected |
-| an /Info title of 19 MB in PDFDocEncoding (bytes that decode to characters outside Latin-1) † | 18.9 MB | 84 ms | 36 ms | done before | 228 MB (96) | inspected |
-| an XMP stream that inflates to 20 MB of UTF-16 CJK text † | 17.15 MB | 85 ms | 52 ms | done before | 205 MB (93) | inspected |
-| 600 definitions behind one /EF, each to 90 000 entries † | 1.3 MB | 88 ms | 20 ms | done before | 140 MB (61) | inspected |
-| an array of 400 000 comments ended by CR only | 0.8 MB | 12 ms | 10 ms | done before | 96 MB (94) | inspected |
-| 400 000 comments ended by CR only between objects | 0.8 MB | 15 ms | 10 ms | done before | 96 MB (94) | inspected |
-| 300 000 headers with CR-only comments between their tokens | 3.0 MB | 117 ms | 14 ms | done before | 207 MB (98) | `LIMIT_EXCEEDED` maxObjects |
-| a cross-reference table of 200 000 entries with CR-only comments between them | 4.2 MB | 90 ms | 12 ms | done before | 193 MB (112) | inspected |
-| 500 000 nested dictionaries followed by stream without an end of line † | 5.5 MB | 37 ms | 9 ms | done before | 114 MB (71) | `LIMIT_EXCEEDED` maxObjectValues |
-| 20 000 objects with nested streams and a four-way /Length | 3.6 MB | 245 ms | 20 ms | 0 ms | 300 MB (105) | `LIMIT_EXCEEDED` maxValues |
-| a stream with /Length by reference and 2 million 'endstrea ' in the file | 18.9 MB | 93 ms | 79 ms | done before | 160 MB (148) | `LIMIT_EXCEEDED` maxObjects |
-| a comment line, then 4.75 million ' obj' | 19.0 MB | 68 ms | 42 ms | done before | 189 MB (147) | `LIMIT_EXCEEDED` maxObjects |
-| 1.9 million short comment lines, each followed by 'obj' | 13.3 MB | 73 ms | 25 ms | done before | 167 MB (131) | `LIMIT_EXCEEDED` maxObjects |
-| 3.8 million '%obj' lines ended by CR | 19.0 MB | 39 ms | 11 ms | done before | 193 MB (148) | `LIMIT_EXCEEDED` maxObjects |
-| a number, 9.5 million '%' lines, then obj | 19.0 MB | 270 ms | 104 ms | 0 ms | 172 MB (148) | inspected |
-| 1.2 million '(%) 7 %c' lines, each followed by '0 obj' | 18.0 MB | 138 ms | 39 ms | done before | 219 MB (145) | `LIMIT_EXCEEDED` maxObjects |
-| 2.4 million '1 %2' lines, each followed by '0 obj' | 17.6 MB | 177 ms | 39 ms | done before | 265 MB (144) | `LIMIT_EXCEEDED` maxObjects |
-| digits, % and obj soup | 18.0 MB | 189 ms | 11 ms | done before | 583 MB (535) | `LIMIT_EXCEEDED` maxObjects |
-| 800 000 tiny objects | 19.9 MB | 214 ms | 70 ms | 0 ms | 259 MB (249) | `LIMIT_EXCEEDED` maxObjects |
-| an embedded XML file: 1.7 million attributes in one tag | 3.9 MB | 1177 ms | 33 ms | 0 ms | 530 MB (310) | inspected |
-| an embedded XML file: a name of 19 MB | 0.0 MB | 42 ms | 13 ms | done before | 202 MB (149) | inspected |
-| an embedded XML file: 2.7 million nested elements | 0.0 MB | 293 ms | 14 ms | 0 ms | 316 MB (148) | inspected |
-| an embedded XML file: a comment of 19 MB | 0.0 MB | 28 ms | 10 ms | done before | 175 MB (148) | inspected |
-| an embedded XML file: an attribute value of 3.8 million &amp; | 0.0 MB | 216 ms | 15 ms | 0 ms | 202 MB (149) | inspected |
-| an embedded XML file: 9.5 million &a, then ; | 0.0 MB | 32 ms | 13 ms | done before | 202 MB (149) | inspected |
-| an embedded XML file: 3 million processing instructions | 0.0 MB | 166 ms | 14 ms | done before | 200 MB (146) | inspected |
-| an embedded XML file: 1.4 million CDATA sections | 0.0 MB | 103 ms | 14 ms | done before | 197 MB (146) | inspected |
-| an embedded XML file: 9.5 million ]] in text | 0.0 MB | 88 ms | 13 ms | done before | 202 MB (149) | inspected |
-| an embedded XML file: 4.7 million characters outside the BMP | 0.0 MB | 94 ms | 20 ms | done before | 202 MB (148) | inspected |
-| an XMP packet: 10 000 namespace declarations on the root, 150 000 elements | 0.1 MB | 70 ms | 11 ms | done before | 224 MB (96) | inspected |
-| an XMP packet: 200 000 nested elements, each declaring a namespace | 0.0 MB | 235 ms | 13 ms | 0 ms | 565 MB (109) | inspected |
-| an XMP packet: 300 000 descriptions with an invoice property | 0.1 MB | 413 ms | 16 ms | 4 ms | 461 MB (143) | inspected |
-| an embedded XML file of 1 MB given by 20 000 file specifications | 3.1 MB | 264 ms | 19 ms | 3 ms | 316 MB (141) | inspected |
-| five embedded XML files decompressing to 19 MB each | 0.2 MB | 1543 ms | 16 ms | 0 ms | 254 MB (148) | inspected |
-| a name tree 62 levels deep over 18 000 keys of 1 000 bytes | 18.5 MB | 250 ms | 87 ms | 0 ms | 320 MB (215) | inspected |
-| one long string by reference as every name-tree key (4000 uses) | 0.1 MB | 16 ms | 10 ms | done before | 100 MB (94) | inspected |
-| one long string by reference as both /Limits of every leaf (4000 uses) | 0.5 MB | 68 ms | 12 ms | done before | 173 MB (103) | inspected |
-| one long string by reference as /F and /UF of every file specification (4000 uses) | 0.5 MB | 67 ms | 10 ms | done before | 171 MB (103) | inspected |
-| one long date by reference in the /Params of every stream (4000 uses) | 0.9 MB | 116 ms | 11 ms | done before | 210 MB (120) | inspected |
-| one stream with a large dictionary given by every file specification (4000 uses) | 0.8 MB | 130 ms | 28 ms | done before | 223 MB (106) | inspected |
-| one large /EF dictionary by reference in every file specification (4000 uses) | 0.7 MB | 120 ms | 23 ms | done before | 220 MB (106) | inspected |
-| one large /Kids array by reference in every node of the name tree (4000 uses) | 0.3 MB | 69 ms | 10 ms | done before | 175 MB (104) | inspected |
-| one large /Names array by reference in every leaf of the name tree (2000 uses) | 0.4 MB | 99 ms | 21 ms | done before | 225 MB (98) | inspected |
-| one large /AF array by reference, and many file attachment annotations (15000 uses) | 0.7 MB | 60 ms | 29 ms | done before | 166 MB (96) | inspected |
-| a name tree as deep as maxDepth, every node with one long string by reference as its /Limits (4000 uses) | 0.4 MB | 56 ms | 9 ms | done before | 147 MB (104) | inspected |
+| many cross-reference streams with large /Index | 0.0 MB | 4 ms | 4 ms | done before | 98 MB (96) | `LIMIT_EXCEEDED` maxObjects |
+| many definitions of one object, referred to many times | 0.7 MB | 108 ms | 12 ms | done before | 150 MB (101) | inspected |
+| one array of 4.9 million empty dictionaries † | 19.6 MB | 27 ms | 10 ms | done before | 149 MB (99) | `LIMIT_EXCEEDED` maxObjectValues |
+| stream data full of headers that open unterminated strings | 19.0 MB | 186 ms | 100 ms | done before | 203 MB (150) | `LIMIT_EXCEEDED` maxObjects |
+| stream data full of headers that open strings closed only at the end | 9.9 MB | 139 ms | 56 ms | done before | 172 MB (124) | `LIMIT_EXCEEDED` maxObjects |
+| stream data full of headers that open hex strings closed only at the end | 18.0 MB | 178 ms | 102 ms | done before | 199 MB (148) | `LIMIT_EXCEEDED` maxObjects |
+| twenty objects of 99 000 empty dictionaries † | 7.9 MB | 441 ms | 13 ms | 7 ms | 354 MB (76) | inspected |
+| object streams decompressing to 100 MB of spaces | 0.1 MB | 508 ms | 122 ms | 0 ms | 271 MB (115) | `LIMIT_EXCEEDED` maxInflateBytes |
+| a /Prev chain of 300 000 empty tables | 14.8 MB | 64 ms | 57 ms | done before | 201 MB (198) | `LIMIT_EXCEEDED` maxSections |
+| 20 000 cross-reference streams found one through another | 4.8 MB | 363 ms | 19 ms | 1 ms | 239 MB (131) | `LIMIT_EXCEEDED` maxSections |
+| 124 000 one-object object streams | 11.8 MB | 1273 ms | 55 ms | 0 ms | 389 MB (158) | inspected |
+| one comment of 19 MB | 19.0 MB | 190 ms | 30 ms | done before | 152 MB (150) | inspected |
+| a string of 19 MB of nested parentheses | 19.0 MB | 194 ms | 131 ms | done before | 385 MB (150) | inspected |
+| a name of 19 MB as a dictionary key | 18.9 MB | 128 ms | 64 ms | done before | 103 MB (97) | inspected |
+| a name of 19 MB with a vertical tab in it, as a key (read the pdf.js and the qpdf way) | 18.9 MB | 186 ms | 121 ms | 1 ms | 103 MB (97) | inspected |
+| ten `%trailer` lines, then a name of 19 MB (read once for each) | 18.9 MB | 612 ms | 63 ms | 0 ms | 103 MB (97) | inspected |
+| a number of 19 MB in an object stream | 18.9 MB | 158 ms | 63 ms | done before | 103 MB (97) | inspected |
+| a string of 19 MB of escapes readers read differently (`\q`) | 18.9 MB | 120 ms | 62 ms | done before | 103 MB (97) | inspected |
+| an /Info title of 19 MB in PDFDocEncoding (bytes that decode to characters outside Latin-1) † | 18.9 MB | 84 ms | 36 ms | done before | 210 MB (97) | inspected |
+| an XMP stream that inflates to 20 MB of UTF-16 CJK text † | 17.15 MB | 85 ms | 52 ms | done before | 217 MB (94) | inspected |
+| 600 definitions behind one /EF, each to 90 000 entries † | 1.3 MB | 88 ms | 20 ms | done before | 136 MB (62), the median of 5 runs; varies by about 20 MB between runs | inspected |
+| an array of 400 000 comments ended by CR only | 0.8 MB | 12 ms | 10 ms | done before | 98 MB (97) | inspected |
+| 400 000 comments ended by CR only between objects | 0.8 MB | 15 ms | 10 ms | done before | 98 MB (97) | inspected |
+| 300 000 headers with CR-only comments between their tokens | 3.0 MB | 117 ms | 14 ms | done before | 169 MB (99) | `LIMIT_EXCEEDED` maxObjects |
+| a cross-reference table of 200 000 entries with CR-only comments between them | 4.2 MB | 90 ms | 12 ms | done before | 153 MB (108) | inspected |
+| 500 000 nested dictionaries followed by stream without an end of line † | 5.5 MB | 37 ms | 9 ms | done before | 112 MB (71) | `LIMIT_EXCEEDED` maxObjectValues |
+| 20 000 objects with nested streams and a four-way /Length | 3.6 MB | 245 ms | 20 ms | 0 ms | 220 MB (107) | `LIMIT_EXCEEDED` maxValues |
+| a stream with /Length by reference and 2 million 'endstrea ' in the file | 18.9 MB | 93 ms | 79 ms | done before | 158 MB (150) | `LIMIT_EXCEEDED` maxObjects |
+| a comment line, then 4.75 million ' obj' | 19.0 MB | 68 ms | 42 ms | done before | 201 MB (150) | `LIMIT_EXCEEDED` maxObjects |
+| 1.9 million short comment lines, each followed by 'obj' | 13.3 MB | 73 ms | 25 ms | done before | 185 MB (134) | `LIMIT_EXCEEDED` maxObjects |
+| 3.8 million '%obj' lines ended by CR | 19.0 MB | 39 ms | 11 ms | done before | 197 MB (150) | `LIMIT_EXCEEDED` maxObjects |
+| a number, 9.5 million '%' lines, then obj | 19.0 MB | 270 ms | 104 ms | 0 ms | 154 MB (150) | inspected |
+| 1.2 million '(%) 7 %c' lines, each followed by '0 obj' | 18.0 MB | 138 ms | 39 ms | done before | 200 MB (147) | `LIMIT_EXCEEDED` maxObjects |
+| 2.4 million '1 %2' lines, each followed by '0 obj' | 17.6 MB | 177 ms | 39 ms | done before | 224 MB (146) | `LIMIT_EXCEEDED` maxObjects |
+| digits, % and obj soup | 18.0 MB | 189 ms | 11 ms | done before | 554 MB (537) | `LIMIT_EXCEEDED` maxObjects |
+| 800 000 tiny objects | 19.9 MB | 214 ms | 70 ms | 0 ms | 252 MB (208) | `LIMIT_EXCEEDED` maxObjects |
+| an embedded XML file: 1.7 million attributes in one tag | 3.9 MB | 1177 ms | 33 ms | 0 ms | 318 MB (283) | inspected |
+| an embedded XML file: a name of 19 MB | 0.0 MB | 42 ms | 13 ms | done before | 167 MB (151) | inspected |
+| an embedded XML file: 2.7 million nested elements | 0.0 MB | 293 ms | 14 ms | 0 ms | 167 MB (151) | inspected |
+| an embedded XML file: a comment of 19 MB | 0.0 MB | 28 ms | 10 ms | done before | 167 MB (151) | inspected |
+| an embedded XML file: an attribute value of 3.8 million &amp; | 0.0 MB | 216 ms | 15 ms | 0 ms | 170 MB (151) | inspected |
+| an embedded XML file: 9.5 million &a, then ; | 0.0 MB | 32 ms | 13 ms | done before | 168 MB (151) | inspected |
+| an embedded XML file: 3 million processing instructions | 0.0 MB | 166 ms | 14 ms | done before | 172 MB (148) | inspected |
+| an embedded XML file: 1.4 million CDATA sections | 0.0 MB | 103 ms | 14 ms | done before | 175 MB (148) | inspected |
+| an embedded XML file: 9.5 million ]] in text | 0.0 MB | 88 ms | 13 ms | done before | 168 MB (151) | inspected |
+| an embedded XML file: 4.7 million characters outside the BMP | 0.0 MB | 94 ms | 20 ms | done before | 167 MB (150) | inspected |
+| an XMP packet: 10 000 namespace declarations on the root, 150 000 elements | 0.1 MB | 70 ms | 11 ms | done before | 101 MB (98) | inspected |
+| an XMP packet: 200 000 nested elements, each declaring a namespace | 0.0 MB | 235 ms | 13 ms | 0 ms | 122 MB (111) | inspected |
+| an XMP packet: 300 000 descriptions with an invoice property | 0.1 MB | 413 ms | 16 ms | 4 ms | 191 MB (145) | inspected |
+| an embedded XML file of 1 MB given by 20 000 file specifications | 3.1 MB | 264 ms | 19 ms | 3 ms | 256 MB (134) | inspected |
+| five embedded XML files decompressing to 19 MB each | 0.2 MB | 1543 ms | 16 ms | 0 ms | 245 MB (151) | inspected |
+| a name tree 62 levels deep over 18 000 keys of 1 000 bytes | 18.5 MB | 250 ms | 87 ms | 0 ms | 322 MB (188) | inspected |
+| one long string by reference as every name-tree key (4000 uses) | 0.1 MB | 16 ms | 10 ms | done before | 101 MB (96) | inspected |
+| one long string by reference as both /Limits of every leaf (4000 uses) | 0.5 MB | 68 ms | 12 ms | done before | 137 MB (106) | inspected |
+| one long string by reference as /F and /UF of every file specification (4000 uses) | 0.5 MB | 67 ms | 10 ms | done before | 129 MB (105) | inspected |
+| one long date by reference in the /Params of every stream (4000 uses) | 0.9 MB | 116 ms | 11 ms | done before | 184 MB (120) | inspected |
+| one stream with a large dictionary given by every file specification (4000 uses) | 0.8 MB | 130 ms | 28 ms | done before | 153 MB (107) | inspected |
+| one large /EF dictionary by reference in every file specification (4000 uses) | 0.7 MB | 120 ms | 23 ms | done before | 154 MB (107) | inspected |
+| one large /Kids array by reference in every node of the name tree (4000 uses) | 0.3 MB | 69 ms | 10 ms | done before | 139 MB (106) | inspected |
+| one large /Names array by reference in every leaf of the name tree (2000 uses) | 0.4 MB | 99 ms | 21 ms | done before | 150 MB (100) | inspected |
+| one large /AF array by reference, and many file attachment annotations (15000 uses) | 0.7 MB | 60 ms | 29 ms | done before | 152 MB (97) | inspected |
+| a name tree as deep as maxDepth, every node with one long string by reference as its /Limits (4000 uses) | 0.4 MB | 56 ms | 9 ms | done before | 120 MB (106) | inspected |
 
 The seven rows of a long name, number, string of escapes and metadata text are files of `test/long-tokens.test.ts` and `test/metadata-text.test.ts`, measured the same way after names and numbers written in more than 4,096 bytes began to be read without their decoded value and metadata text began to be decoded without a string built per character. Before, the first name held the event loop for about a second and took 1.1 GB (2.4 GB over 8.9 s with the ten trailer lines before it), because the name was built one character at a time; the number held it for 164 ms; the string of escapes took 490 MB for the offsets of its escapes; the /Info title held the event loop for 1.2 s and took 892 MB, and the XMP stream 0.8 s and 1.4 GB, each text decoded one character at a time. `readMetadata()` returns that text without copying it, so reading it adds no second copy. The rows of files full of `obj` keywords were measured again after the keywords began to count against `maxObjects`: those files are now refused within 40 to 190 ms, where they took up to a second and up to 571 MB. The two rows that the counts of the section keywords and of the ends of stream data move were measured again as well.
 
-What a file can still cost under the default limits, measured as one inspection in a fresh process (the largest of five runs; the process holds about 116 MB after inspecting 20 MB of plain text):
+What a file can still cost under the default limits, measured as one inspection in a fresh process (the largest of five runs; the process holds about 116 MB after inspecting 20 MB of plain text). Measured again for this release under Node 26.13.1 with nothing else running, except the rows marked *, whose figure is from an earlier measurement:
 
 | File of 19.9 MB | Peak RSS | Result |
 | --- | --- | --- |
-| ` obj` repeated (5 million keywords) | 133 MB | `LIMIT_EXCEEDED` maxObjects |
-| `1 0 obj ` repeated (2.5 million headers) | 152 MB | `LIMIT_EXCEEDED` maxObjects |
-| object headers written out over several lines, more than 250 000 of them | 183 MB (142 to 170 MB in most runs) | `LIMIT_EXCEEDED` maxObjects |
-| 240 000 `obj` keywords, the rest padding | 139 MB | inspected |
-| 250 000 `obj` keywords, each under 20 comment lines, the rest padding | 200 MB (153 MB in two runs of three) | inspected |
-| 250 000 `obj` keywords in stream data, each after a header that reads two ways | 239 MB | `LIMIT_EXCEEDED` maxObjects |
-| 240 000 object headers, the rest padding | 352 MB | inspected |
-| `endstream` repeated (2 million) | 128 MB | `LIMIT_EXCEEDED` maxObjects |
-| `startxref` repeated (2 million) | 122 MB | `LIMIT_EXCEEDED` maxSections |
-| `trailer` repeated (2.5 million) | 119 MB | `LIMIT_EXCEEDED` maxSections |
-| `xref` repeated (4 million) | 118 MB | `LIMIT_EXCEEDED` maxSections |
-| 9 999 each of `xref`, `trailer` and `startxref` and 249 999 `endstream`, the rest padding | 134 MB | inspected |
-| a small file whose one object stream decompresses to 20 MB of `endstream` after a `stream` keyword | 212 MB | inspected |
-| 9 999 `%trailer` lines, then comment lines | 123 MB | `TIMEOUT` at the time limit |
-| 9 999 `%trailer` lines, then comment lines and one trailer dictionary | 123 MB | `TIMEOUT` at the time limit |
-| 9 999 `%trailer` lines, then lines of spaces and one trailer dictionary | 123 MB | `TIMEOUT` at the time limit |
-| 9 999 trailer dictionaries in comments, each with a /Prev into the comment lines after them | 124 MB | `TIMEOUT` at the time limit |
-| 9 999 `%trailer` lines, then one line of SP and HT without a line end and one trailer dictionary | 123 MB | `TIMEOUT` at the time limit |
-| 9 999 `%trailer` lines, then comment lines up to the end of the file | 123 MB | `TIMEOUT` at the time limit |
+| ` obj` repeated (5 million keywords) | 157 MB | `LIMIT_EXCEEDED` maxObjects |
+| `1 0 obj ` repeated (2.5 million headers) | 163 MB | `LIMIT_EXCEEDED` maxObjects |
+| object headers written out over several lines, more than 250 000 of them | 175 MB | `LIMIT_EXCEEDED` maxObjects |
+| 240 000 `obj` keywords, the rest padding | 160 MB | inspected |
+| 250 000 `obj` keywords, each under 20 comment lines, the rest padding * | 200 MB (153 MB in two runs of three) | inspected |
+| 250 000 `obj` keywords in stream data, each after a header that reads two ways | 163 MB | `LIMIT_EXCEEDED` maxObjects |
+| 240 000 object headers, the rest padding | 263 MB | inspected |
+| `endstream` repeated (2 million) | 112 MB | `LIMIT_EXCEEDED` maxObjects |
+| `startxref` repeated (2 million) * | 122 MB | `LIMIT_EXCEEDED` maxSections |
+| `trailer` repeated (2.5 million) * | 119 MB | `LIMIT_EXCEEDED` maxSections |
+| `xref` repeated (4 million) * | 118 MB | `LIMIT_EXCEEDED` maxSections |
+| 9 999 each of `xref`, `trailer` and `startxref` and 249 999 `endstream`, the rest padding * | 134 MB | inspected |
+| a small file whose one object stream decompresses to 20 MB of `endstream` after a `stream` keyword * | 212 MB | inspected |
+| 9 999 `%trailer` lines, then comment lines * | 123 MB | `TIMEOUT` at the time limit |
+| 9 999 `%trailer` lines, then comment lines and one trailer dictionary * | 123 MB | `TIMEOUT` at the time limit |
+| 9 999 `%trailer` lines, then lines of spaces and one trailer dictionary * | 123 MB | `TIMEOUT` at the time limit |
+| 9 999 trailer dictionaries in comments, each with a /Prev into the comment lines after them * | 124 MB | `TIMEOUT` at the time limit |
+| 9 999 `%trailer` lines, then one line of SP and HT without a line end and one trailer dictionary * | 123 MB | `TIMEOUT` at the time limit |
+| 9 999 `%trailer` lines, then comment lines up to the end of the file * | 123 MB | `TIMEOUT` at the time limit |
 
 The six `TIMEOUT` rows read each trailer keyword's dictionary, and every read skips the long run after the keywords again: they spend the whole time limit (10.0 to 10.06 s in every run) and give the event loop its turns while they run (the longest wait between two turns was 35 to 72 ms, one read across the run); an abort ends them at the next turn. Before these keywords were counted, a file full of `xref`, `startxref`, `trailer` or `endstream` took 266 to 387 MB. The search for the end of stream data inside a decompressed object stream is bounded by `maxStreamBytes`, not by a count, which is the last row. With the keywords bounded, the most a file within the limits costs is a file of real object definitions and their values, and its memory follows `maxObjects` and `maxValues`. Definitions alone take up to about 365 MB at the default of 250 000 (object headers only), about 270 MB at 100 000. Values add to that by kind: measured as 2 000 000 values (the default `maxValues`) of one kind, integers take about 180 MB in all, and each name or empty array about 50 bytes more than an integer, each empty dictionary about 90 bytes more, each one-byte string about 410 bytes more (about 990 MB in all). Together, at the defaults, 250 000 objects that are small dictionaries take about 700 MB and 250 000 objects of seven one-byte strings each about 1 250 MB; at `maxObjects` 100 000 and `maxValues` 1 000 000, up to about 630 MB. A member of an object stream filed again under the number of a compressed-object entry is one more definition and costs about what one does (250 000 such copies, about 345 MB). These figures were measured in a fresh Node 26 process on an Apple-silicon laptop. A caller with a memory budget sets `maxObjects` and `maxValues` from it. The figures vary from run to run: most runs of one file lie within 20 MB of each other, and about two runs in a hundred of a file with 100 000 objects came out 90 MB higher. A caller who raises `maxObjects` raises the bound on `obj` keywords and on ends of stream data with it: at 5 000 000 a file of `obj` keywords takes about 390 MB.
 
-Each file was inspected twice in one fresh process (once to measure time and the longest event-loop gap, once with an abort fired at 200 ms), so the peak includes both runs; the largest growth over the start is about 460 MB. The longest step among those files is scanning a 19 MB string (131 ms); a name, a number or a metadata text of 19 MB takes at most about 0.9 times that (a name with a vertical tab, which is read two ways), and memory in proportion to the file; the slowest file took 1.27 s, and 1.54 s with embedded files to measure and check (about 95 MB of XML); an abort took effect at most 4 ms after `abort()` ran. The rows of files with many uses of one shared value (a string, a dictionary or an array given by reference thousands of times) show that the description reads each shared value once: each takes 1.0 to 2.1 times as long as 0.1.0 takes to open the same file, in proportion to the file, not to the number of uses. [docs/server.md](docs/server.md) explains why a child process is the setup that contains memory exhaustion. Lower `maxValues` and `maxObjects` to lower these. An XMP packet in which no invoice namespace is written out is not parsed beyond the check of its text for one; on 94 published files without one, `readMetadata()` itself (measured after `open()`) costs what it did in 0.1.0, 0.7 ms for all of them; on 257 with one, reading the declaration adds a few microseconds a file (2.5 to 3.1 ms in 0.1.0, 3.6 to 4.2 ms now, for all of them). Opening a file costs more than in 0.1.0, for the checks behind `complete` and the measuring of the files: typically about 11 to 19 % more for a file without embedded files and about 30 % more for a published e-invoice (see above), against the worst cases above. Every search over the input inside a loop (the end of a comment, the start of stream data, `endstream`, headers, keywords, trailers, hex strings, strings) reads no further than what it consumes or uses a list built once, so the work is linear in the size of the file, apart from the skip over whitespace and comments, which a loop may repeat over one long run (see the threat model above). In an embedded XML file and the XMP packet, every search, slice and pattern test goes through one scanner that names the end of what it may read and charges what it touches to a counter: the counter drives the time limit, the abort and the turns of the event loop, and a document whose check would pass 32 units of work per character (plus a fixed base) is reported as not well-formed, or gives no e-invoice declaration. The budget tests require each of these files to end within 3 s and to settle within 300 ms of an abort fired at 200 ms.
+For the time columns each file was inspected twice in one fresh process (once to measure time and the longest event-loop gap, once with an abort fired at 200 ms); inspected twice in one process, the largest growth of resident memory over the start is about 510 MB (Node 26.13.1). The longest step among those files is scanning a 19 MB string (131 ms); a name, a number or a metadata text of 19 MB takes at most about 0.9 times that (a name with a vertical tab, which is read two ways), and memory in proportion to the file; the slowest file took 1.27 s, and 1.54 s with embedded files to measure and check (about 95 MB of XML); an abort took effect at most 4 ms after `abort()` ran. The rows of files with many uses of one shared value (a string, a dictionary or an array given by reference thousands of times) show that the description reads each shared value once: each takes 1.0 to 2.1 times as long as 0.1.0 takes to open the same file, in proportion to the file, not to the number of uses. [docs/server.md](docs/server.md) explains why a child process is the setup that contains memory exhaustion. Lower `maxValues` and `maxObjects` to lower these. An XMP packet in which no invoice namespace is written out is not parsed beyond the check of its text for one; on 94 published files without one, `readMetadata()` itself (measured after `open()`) costs what it did in 0.1.0, 0.7 ms for all of them; on 257 with one, reading the declaration adds a few microseconds a file (2.5 to 3.1 ms in 0.1.0, 3.6 to 4.2 ms now, for all of them). Opening a file costs more than in 0.1.0, for the checks behind `complete` and the measuring of the files: typically about 11 to 19 % more for a file without embedded files and about 30 % more for a published e-invoice (see above), against the worst cases above. Every search over the input inside a loop (the end of a comment, the start of stream data, `endstream`, headers, keywords, trailers, hex strings, strings) reads no further than what it consumes or uses a list built once, so the work is linear in the size of the file, apart from the skip over whitespace and comments, which a loop may repeat over one long run (see the threat model above). In an embedded XML file and the XMP packet, every search, slice and pattern test goes through one scanner that names the end of what it may read and charges what it touches to a counter: the counter drives the time limit, the abort and the turns of the event loop, and a document whose check would pass 32 units of work per character (plus a fixed base) is reported as not well-formed, or gives no e-invoice declaration. The budget tests require each of these files to end within 3 s and to settle within 300 ms of an abort fired at 200 ms.
 
 ## Supported versions
 
