@@ -5,13 +5,15 @@ import type { Inspection } from './types.ts';
 import { identification, type PacketInput } from './xmp.ts';
 
 // The PDF/A part and conformance, and the PDF/UA part, an XMP packet declares: the properties of the
-// identification schemas as an RDF reading of the packet gives them (xmp.ts, the reading of the e-invoice
+// identification schemas as an RDF reading of the packet gives them (xmp.ts, which also reads the e-invoice
 // declaration). A claim is read only when all hold, and otherwise there is none:
-//  1. the packet is UTF-8 text (a byte order mark allowed) or UTF-16 after a byte order mark, well-formed XML with
-//     no CDATA section and no unbound prefix;
-//  2. `part` (and `conformance`) are in the identification namespace by the binding in scope, as an attribute of
-//     an rdf:Description with rdf:about (any value) or as its child element with a plain value, in any of the
-//     packet's rdf:RDF elements;
+//  1. the packet is of the usual XMP form (xmp.ts): UTF-8 text (a byte order mark allowed) or UTF-16 after a byte
+//     order mark, well-formed XML, x:xmpmeta holding 1 to 8 rdf:RDF (or one rdf:RDF as the root), top-level
+//     rdf:Description elements with plain values, structs and arrays, no comment, processing instruction or CDATA
+//     section inside rdf:RDF;
+//  2. `part` (and `conformance`) are in the identification namespace by the binding in scope, as an attribute of a
+//     top-level rdf:Description (any rdf:about) or as its child element with a plain value; a property of the
+//     namespace anywhere else gives no claim;
 //  3. each property has one value in the whole packet: two different values give no claim;
 //  4. the part is one digit from 1 to 4 (PDF/UA: 1 to 9), the conformance empty or one of A, B, U, F, E in either
 //     case, with JavaScript white space around a value dropped;
