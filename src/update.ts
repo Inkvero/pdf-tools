@@ -133,6 +133,8 @@ export function* writeUpdate(reader: Reader, plan: UpdatePlan, objects: readonly
   if (reader.security && !crypt) throw new PdfToolsError('INTERNAL', 'an internal error occurred; please report it', { reason: 'crypt' });
   const input = reader.bytes;
   const w = new ByteWriter(64 * 1024);
+  // Numbers the copied values held written as reals are written as reals again.
+  w.reals = true;
   const base = input.length;
   const last = input[input.length - 1];
   if (input.length === 0 || (last !== 0x0a && last !== 0x0d)) w.byte(0x0a);
@@ -148,12 +150,12 @@ export function* writeUpdate(reader: Reader, plan: UpdatePlan, objects: readonly
     offsets.set(num, { offset: base + w.length, gen });
     w.text(`${num} ${gen} obj\n`);
     if (isStreamBody(value)) {
-      yield* writeStreamDictSteps(w, value.dict, value.data.length, refText, due, true);
+      yield* writeStreamDictSteps(w, value.dict, value.data.length, refText, due);
       w.text('\nstream\n');
       w.raw(value.data);
       w.text('\nendstream\nendobj\n');
     } else {
-      yield* writeValueSteps(w, value, refText, due, true);
+      yield* writeValueSteps(w, value, refText, due);
       w.text('\nendobj\n');
     }
     if (cap && w.length > cap.bytes) throw cap.error();
