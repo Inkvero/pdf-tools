@@ -15,12 +15,14 @@ import type { EmbeddedFiles, InfoField, Inspection, Metadata, PageSize } from '.
 import { isName, PdfDict, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import { pdfDocText, stringBytesSteps, textOf } from './text.ts';
 import type { Work } from './work.ts';
-import { eInvoiceClaim } from './xmp.ts';
+import { eInvoiceClaim, XmpPacket } from './xmp.ts';
 
 export interface Analysis {
   inspection: Inspection;
   metadata: Metadata;
   embeddedFiles: EmbeddedFiles;
+  /** The XMP packet's own bytes, which the claims are read from (checked once for all of them); null without one. */
+  packet: XmpPacket | null;
 }
 
 const INFO_FIELDS: InfoField[] = ['Title', 'Author', 'Subject', 'Keywords', 'Creator', 'Producer', 'CreationDate', 'ModDate', 'Trapped'];
@@ -356,6 +358,8 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work, reading?: Partia
   const info = yield* readInfo(reader);
   const packet = yield* readXmp(reader, catalog);
   const xmp = packet?.text ?? null;
+  // One handle for the packet's bytes: the claims read from it share one well-formedness check.
+  const shared = packet === null ? null : new XmpPacket(packet.bytes);
   const counted = new Set<string>();
   // The walk over every value that detection makes also finds what the description of the embedded files needs.
   const values = new Values(reader);
@@ -377,7 +381,7 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work, reading?: Partia
   const { linearized, hidden: hiddenObjects } = yield* surveyDefinitions(reader);
 
   // The PDF/A claim, in short steps; at the same point of the work as before, so errors come in the same order.
-  const pdfa = xmp === null ? null : yield* pdfaClaim(xmp, () => work.checkpoint());
+  const pdfa = packet === null ? null : yield* pdfaClaim(shared, () => work.checkpoint());
   const inspection: Inspection = {
     version,
     pages: pageSizes.length,
@@ -407,10 +411,10 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work, reading?: Partia
   }
   // The e-invoice declaration is read from the packet's own bytes (see xmp.ts); the metadata fields above read the
   // packet as 0.1.0 did.
-  const eInvoice = yield* eInvoiceClaim(packet?.bytes ?? null, () => work.checkpoint());
+  const eInvoice = yield* eInvoiceClaim(shared, () => work.checkpoint());
   if (reading !== undefined) {
     reading.reader = reader;
     reading.catalog = catalog;
   }
-  return { inspection, metadata: { info: info.values, xmp, eInvoice }, embeddedFiles };
+  return { inspection, metadata: { info: info.values, xmp, eInvoice }, embeddedFiles, packet: shared };
 }

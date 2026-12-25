@@ -62,10 +62,10 @@ export interface BuildOptions extends Section {
   /** Bytes written before `%PDF-`. */
   prefix?: string;
   /**
-   * Standard security handler, revision 6 (AES-256), or with `method` `'rc4-128'` revision 3 (RC4 128-bit), whose
-   * trailer /ID begins with `id` when given.
+   * Standard security handler: AES-256, revision 6 or the deprecated revision 5; or with `method` `'rc4-128'`
+   * revision 3 (RC4 128-bit), whose trailer /ID begins with `id` when given.
    */
-  encrypt?: { user: string; owner: string; method?: 'rc4-128'; id?: Uint8Array };
+  encrypt?: { user: string; owner: string; revision?: 5 | 6; method?: 'rc4-128'; id?: Uint8Array };
 }
 
 export const latin1 = (text: string): Uint8Array => new Uint8Array(Buffer.from(text, 'latin1'));
@@ -231,8 +231,8 @@ export function buildPdf(options: BuildOptions): Uint8Array {
   let objects = options.objects ?? [];
   if (options.encrypt) {
     const maxNum = maxOf([...objects.map((o) => o.num), ...(options.objectStreams ?? []).map((s) => s.num), ...(options.objectStreams ?? []).flatMap((s) => s.members.map((m) => m.num))]);
-    const { user, owner, method, id } = options.encrypt;
-    crypt = method === 'rc4-128' ? rc4EncryptionFor(user, owner, maxNum + 1, id) : encryptionFor(user, owner, maxNum + 1);
+    const { user, owner, revision, method, id } = options.encrypt;
+    crypt = method === 'rc4-128' ? rc4EncryptionFor(user, owner, maxNum + 1, id) : encryptionFor(user, owner, maxNum + 1, revision);
     objects = [...objects, { num: maxNum + 1, body: crypt.dictionary }];
   }
   writeSection(w, { ...options, objects }, crypt, undefined);

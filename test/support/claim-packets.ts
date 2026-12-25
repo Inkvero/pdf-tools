@@ -19,6 +19,11 @@ export function claimFile(text: string, encoding: 'utf8' | 'utf16be' = 'utf8'): 
   return doc({ catalog: '/Metadata 9 0 R', objects: [{ num: 9, dict: '/Type /Metadata /Subtype /XML', stream: data }] });
 }
 
+/** A one-page file whose catalog names a metadata stream of exactly `data`. */
+export function claimFileOf(data: Uint8Array): Uint8Array {
+  return doc({ catalog: '/Metadata 9 0 R', objects: [{ num: 9, dict: '/Type /Metadata /Subtype /XML', stream: data }] });
+}
+
 /** A small seeded random source (mulberry32). */
 export function random(seed: number): () => number {
   let a = seed >>> 0;

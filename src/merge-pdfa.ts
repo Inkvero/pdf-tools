@@ -128,8 +128,8 @@ export function readLang(reader: Reader, catalog: PdfDict): string | null {
 /** The claims besides PDF/A the input's XMP metadata makes, in the order of `MergeClaim`. */
 export function* readClaims(analysis: Analysis, work: Work): Generator<void, MergeClaim[], void> {
   const claims: MergeClaim[] = [];
-  const { xmp, eInvoice } = analysis.metadata;
-  if (xmp !== null && (yield* pdfuaClaim(xmp, () => work.checkpoint())) !== null) claims.push('pdf-ua');
+  const { eInvoice } = analysis.metadata;
+  if (analysis.packet !== null && (yield* pdfuaClaim(analysis.packet, () => work.checkpoint())) !== null) claims.push('pdf-ua');
   if (eInvoice !== null) claims.push('e-invoice');
   return claims;
 }

@@ -12,7 +12,7 @@
 // One pass, no recursion (open elements are kept on a list), every search moves forward, so the time is linear
 // in the size of the document; it yields and checks the budget every few thousand steps.
 
-import { OverBudget, Scan } from './scan.ts';
+import { MORE, OverBudget, Scan, STEP } from './scan.ts';
 import type { XmlCheck } from './types.ts';
 
 const NOT: XmlCheck = { wellFormed: false, doctype: false, root: null };
@@ -56,6 +56,24 @@ export function decodeText(b: Uint8Array): string | null {
   try {
     const start = b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf ? 3 : 0;
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(b.subarray(start));
+  } catch {
+    return null;
+  }
+}
+
+const UTF8: ReadonlySet<string> = new Set(['utf-8']);
+
+/**
+ * The text of an XMP packet in UTF-16 with a byte order mark (FE FF or FF FE), which the PDF/A and PDF/UA claims are
+ * read from as they were before (the e-invoice declaration reads UTF-8 only, by decodeText): the text after the mark
+ * and the encoding names its XML declaration may give. Null when the bytes have no such mark or are not valid UTF-16
+ * (an odd length, a lone surrogate).
+ */
+export function decodeUtf16(b: Uint8Array): { text: string; encodings: ReadonlySet<string> } | null {
+  const order = b[0] === 0xfe && b[1] === 0xff ? 'be' : b[0] === 0xff && b[1] === 0xfe ? 'le' : null;
+  if (order === null) return null;
+  try {
+    return { text: new TextDecoder(`utf-16${order}`, { fatal: true, ignoreBOM: true }).decode(b.subarray(2)), encodings: new Set(['utf-16', `utf-16${order}`]) };
   } catch {
     return null;
   }
@@ -171,23 +189,27 @@ export function* checkXml(bytes: Uint8Array, checkpoint: () => void, seen?: (sca
   return yield* checkText(text, checkpoint, seen);
 }
 
-/** The well-formedness of a document already decoded by decodeText (see checkXml). */
-export function* checkText(text: string, checkpoint: () => void, seen?: (scan: Scan) => void): Generator<void, XmlCheck, void> {
+/**
+ * The well-formedness of a document already decoded by decodeText (see checkXml). `encodings`: the encoding names an
+ * XML declaration may give, in lower case (those of the bytes the text was decoded from).
+ */
+export function* checkText(text: string, checkpoint: () => void, seen?: (scan: Scan) => void, encodings: ReadonlySet<string> = UTF8): Generator<void, XmlCheck, void> {
   const scan = new Scan(text, checkpoint);
   seen?.(scan);
   try {
-    return yield* check(scan);
+    return yield* check(scan, encodings);
   } catch (error) {
     if (error instanceof OverBudget) return notWellFormed();
     throw error;
   }
 }
 
-function* check(scan: Scan): Generator<void, XmlCheck, void> {
+function* check(scan: Scan, encodings: ReadonlySet<string>): Generator<void, XmlCheck, void> {
   const n = scan.text.length;
   for (let k = 0; k < n; ) {
+    // A turn for every chunk, with the checkpoint before it, as at every other turn.
+    scan.turn();
     yield;
-    scan.due();
     // A chunk does not end between the two halves of a surrogate pair.
     let end = Math.min(n, k + CHUNK);
     const last = scan.code(end - 1);
@@ -201,7 +223,6 @@ function* check(scan: Scan): Generator<void, XmlCheck, void> {
     if (!(isNameStart(c) || c === 0x3a)) return undefined;
     return scan.take(at, scan.nameEnd(at, MAX_NAME));
   };
-  const skipSpace = (at: number): number => scan.spaces(at, n);
   /** A name read by `name` is a qualified name when it has no colon (it starts with a letter or `_`), else when it matches QNAME. */
   const qualified = (s: string): boolean => (s.charCodeAt(0) !== 0x3a && scan.index(s, ':') < 0) || scan.fits(QNAME, s, MAX_NAME);
 
@@ -212,7 +233,7 @@ function* check(scan: Scan): Generator<void, XmlCheck, void> {
     const m = end < 0 ? null : scan.match(DECLARATION, scan.take(0, end + 2), MAX_DECLARATION);
     if (!m || m[0].length !== end + 2) return notWellFormed();
     const encoding = (m[1] ?? m[2])?.toLowerCase();
-    if (encoding !== undefined && encoding !== 'utf-8') return notWellFormed();
+    if (encoding !== undefined && !encodings.has(encoding)) return notWellFormed();
     i = end + 2;
   }
 
@@ -240,11 +261,14 @@ function* check(scan: Scan): Generator<void, XmlCheck, void> {
     if (scan.due()) yield;
     if (scan.code(i) !== 0x3c) {
       // Character data, up to the next markup.
-      const next = scan.find('<', i, n);
+      let next = scan.findFirst('<', i, n);
+      if (next === MORE) next = yield* scan.seek('<', i + STEP, n);
       const end = next < 0 ? n : next;
       if (open.length === 0) {
         // Outside the root element only whitespace may stand.
-        if (skipSpace(i) < end) return notWellFormed();
+        let blank = scan.spacesFirst(i, n);
+        if (blank === MORE) blank = yield* scan.blanks(i + STEP, n);
+        if (blank < end) return notWellFormed();
       } else {
         if (!(yield* contentOk(scan, i, end, false))) return notWellFormed();
       }
@@ -256,13 +280,15 @@ function* check(scan: Scan): Generator<void, XmlCheck, void> {
       // `<!`: a comment, a CDATA section, a DOCTYPE, or nothing well-formed.
       if (scan.at('<!--', i)) {
         // The first `--` in a comment must end it.
-        const dashes = scan.find('--', i + 4, n);
+        let dashes = scan.findFirst('--', i + 4, n);
+        if (dashes === MORE) dashes = yield* scan.seek('--', i + 4 + STEP, n);
         if (dashes < 0 || scan.code(dashes + 2) !== 0x3e) return notWellFormed();
         i = dashes + 3;
         continue;
       }
       if (scan.at('<![CDATA[', i)) {
-        const end = scan.find(']]>', i + 9, n);
+        let end = scan.findFirst(']]>', i + 9, n);
+        if (end === MORE) end = yield* scan.seek(']]>', i + 9 + STEP, n);
         if (open.length === 0 || end < 0) return notWellFormed();
         i = end + 3;
         continue;
@@ -275,7 +301,8 @@ function* check(scan: Scan): Generator<void, XmlCheck, void> {
       const target = name(i + 2);
       if (!target || target.length > MAX_NAME || target.toLowerCase() === 'xml' || scan.index(target, ':') >= 0) return notWellFormed();
       const after = i + 2 + target.length;
-      const end = scan.find('?>', after, n);
+      let end = scan.findFirst('?>', after, n);
+      if (end === MORE) end = yield* scan.seek('?>', after + STEP, n);
       if (end < 0 || (end > after && !isSpace(scan.code(after)))) return notWellFormed();
       i = end + 2;
       continue;
@@ -284,7 +311,8 @@ function* check(scan: Scan): Generator<void, XmlCheck, void> {
       // An end tag: the name of the open element, then only whitespace.
       const tag = name(i + 2);
       if (!tag || open.at(-1) !== tag) return notWellFormed();
-      const j = skipSpace(i + 2 + tag.length);
+      let j = scan.spacesFirst(i + 2 + tag.length, n);
+      if (j === MORE) j = yield* scan.blanks(i + 2 + tag.length + STEP, n);
       if (scan.code(j) !== 0x3e) return notWellFormed();
       open.pop();
       unbind(bound.pop()!);
@@ -305,7 +333,8 @@ function* check(scan: Scan): Generator<void, XmlCheck, void> {
     for (;;) {
       if (scan.due()) yield;
       const before = j;
-      j = skipSpace(j);
+      j = scan.spacesFirst(before, n);
+      if (j === MORE) j = yield* scan.blanks(before + STEP, n);
       if (scan.code(j) === 0x3e) break;
       if (scan.code(j) === 0x2f && scan.code(j + 1) === 0x3e) {
         empty = true;
@@ -317,12 +346,26 @@ function* check(scan: Scan): Generator<void, XmlCheck, void> {
       const key = name(j);
       if (!key || key.length > MAX_NAME || !qualified(key) || names.has(key) || names.size >= MAX_ATTRIBUTES) return notWellFormed();
       names.add(key);
-      j = skipSpace(j + key.length);
-      if (scan.code(j) !== 0x3d) return notWellFormed();
-      j = skipSpace(j + 1);
-      const quote = scan.code(j);
+      // White space around the equals sign is rare: looked for only when the next character is not the sign or a quote.
+      j += key.length;
+      if (scan.code(j) !== 0x3d) {
+        const at = j;
+        j = scan.spacesFirst(at, n);
+        if (j === MORE) j = yield* scan.blanks(at + STEP, n);
+        if (scan.code(j) !== 0x3d) return notWellFormed();
+      }
+      j += 1;
+      let quote = scan.code(j);
+      if (quote !== 0x22 && quote !== 0x27) {
+        const at = j;
+        j = scan.spacesFirst(at, n);
+        if (j === MORE) j = yield* scan.blanks(at + STEP, n);
+        quote = scan.code(j);
+      }
       if (quote !== 0x22 && quote !== 0x27) return notWellFormed();
-      const close = scan.find(quote === 0x22 ? '"' : "'", j + 1, n);
+      const mark = quote === 0x22 ? '"' : "'";
+      let close = scan.findFirst(mark, j + 1, n);
+      if (close === MORE) close = yield* scan.seek(mark, j + 1 + STEP, n);
       if (close < 0) return notWellFormed();
       if (key === 'xmlns' || key.startsWith('xmlns:')) {
         // A namespace name: at most MAX_NAMESPACE bytes as written, with no reference in it (the length decided

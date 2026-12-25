@@ -18,9 +18,11 @@ import { COLONS } from './support/header-scan.ts';
 import { allowance, sample, slowdown } from './support/pace.ts';
 
 const N = 19_000_000;
-const SHAPES: [string, () => string][] = [
-  ['a packet with many colons in a comment, no prefix bound', () => COLONS.inComment(N)],
-  ['a packet with many colons in a comment after a prefix is bound to the PDF/A namespace', () => COLONS.afterBinding(N)],
+/** The packet's bytes, as the reader takes them. */
+const utf8 = (text: string): Uint8Array => new Uint8Array(Buffer.from(text, 'utf8'));
+const SHAPES: [string, () => Uint8Array][] = [
+  ['a packet with many colons in a comment, no prefix bound', () => utf8(COLONS.inComment(N))],
+  ['a packet with many colons in a comment after a prefix is bound to the PDF/A namespace', () => utf8(COLONS.afterBinding(N))],
 ];
 
 const report = (name: string, ratio: number, factor: number): void => {
@@ -28,7 +30,7 @@ const report = (name: string, ratio: number, factor: number): void => {
 };
 
 /** Reads the claim by hand; the longest step, in ms (the time between two turns). */
-function longestStep(text: string): number {
+function longestStep(text: Uint8Array): number {
   const steps = pdfaClaim(text, () => {});
   let longest = 0;
   for (;;) {
@@ -54,7 +56,7 @@ describe('a packet with many colons gives a turn at least every 50 ms', () => {
 });
 
 /** Runs the claim reader under the driver, with the checks of a call; how it ended and when. */
-async function settle(text: string, limits: typeof DEFAULT_LIMITS, signal?: AbortSignal): Promise<{ end: number; code?: string }> {
+async function settle(text: Uint8Array, limits: typeof DEFAULT_LIMITS, signal?: AbortSignal): Promise<{ end: number; code?: string }> {
   const work = new Work(limits, signal);
   try {
     await drive(pdfaClaim(text, () => work.checkpoint()), work);

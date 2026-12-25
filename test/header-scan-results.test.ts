@@ -31,7 +31,7 @@ describe('packets with runs of colons give the claims of release 0.3.1', () => {
   });
   for (const p of PACKETS) {
     it(`${p.id}`, () => {
-      const steps = pdfaClaim(p.text(), () => {});
+      const steps = pdfaClaim(new Uint8Array(Buffer.from(p.text(), 'utf8')), () => {});
       let step = steps.next();
       while (!step.done) step = steps.next();
       expect(JSON.stringify(step.value ?? null)).toBe(CLAIMS[p.id]);
