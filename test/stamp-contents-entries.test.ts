@@ -88,3 +88,68 @@ describe('a page whose /Parent finds an inherited value the listing node lacks, 
     expect((await stamp(tree(`/${entry}`, `/${entry}`), TEXT)).report.pages).toBe(1);
   });
 });
+
+describe('a /Parent chain is followed for at most 255 links', () => {
+  // The page's /Parent leads into a chain of `links` nodes outside the tree; the last holds the listing node's values
+  // and `extra`. The page is `links` links from the chain's end.
+  const chain = (links: number, extra: string): Uint8Array => {
+    const objects: PdfObject[] = [
+      { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+      { num: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> >>' },
+      { num: 3, body: '<< /Type /Page /Parent 100 0 R /Contents 6 0 R >>' },
+      FONT,
+      TEXT_STREAM,
+    ];
+    for (let i = 0; i < links; i += 1) {
+      objects.push({ num: 100 + i, body: i < links - 1 ? `<< /Type /Pages /Parent ${101 + i} 0 R >>` : `<< /Type /Pages /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> ${extra} >>` });
+    }
+    return buildPdf({ objects });
+  };
+  const parentRefused = async (name: string, input: Uint8Array): Promise<void> => {
+    const e = await expectCode(stamp(input, TEXT), 'DAMAGED');
+    expect(e.details, name).toEqual({ reason: PAGE_TREE_REASONS.parent, page: 1 });
+  };
+
+  it('within 255 links the values are compared: a differing one refused, equal ones stamped', async () => {
+    for (const links of [254, 255]) {
+      await parentRefused(`${links}, /Rotate 90 at the end`, chain(links, '/Rotate 90'));
+      expect((await stamp(chain(links, ''), TEXT)).report.pages, `${links}, equal`).toBe(1);
+    }
+  });
+
+  it('past 255 links with a key not yet found, the page is refused, whatever the values further up', async () => {
+    for (const links of [256, 300]) await parentRefused(`${links}, /Rotate 90 at the end`, chain(links, '/Rotate 90'));
+    // Equal values on both paths too: it is the length that refuses, not a difference.
+    await parentRefused('256, equal', chain(256, ''));
+  });
+
+  it('a long chain whose first nodes give all four keys is compared within the cap', async () => {
+    // The first node of the chain holds the four values; the chain goes on for 300 more links.
+    const all = '/MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> /CropBox [0 0 300 200] /Rotate 0';
+    const objects: PdfObject[] = [
+      { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+      { num: 2, body: `<< /Type /Pages /Kids [3 0 R] /Count 1 ${all} >>` },
+      { num: 3, body: '<< /Type /Page /Parent 100 0 R /Contents 6 0 R >>' },
+      FONT,
+      TEXT_STREAM,
+    ];
+    for (let i = 0; i < 301; i += 1) objects.push({ num: 100 + i, body: i === 0 ? `<< /Type /Pages /Parent 101 0 R ${all} >>` : i < 300 ? `<< /Type /Pages /Parent ${101 + i} 0 R >>` : '<< /Type /Pages >>' });
+    expect((await stamp(buildPdf({ objects }), TEXT)).report.pages).toBe(1);
+  });
+
+  it('an honest tree 255 links deep is stamped; 256 links deep, with its values on the root, refused', async () => {
+    // Node k holds node k + 1, the last node the page; every /Parent names the node that lists it.
+    const deep = (links: number): Uint8Array => {
+      const objects: PdfObject[] = [{ num: 1, body: '<< /Type /Catalog /Pages 100 0 R >>' }, FONT, TEXT_STREAM];
+      for (let k = 0; k < links; k += 1) {
+        const num = 100 + k;
+        const kid = k < links - 1 ? num + 1 : 3;
+        objects.push({ num, body: `<< /Type /Pages /Kids [${kid} 0 R] /Count 1${k === 0 ? ' /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >>' : ` /Parent ${num - 1} 0 R`} >>` });
+      }
+      objects.push({ num: 3, body: `<< /Type /Page /Parent ${100 + links - 1} 0 R /Contents 6 0 R >>` });
+      return buildPdf({ objects });
+    };
+    expect((await stamp(deep(255), TEXT)).report.pages).toBe(1);
+    await parentRefused('256 deep', deep(256));
+  });
+});

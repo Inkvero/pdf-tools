@@ -139,15 +139,17 @@ const INHERITED_KEYS = ['MediaBox', 'CropBox', 'Rotate', 'Resources'] as const;
 /** The most /Parent links followed up from a page. */
 const MAX_PARENT_CHAIN = 256;
 
-/** What `throughParent` gives for a value found further up than MAX_PARENT_CHAIN - 1 links. */
+/** What `throughParent` gives for a chain that goes on past MAX_PARENT_CHAIN - 1 links without the value. */
 const BEYOND = Symbol('beyond');
 
-/** What the /Parent links from a dictionary lead to for one key: the value and how many links away it is. */
+/**
+ * What the /Parent links from a dictionary lead to for one key: the value and how many links away it is, or no value
+ * and how many links away the chain ends.
+ */
 interface ParentFound {
   links: number;
   value: PdfValue | undefined;
 }
-const NOT_FOUND: ParentFound = { links: Infinity, value: undefined };
 
 /**
  * The page-tree checks of one call. Each dictionary's /Parent chain is followed once per key, each pair of values once
@@ -186,13 +188,14 @@ class TreeChecks {
    * A page whose /Parent links lead to another inherited /MediaBox, /CropBox, /Rotate or /Resources than the nodes
    * whose /Kids reach it: readers that inherit through /Parent and those that inherit through /Kids then show the page
    * differently (a /Parent naming another node, a /Parent written as a dictionary, a root of the tree with a /Parent).
-   * A key absent along one path counts as a value: found along the other, the page is refused. A value further up
-   * than the /Parent links followed is not compared.
+   * A key absent along one path counts as a value: found along the other, the page is refused. The /Parent chain is
+   * followed for at most MAX_PARENT_CHAIN - 1 links: one that goes on past that with a key not yet found refuses the
+   * page, whatever lies further up.
    */
   *checkParent(leaf: PageNode, page: number): Generator<void, void, void> {
     for (const key of INHERITED_KEYS) {
       const found = yield* this.throughParent(leaf.node, key);
-      if (found === BEYOND) continue;
+      if (found === BEYOND) throw pageTreeDamaged('parent', page);
       const kids = inherited(this.reader, leaf, key);
       if (found === undefined && kids === undefined) continue;
       if (found === undefined || kids === undefined || !(yield* this.sameValue(found, kids.value, 0))) throw pageTreeDamaged('parent', page);
@@ -200,9 +203,10 @@ class TreeChecks {
   }
 
   /**
-   * The value of `key` on `dict` or the nearest dictionary its /Parent links lead to, at most MAX_PARENT_CHAIN - 1
-   * links away; null counts as absent. Each dictionary's distance to its nearest value is kept, so a chain is followed
-   * once whatever number of pages lead into it.
+   * The value of `key` on `dict` or the nearest dictionary its /Parent links lead to, null counting as absent;
+   * undefined when the chain ends (no /Parent, or a loop) first; BEYOND when it goes on past MAX_PARENT_CHAIN - 1
+   * links without the value, which is not followed further. What each dictionary's chain leads to is kept, so a chain
+   * is followed once whatever number of pages lead into it.
    */
   private *throughParent(dict: PdfDict, key: string): Generator<void, PdfValue | typeof BEYOND | undefined, void> {
     let memo = this.parents.get(key);
@@ -210,21 +214,27 @@ class TreeChecks {
       memo = new Map();
       this.parents.set(key, memo);
     }
+    const last = MAX_PARENT_CHAIN - 1;
     const path: PdfDict[] = [];
     const onPath = new Set<PdfDict>();
-    let end: ParentFound = NOT_FOUND;
-    for (let d: PdfDict | undefined = dict; d; ) {
+    // What the dictionary after the path (path.length links from `dict`) leads to; links -1: the chain ended before it.
+    let end: ParentFound;
+    for (let d: PdfDict | undefined = dict; ; ) {
       if (this.due()) {
         this.work.checkpoint();
         yield;
+      }
+      // No /Parent, or met again on this chain (a loop): the chain ends at the last dictionary on the path.
+      if (!d || onPath.has(d)) {
+        end = { links: -1, value: undefined };
+        break;
       }
       const known = memo.get(d);
       if (known) {
         end = known;
         break;
       }
-      // Met again on this chain (a loop) without a value: none of its dictionaries leads to one.
-      if (onPath.has(d)) break;
+      if (path.length > last) return BEYOND;
       const value = d.get(key);
       if (value !== undefined && this.reader.resolve(value) !== null) {
         end = { links: 0, value };
@@ -241,11 +251,10 @@ class TreeChecks {
         this.work.checkpoint();
         yield;
       }
-      memo.set(path[i], end.value === undefined ? NOT_FOUND : { links: end.links + (path.length - i), value: end.value });
+      memo.set(path[i], { links: end.links + (path.length - i), value: end.value });
     }
-    const found = memo.get(dict)!;
-    if (found.value === undefined) return undefined;
-    return found.links < MAX_PARENT_CHAIN ? found.value : BEYOND;
+    const found = path.length > 0 ? memo.get(dict)! : end;
+    return found.links > last ? BEYOND : found.value;
   }
 
   /** A page whose /Resources is not a dictionary while a node above has one: readers differ on whether it inherits them. */

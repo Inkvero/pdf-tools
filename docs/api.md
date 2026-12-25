@@ -843,7 +843,9 @@ Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIM
     readers that inherit through `/Kids` show such a page differently. A key found along one path and absent along
     the other counts as a different value: a page without `/Parent`, or whose `/Parent` leads to none of the values
     the listing nodes give, is refused when they give one. A `/Parent` that is not the listing node but leads to the
-    same values, a key absent along both paths counting as the same, is not refused.
+    same values, a key absent along both paths counting as the same, is not refused. A `/Parent` chain longer than
+    255 links is not followed further and the page is refused, when one of the four keys is not found within those
+    255 links: it is the length that refuses, not a difference, so equal values further up are refused too.
   - `'a page whose /Resources is not a dictionary while a node above it has one'`: `/Resources` null, a number or
     another value that is not a dictionary on the page, with a dictionary on a node above. Some readers take the
     node's resources and some take none.

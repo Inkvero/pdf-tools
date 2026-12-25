@@ -14,6 +14,7 @@ import { analyse } from '../src/document.ts';
 import { readJpeg } from '../src/jpeg.ts';
 import { DEFAULT_IMAGE_LIMITS, DEFAULT_LIMITS, readStampArguments } from '../src/options.ts';
 import { stampSteps } from '../src/stamp.ts';
+import { PAGE_TREE_REASONS } from '../src/stamp-page.ts';
 import { Work } from '../src/work.ts';
 import { buildPdf, type PdfObject } from './support/build.ts';
 import { allowance, sample, slowdown } from './support/pace.ts';
@@ -196,8 +197,13 @@ describe('the page-tree and contents checks of a stamp', () => {
     // object) each get their own copy of that large /Resources, past maxAddedBytes; the node holding 10,000 direct
     // pages, each stamped, would have more values than maxObjectValues.
     const limits: Record<number, string> = { 2: 'maxAddedBytes', 5: 'maxObjectValues' };
+    // A page whose /Parent chain goes on past 255 links while one of the inherited keys is still not found along it is
+    // refused, the chain not followed further: the deep tree and the comb (their /MediaBox on the root, more than 255
+    // links up from the deepest pages) and the 200,000-node chain (no /CropBox or /Rotate anywhere).
+    const parent: Record<number, number> = { 3: 1, 4: 256, 7: 1 };
     longest.forEach((l, i) => {
       if (limits[i]) expect(l.error, inputs[i][0]).toMatchObject({ code: 'LIMIT_EXCEEDED', details: { limit: limits[i] } });
+      else if (parent[i]) expect(l.error, inputs[i][0]).toMatchObject({ code: 'DAMAGED', details: { reason: PAGE_TREE_REASONS.parent, page: parent[i] } });
       else expect(l.error, inputs[i][0]).toBeUndefined();
     });
   });
