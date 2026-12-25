@@ -478,14 +478,16 @@ const isSpace = (c: number): boolean => c === 0x00 || c === 0x09 || c === 0x0a |
 const isDelimiter = (c: number): boolean => c === 0x28 || c === 0x29 || c === 0x3c || c === 0x3e || c === 0x5b || c === 0x5d || c === 0x7b || c === 0x7d || c === 0x2f || c === 0x25;
 
 /**
- * Walks the page's content streams in order, as one sequence (a token, string or inline image may run on from one
- * stream into the next, as readers read them), and counts `q` and `Q` outside strings, arrays, dictionaries and
- * inline images. Contents that end inside a string, an array, a dictionary or an inline image cannot be closed by what
- * follows them: `DAMAGED`. Each stream is decoded as the reading decodes it, under its limits.
+ * Walks the page's content streams in order, as one sequence (a token, string or comment may run on from one stream
+ * into the next, as readers read them), and counts `q` and `Q` outside strings, arrays and dictionaries. Contents that
+ * end inside a string, an array or a dictionary cannot be closed by what follows them: `DAMAGED`. Contents that hold
+ * an inline image are `DAMAGED` too (see `INLINE_IMAGE`): where its data ends is not walked. Each stream is decoded as
+ * the reading decodes it, under its limits. `pageNumber` (from 1) goes into the refusal of an inline image.
  */
-type LexMode = 'normal' | 'comment' | 'string' | 'hex' | 'image';
+type LexMode = 'normal' | 'comment' | 'string' | 'hex';
 
-export function* walkContents(reader: Reader, page: StampPage, work: Work): Generator<void, ContentsWrap, void> {
+export function* walkContents(reader: Reader, page: StampPage, pageNumber: number, work: Work): Generator<void, ContentsWrap, void> {
+  const inlineImage = (): PdfToolsError => new PdfToolsError('DAMAGED', `the file is damaged: ${INLINE_IMAGE} (page ${pageNumber})`, { reason: INLINE_IMAGE, page: pageNumber });
   const streams = contentsOf(reader, page.node.node.get('Contents'));
   let depth = 0;
   let lowest = 0;
@@ -497,29 +499,15 @@ export function* walkContents(reader: Reader, page: StampPage, work: Work): Gene
   let escape = false;
   let nesting = 0; // arrays and dictionaries
   let token = '';
-  let imageDict = false; // between BI and ID
-  let eiState = 0; // inline image data: 0 data, 1 after white space, 2 after "E", 3 after "EI"
-  // The inline image being walked: the words of its dictionary, then what its data shows of where it ends.
-  let imageWords: string[] = [];
-  let image = newImageEnd(undefined);
-  // After an inline image's EI: the next word must be an operator or an operand, as pdf.js requires to end it there.
-  let afterImage = false;
   let longWord = false;
-  // At a stream boundary: what the stream ended in ('open': a comment, string or inline image; 'word': a word that a
-  // reader joining the streams would join with the next one), checked against the next stream's first byte.
+  // Whether the last byte of the current word or name is a "B": with an "I" next, the word holds "BI" (kept apart from
+  // `token`, which stops growing at the longest word).
+  let afterB = false;
+  // At a stream boundary: what the stream ended in ('open': a comment or string; 'word': a word that a reader joining
+  // the streams would join with the next one), checked against the next stream's first byte.
   let edge: 'open' | 'word' | undefined;
   const operator = (word: string): void => {
     if (nesting > 0) return;
-    if (imageDict) {
-      if (word === 'ID') {
-        imageDict = false;
-        mode = 'image';
-        eiState = -1; // the one white space byte after ID
-        image = newImageEnd(expectedEnd(reader, page, imageWords));
-        imageWords = [];
-      }
-      return;
-    }
     if (word === 'q') depth += 1;
     else if (word === 'Q') {
       depth -= 1;
@@ -528,27 +516,16 @@ export function* walkContents(reader: Reader, page: StampPage, work: Work): Gene
     else if (word === 'ET') inText = false;
     else if (word === 'BMC' || word === 'BDC') marked += 1;
     else if (word === 'EMC' && marked > 0) marked -= 1; // an EMC with nothing open: readers ignore it
-    else if (word === 'BI') imageDict = true;
   };
   const endToken = (): void => {
     if (token === '') return;
     const name = token.startsWith('/');
     // Every word outside arrays and dictionaries must be one word to every reader (see `readAlike`).
     if (!name && nesting === 0 && (longWord || !readAlike(token))) throw damaged(READ_DIFFERENTLY);
-    if (afterImage) {
-      afterImage = false;
-      if (!(name || NUMBER.test(token) || token === 'true' || token === 'false' || token === 'null' || OPERATORS.has(token))) throw damaged(READ_DIFFERENTLY);
-    }
-    if (imageDict) imageWords.push(token);
     if (!name && !NUMBER_START.test(token)) operator(token);
     token = '';
     longWord = false;
-  };
-  /** A delimiter that starts or ends something: after an image's EI, only the start of an operand may follow. */
-  const delimiterAfterImage = (c: number): void => {
-    if (!afterImage || c === 0x25) return; // a comment: the next word decides
-    afterImage = false;
-    if (!(c === 0x2f || c === 0x28 || c === 0x3c || c === 0x5b)) throw damaged(READ_DIFFERENTLY);
+    afterB = false;
   };
   let walked = 0;
   let streamsWalked = 0;
@@ -565,7 +542,8 @@ export function* walkContents(reader: Reader, page: StampPage, work: Work): Gene
     if (!lengthFits(reader.resolve(value.get('Length')), value.stream.data)) throw damaged(READ_DIFFERENTLY);
     const data = yield* reader.streamData(definition, value);
     // What the stream before ended in: readers that join the streams (poppler) and readers that put an end of line
-    // between them (pdf.js) read on differently.
+    // between them (pdf.js) read on differently. A "B" and an "I" joined so are an inline image to poppler.
+    if (edge === 'word' && afterB && data[0] === 0x49) throw inlineImage();
     if (edge === 'open' || (edge === 'word' && data.length > 0 && !isSpace(data[0]) && !isDelimiter(data[0]))) throw damaged(READ_DIFFERENTLY);
     if (data.length > 0) edge = undefined;
     for (let i = 0; i < data.length; i += 1) {
@@ -574,8 +552,7 @@ export function* walkContents(reader: Reader, page: StampPage, work: Work): Gene
         yield;
       }
       const c = data[i];
-      // `mode` is also set in `operator`, which narrowing does not follow.
-      switch (mode as LexMode) {
+      switch (mode) {
         case 'comment':
           if (c === 0x0a || c === 0x0d) mode = 'normal';
           continue;
@@ -588,42 +565,19 @@ export function* walkContents(reader: Reader, page: StampPage, work: Work): Gene
         case 'hex':
           if (c === 0x3e) mode = 'normal';
           continue;
-        case 'image':
-          // The data ends at "EI" with white space before it and white space (or the end of the contents) after it.
-          if (eiState === 3 && isSpace(c)) {
-            mode = 'normal';
-            eiState = 0;
-            // pdf.js ends the data only at EI followed by a space or an end of line.
-            if (c !== 0x20 && c !== 0x0a && c !== 0x0d) throw damaged(READ_DIFFERENTLY);
-            imageEnded(image);
-            afterImage = true;
-            continue;
-          }
-          imageByte(image, c);
-          if (eiState === -1) eiState = 0; // the white space byte after ID
-          else if (isSpace(c)) eiState = 1;
-          else if (eiState === 1 && c === 0x45) eiState = 2;
-          else if (eiState === 2 && c === 0x49) eiState = 3;
-          else eiState = 0;
-          continue;
         default:
           break;
       }
       if (isSpace(c)) {
         endToken();
+        afterB = false;
         continue;
       }
       if (isDelimiter(c)) {
-        // ID must be followed by one white space byte, where the data starts; readers differ on anything else.
-        if (imageDict && nesting === 0 && token === 'ID') throw damaged(READ_DIFFERENTLY);
         // A ")" outside a string: pdf.js stops reading the page there, the others read on.
         if (c === 0x29) throw damaged(READ_DIFFERENTLY);
         endToken();
-        delimiterAfterImage(c);
-        if (imageDict) {
-          const marker = imageMarker(c, data[i + 1]);
-          if (marker) imageWords.push(marker);
-        }
+        afterB = false;
         if (c === 0x25) mode = 'comment';
         else if (c === 0x28) {
           mode = 'string';
@@ -641,27 +595,34 @@ export function* walkContents(reader: Reader, page: StampPage, work: Work): Gene
         else if (c === 0x2f) token = '/'; // a name: never an operator
         continue;
       }
+      // The bytes "BI" in a word or a name, at any nesting: some reader may start an inline image there.
+      if (afterB && c === 0x49) throw inlineImage();
+      afterB = c === 0x42;
       if (token.length <= MAX_WORD) token += String.fromCharCode(c);
       else longWord = true;
     }
-    // The stream's end: a comment, string or inline image still open, or a word, would run on into the next stream for
-    // some readers and not for others. Our own streams start with an end of line, so the last one ends cleanly.
-    if (data.length > 0) edge = (mode as LexMode) !== 'normal' ? 'open' : token !== '' ? 'word' : undefined;
+    // The stream's end: a comment or string still open, or a word, would run on into the next stream for some readers
+    // and not for others. Our own streams start with an end of line, so the last one ends cleanly.
+    if (data.length > 0) edge = mode !== 'normal' ? 'open' : token !== '' ? 'word' : undefined;
+    const joinB: boolean = afterB;
     endToken();
-  }
-  if ((mode as LexMode) === 'image' && eiState === 3) {
-    mode = 'normal';
-    imageEnded(image);
+    afterB = joinB;
   }
   if (mode === 'comment') mode = 'normal';
-  if (mode !== 'normal' || nesting > 0 || imageDict) throw damaged('page contents that cannot be ended');
+  if (mode !== 'normal' || nesting > 0) throw damaged('page contents that cannot be ended');
   const extra = -lowest;
   if (extra > MAX_WRAP || depth > MAX_WRAP) throw damaged('page contents that leave more graphics states unbalanced than can be wrapped');
   if (marked > MAX_WRAP) throw damaged('page contents that leave more graphics states unbalanced than can be wrapped');
   return { extra, open: depth, inText, marked };
 }
 
-// ---- where an inline image ends ------------------------------------------------------------------------------
+/**
+ * The `details.reason` of page contents that hold an inline image: the bytes "BI" in a word or a name of the page's
+ * own content streams, at any nesting, outside strings, hex strings and comments. Readers end an inline image's data
+ * by rules of their own, so what follows it may be read differently; inline images in forms, Type 3 glyphs and
+ * appearance streams are in streams of their own and are stamped.
+ */
+export const INLINE_IMAGE = 'page contents with an inline image';
 
 /** The `details.reason` of page contents that some reader would split into other operators, or end elsewhere. */
 export const READ_DIFFERENTLY = 'page contents that readers read differently';
@@ -702,154 +663,6 @@ const OPERATORS = new Set(
   ('b B b* B* BDC BI BMC BT BX c cm CS cs d d0 d1 Do DP EI EMC ET EX f F f* G g gs h i ID j J K k l m M MP n q Q re RG rg ri s S ' +
     "SC sc SCN scn sh T* Tc Td TD Tf Tj TJ TL Tm Tr Ts Tw Tz v w W W* y ' \"").split(' '),
 );
-
-/** Where the readers that do not search for EI end an inline image's data. */
-type ExpectedEnd = { length: number } | { mark: 'hex' | 'a85' | 'dct' } | undefined;
-
-/**
- * What the walk has seen of an inline image's data, byte by byte (the data is not kept): enough to say, when its EI
- * is reached, whether the readers that end it otherwise end it there too.
- */
-interface ImageEnd {
-  expected: ExpectedEnd;
-  /** Bytes seen (the data, then the walk's "EI"). */
-  n: number;
-  /** The two bytes before the current one. */
-  b1: number;
-  b2: number;
-  /** "EI" followed by white space met in the data. */
-  earlyEi: boolean;
-  /** The indexes of the last three bytes that are not white space. */
-  last: [number, number, number];
-  /** The index of the end mark: the first ">" (ASCIIHex), the ">" of the first "~>" (ASCII85), the D9 of the first FF D9 (DCT). */
-  mark: number;
-}
-
-const newImageEnd = (expected: ExpectedEnd): ImageEnd => ({ expected, n: 0, b1: -1, b2: -1, earlyEi: false, last: [-1, -1, -1], mark: -1 });
-
-function imageByte(im: ImageEnd, c: number): void {
-  if (im.b2 === 0x45 && im.b1 === 0x49 && isSpace(c)) im.earlyEi = true;
-  if (!isSpace(c)) im.last = [im.n, im.last[0], im.last[1]];
-  if (im.mark < 0 && im.expected && 'mark' in im.expected) {
-    const m = im.expected.mark;
-    // ASCIIHex ends at ">", ASCII85 at "~>", a JPEG at its EOI marker (FF D9).
-    if ((m === 'hex' && c === 0x3e) || (m === 'a85' && c === 0x3e && im.b1 === 0x7e) || (m === 'dct' && c === 0xd9 && im.b1 === 0xff)) im.mark = im.n;
-  }
-  im.b2 = im.b1;
-  im.b1 = c;
-  im.n += 1;
-}
-
-/**
- * At the walk's end of an inline image (its "EI", the last two bytes seen): refused when the data holds "EI" and white
- * space before it, or when the length from width and height, or the filter's end mark, ends the data elsewhere: only
- * white space may lie between that end and the walk's "EI".
- */
-function imageEnded(im: ImageEnd): void {
-  const e = im.n - 2; // the index of the E
-  const before = im.last[2]; // the last byte before "EI" that is not white space
-  if (im.earlyEi) throw damaged(READ_DIFFERENTLY);
-  const x = im.expected;
-  if (!x) return;
-  if ('length' in x) {
-    if (x.length > e || before >= x.length) throw damaged(READ_DIFFERENTLY);
-  } else if (im.mark < 0 || im.mark >= e || before > im.mark) throw damaged(READ_DIFFERENTLY);
-}
-
-/** A delimiter in an inline image's dictionary, as a word that keeps the dictionary's shape (none for the others). */
-function imageMarker(c: number, next: number | undefined): string | undefined {
-  if (c === 0x3c) return next === 0x3c ? '<<' : '<hex>';
-  if (c === 0x3e) return next === 0x3e ? '>>' : undefined;
-  if (c === 0x28) return '(string)';
-  if (c === 0x5b) return '[';
-  if (c === 0x5d) return ']';
-  return undefined;
-}
-
-const KEYS: Record<string, string> = { W: 'W', Width: 'W', H: 'H', Height: 'H', BPC: 'BPC', BitsPerComponen: 'BPC', BitsPerComponent: 'BPC', CS: 'CS', ColorSpace: 'CS', F: 'F', Filter: 'F', IM: 'IM', ImageMask: 'IM' };
-const DEVICE_COMPONENTS: Record<string, number> = { G: 1, DeviceGray: 1, CalGray: 1, RGB: 3, DeviceRGB: 3, CalRGB: 3, Lab: 3, CMYK: 4, DeviceCMYK: 4 };
-
-/**
- * Where the readers that do not search for EI end an inline image, from the words of its dictionary: the length from
- * width, height, bits and components for unfiltered data, the end mark for ASCIIHex and ASCII85 data; undefined where
- * neither applies or cannot be known.
- */
-function expectedEnd(reader: Reader, page: StampPage, words: string[]): ExpectedEnd {
-  const values = new Map<string, string | string[]>();
-  for (let i = 0; i < words.length - 1; ) {
-    const key = words[i];
-    i += 1;
-    if (!key.startsWith('/')) continue;
-    const name = KEYS[key.slice(1)];
-    const open = words[i];
-    let value: string | string[] | undefined;
-    if (open === '[' || open === '<<') {
-      const close = open === '[' ? ']' : '>>';
-      const list: string[] = [];
-      let depth = 0;
-      for (; i < words.length; i += 1) {
-        if (words[i] === open) depth += 1;
-        else if (words[i] === close && --depth === 0) break;
-        else if (depth === 1) list.push(words[i]);
-      }
-      i += 1;
-      value = open === '[' ? list : undefined;
-    } else {
-      value = open;
-      i += 1;
-    }
-    if (name && value !== undefined && !values.has(name)) values.set(name, value);
-  }
-  const filter = values.get('F');
-  const first = Array.isArray(filter) ? filter[0] : filter;
-  if (first !== undefined) {
-    if (first === '/AHx' || first === '/ASCIIHexDecode') return { mark: 'hex' };
-    if (first === '/A85' || first === '/ASCII85Decode') return { mark: 'a85' };
-    if (first === '/DCT' || first === '/DCTDecode') return { mark: 'dct' };
-    return undefined;
-  }
-  const whole = (v: string | string[] | undefined): number | undefined => {
-    const n = typeof v === 'string' ? Number(v) : NaN;
-    return Number.isInteger(n) && n > 0 ? n : undefined;
-  };
-  const width = whole(values.get('W'));
-  const height = whole(values.get('H'));
-  const mask = values.get('IM') === 'true';
-  const bits = mask ? 1 : whole(values.get('BPC'));
-  const components = mask ? 1 : componentsOf(reader, page, values.get('CS'));
-  if (!width || !height || !bits || ![1, 2, 4, 8, 16].includes(bits) || !components) return undefined;
-  return { length: Math.ceil((width * components * bits) / 8) * height };
-}
-
-/** The components of an inline image's colour space: a device or calibrated space, an indexed one, or a resource. */
-function componentsOf(reader: Reader, page: StampPage, cs: string | string[] | undefined): number | undefined {
-  if (Array.isArray(cs)) return cs[0] === '/I' || cs[0] === '/Indexed' ? 1 : cs[0] ? DEVICE_COMPONENTS[cs[0].slice(1)] : undefined;
-  if (cs === undefined || !cs.startsWith('/')) return undefined;
-  const own = DEVICE_COMPONENTS[cs.slice(1)];
-  if (own) return own;
-  const { resDict } = resourcesOf(reader, page);
-  const spaces = reader.resolve(resDict?.get('ColorSpace'));
-  return spaces instanceof PdfDict ? resourceComponents(reader, reader.resolve(spaces.get(cs.slice(1)))) : undefined;
-}
-
-/** The components of a colour space resource; undefined for a pattern or what cannot be known. */
-function resourceComponents(reader: Reader, space: PdfValue): number | undefined {
-  if (space instanceof PdfName) return DEVICE_COMPONENTS[space.name];
-  if (!Array.isArray(space)) return undefined;
-  const family = reader.resolve(space[0]);
-  if (!(family instanceof PdfName)) return undefined;
-  if (family.name === 'Indexed' || family.name === 'I' || family.name === 'Separation') return 1;
-  if (family.name === 'DeviceN') {
-    const names = reader.resolve(space[1]);
-    return Array.isArray(names) && names.length > 0 ? names.length : undefined;
-  }
-  if (family.name === 'ICCBased') {
-    const stream = reader.resolve(space[1]);
-    const n = stream instanceof PdfDict ? reader.resolve(stream.get('N')) : undefined;
-    return n === 1 || n === 3 || n === 4 ? n : undefined;
-  }
-  return DEVICE_COMPONENTS[family.name];
-}
 
 /** The content streams of /Contents, in order: a reference that resolves to an array is replaced by its elements. */
 export function contentsOf(reader: Reader, contents: PdfValue | undefined): PdfValue[] {

@@ -81,12 +81,12 @@ export function* stampSteps(snapshot: StampSnapshot, work: Work): Generator<void
   const gids = new Set<number>();
   let lines = 1;
   let truncated = false;
-  for (const page of pages) {
+  for (const [i, page] of pages.entries()) {
     work.checkpoint();
     yield;
     const found = geometryOf(reader, page);
     const geometry = found ?? { media: [...DEFAULT_MEDIA_BOX] as [number, number, number, number], crop: undefined, rotate: 0, userUnit: 1 };
-    const wrap = yield* walkContents(reader, page, work);
+    const wrap = yield* walkContents(reader, page, i + 1, work);
     const fontName = yield* fontNameOf(reader, page);
     const drawn = pageColour(page);
     const spaceName = isOwn(drawn) ? yield* colourSpaceNameOf(reader, page) : undefined;

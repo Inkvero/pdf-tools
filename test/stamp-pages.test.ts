@@ -19,7 +19,7 @@ const T = 'Beleg · Ayşe Yılmaz · durch Đorđe Čolić · 2026-12-22';
  * through two paths, and files readers repair each in its own way (no sound last section).
  */
 const REFUSED: ReadonlySet<StampCaseName> = new Set([
-  'open-inline-image', 'extra-Q-1025', 'page-in-two-kids-inherited', 'stream-length',
+  'open-inline-image', 'closed-inline-image', 'extra-Q-1025', 'page-in-two-kids-inherited', 'stream-length',
   'startxref-nowhere', 'startxref-nowhere-updated', 'missing-xref-keyword', 'root-broken', 'prev-loop',
   'xref-short-subsection', 'xref-stream-no-W', 'xref-stream-short-rows', 'entry-offsets',
 ]);
@@ -324,7 +324,6 @@ test('the contents walk: the q opened before, what closes after', async () => {
     ['open-BT', '\nq\n', '\nET\nQ\n'],
     ['non-nested-q-Q', '\nq q q\n', '\nQ Q Q\n'],
     ['q-and-Q-in-strings', '\nq\n', '\nQ\n'],
-    ['closed-inline-image', '\nq\n', '\nQ\n'],
   ];
   for (const [name, openText, closeText] of cases) {
     const { reading, pages } = await readBack((await stamp(stampCase(name), { text: 'x' })).bytes);
@@ -340,9 +339,11 @@ test('the contents walk: the q opened before, what closes after', async () => {
     expect(streamText(reading, list.at(-2))).toBe('\nQ\n');
     expect((await expectCode(stamp(stampCase('extra-Q-1025'), { text: 'x' }), 'DAMAGED')).message).toMatch(/unbalanced/);
   }
-  // Contents that end inside an inline image cannot be closed by what follows them.
-  const e = await expectCode(stamp(stampCase('open-inline-image'), { text: 'x' }), 'DAMAGED');
-  expect(e.message).toMatch(/cannot be ended/);
+  // A page whose contents hold an inline image, ended or not, is refused.
+  for (const name of ['open-inline-image', 'closed-inline-image'] as const) {
+    const e = await expectCode(stamp(stampCase(name), { text: 'x' }), 'DAMAGED');
+    expect(e.details, name).toEqual({ reason: 'page contents with an inline image', page: 1 });
+  }
 });
 
 describe('the contents walk closes marked content as every reader needs', () => {

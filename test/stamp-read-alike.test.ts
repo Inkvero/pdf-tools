@@ -46,17 +46,12 @@ describe('page contents that readers read differently are refused', () => {
     await refused(')', ['q 1 0 0 rg ) 10 10 50 50 re f Q\n']);
   });
 
-  it('a comment, string, hex string, inline image or word left open at the end of a stream that is not the last', async () => {
+  it('a comment, string, hex string or word left open at the end of a stream that is not the last', async () => {
     await refused('comment', ['q % a comment', ' Q 1 0 0 rg\n']);
     await refused('string', ['q BT /F1 1 Tf (ab', 'c) Tj ET Q\n']);
     await refused('hex string', ['q BT /F1 1 Tf <61', '62> Tj ET Q\n']);
-    await refused('inline image', ['q BI /W 1 /H 1 /BPC 8 /CS /G ID \x80', ' EI Q\n']);
     await refused('word', ['q 1 0 0 rg B', 'T ET Q\n']);
     await refused('word, empty stream, word', ['q', '', 'Q\n']);
-  });
-
-  it('ID followed by a delimiter instead of white space', async () => {
-    await refused('ID(', ['q BI /W 1 /H 1 /BPC 8 /CS /G ID(\x80 EI Q\n']);
   });
 });
 
