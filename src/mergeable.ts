@@ -135,8 +135,11 @@ export const PAGE_KEYS: ReadonlyMap<string, Rule> = new Map<string, Rule>([
 /** The page entries the copy leaves out (besides `/Parent`, which it writes anew). */
 export const PAGE_DROPS: ReadonlySet<string> = new Set([...PAGE_KEYS].filter(([, r]) => r.do === 'drop').map(([k]) => k));
 
-/** Active content that refuses an input: every kind counted but links to the web, embedded files and the open action (decided on its own). */
-const ACCEPTED_ACTIVE = new Set<ActiveKind>(['uri', 'embeddedFile', 'openAction']);
+/**
+ * Active content that refuses an input: every kind counted but links (`uriOther` counts some of the same links as
+ * `uri`), embedded files and the open action (decided on its own).
+ */
+const ACCEPTED_ACTIVE = new Set<ActiveKind>(['uri', 'uriOther', 'embeddedFile', 'openAction']);
 
 /** What a reference into the catalog or a page tree node does, from what the pages reach: refused. */
 const PAGE_TREE_REFERENCE: 'refuse' | 'null' = 'refuse';

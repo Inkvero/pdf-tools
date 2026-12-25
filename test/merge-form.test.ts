@@ -246,6 +246,9 @@ describe('what the pages reach', () => {
     const web = await between(linked('/A << /S /URI /URI (https://shop.example/orders/1001) >>'));
     expect(web.report.inputs[1].dropped).toEqual([]);
     expect(text(web.bytes)).toContain('/URI');
+    // A link whose address is not an ordinary web link (counted under uriOther) is accepted as before.
+    const other = await between(linked('/A << /S /URI /URI (file://host/share/terms.pdf) >>'));
+    expect(other.report.inputs[1].dropped).toEqual([]);
   });
 
   it('leaves out a link to a named destination, and reports it', async () => {
