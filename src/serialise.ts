@@ -88,7 +88,7 @@ export function numberText(n: number): string {
 /**
  * The text of a number that was written as a real in the file it was read from: as `numberText`, with `.0` after a
  * whole number. Some readers read a key that wants an integer as absent when its value is written as a real (`/F 2.0`,
- * `/Rotate 90.0`), so a copy keeps the form.
+ * `/LC 1.0`), so a copy keeps the form.
  */
 export function realText(n: number): string {
   const s = numberText(n);

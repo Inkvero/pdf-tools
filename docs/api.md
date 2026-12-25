@@ -631,9 +631,10 @@ it; beside a usable `/CropBox`, where readers do not agree on its size, the page
   showed it.
 - An inherited `/MediaBox`, `/CropBox` or `/Rotate` is written on the page itself.
 - A number that the copied values held written as a real is written as a real again, a whole one with `.0`
-  (`/Rotate 90.0`, `/F 2.0` in a direct annotation, `/LC 1.0` in a direct graphics state, the high value of an
-  `/Indexed` colour space): some readers read a key that wants an integer as absent when its value is a real, and
-  writing `2` for `2.0` would change how they show the page.
+  (`/F 2.0` in a direct annotation, `/LC 1.0` in a direct graphics state, the high value of an `/Indexed` colour
+  space, a box such as `[0 0 595.0 842]`): some readers read a key that wants an integer as absent when its value is
+  a real, and writing `2` for `2.0` would change how they show the page. A `/Rotate` written as a real is refused
+  (see the errors below).
 - A stream listed among a node's `/Kids` (an image, say) is not a page to any reader: it is left as it is, and gets
   no stamp. `open()` counts it as a page, so it is counted in `report.pages`, in `details.page` and against
   `maxPages` all the same.
@@ -740,8 +741,8 @@ a page with a `/UserUnit`.
   - a page tree of an irregular shape: a kid that is not a dictionary, a page written directly in `/Kids`, a
     `/Count` larger than the pages found, a root of the tree typed `/Page`, a node typed neither `/Pages` nor
     `/Page`, a second page written inside `/Kids`;
-  - a `/Rotate` that is not a whole multiple of 90 (45, or a real number), one of the wrong form on the page over a
-    usable one above, or one beyond 32 bits;
+  - a `/Rotate` beyond 32 bits that is an integer multiple of 90 (any other `/Rotate` that is not one is refused,
+    see the errors below);
   - a box that readers take differently: a `/MediaBox` of the wrong form on the page over a usable one above, a
     `/MediaBox` or `/CropBox` without width, numbers beyond 32 bits;
   - page content that restores more graphics states than it saves (a `Q` with no `q` open): pdf.js and poppler
@@ -839,6 +840,13 @@ Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIM
     `/Type` is not `/Page`, or a node between the root and a page whose `/Type` is not `/Pages` (a missing `/Type`
     counts). Readers that go by `/Type` take such an entry for something else or skip it, so the pages they show
     differ. The root of the page tree is not looked at.
+  - `'a page whose /Rotate is not an integer multiple of 90'`: the `/Rotate` in force (the page's own, or else the
+    nearest node's above it; null, or a reference to nothing, counts as absent) is not an integer written in digits
+    that is a multiple of 90, directly or as an object of its own that holds only that integer: `90.0`, `45`, `/R90`
+    are refused. Readers turn such a page each in its own way (poppler reads `90.0` as no rotation where pdf.js and
+    MuPDF turn the page; a value that is not a multiple of 90 is taken as 0 or rounded), and the stamp, placed for
+    one rotation, would land on another side of the page for some of them. A number with an exponent or too long to
+    read alike is refused as syntax readers read differently (`'a page that readers read differently'`).
 - `LIMIT_EXCEEDED` with `details.limit` `'maxAddedBytes'`;
 - `LIMIT_EXCEEDED` with `details.limit` `'maxObjectValues'` for a page whose merged resources would pass
   `maxObjectValues`: the new version of a page holds its resources and `/Font` copied into one object, so resources

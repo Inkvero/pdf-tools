@@ -1,16 +1,18 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// The stamp writes a new version of each page: its own entries, the inherited /MediaBox, /CropBox and /Rotate, and its
+// The stamp writes a new version of each page: its own entries, the inherited /MediaBox and /CropBox, and its
 // resources, copied shallowly with the direct dictionaries and arrays they hold. A number written there as a real with
-// a whole value (`/F 2.0`, `/LC 1.0`, `/Rotate 90.0`, `[/Indexed /DeviceRGB 1.0 <...>]`) is written as a real again:
-// poppler, and MuPDF for some keys, read a key that wants an integer as absent when it is written as a real, so writing
-// `2` for `2.0` would change how they show the page. Each case gives the same pixels outside the stamp before and after.
+// a whole value (`/F 2.0`, `/LC 1.0`, `[/Indexed /DeviceRGB 1.0 <...>]`) is written as a real again: poppler, and
+// MuPDF for some keys, read a key that wants an integer as absent when it is written as a real, so writing `2` for
+// `2.0` would change how they show the page. Each case gives the same pixels outside the stamp before and after. A
+// `/Rotate` written as a real is refused instead (test/stamp-rotate.test.ts): the stamp is placed for one rotation.
 
 import { stamp } from '../src/index.ts';
+import { PAGE_TREE_REASONS } from '../src/stamp-page.ts';
 import { buildPdf, text, type PdfObject } from './support/build.ts';
 import { availableReaders, extractText, render } from './support/readers.ts';
-import { hasTool, qpdfTransform } from './support/tools.ts';
+import { expectCode, hasTool, qpdfTransform } from './support/tools.ts';
 
 /** A 200 by 300 page with `page` entries, under a node with `node` entries, and further objects. */
 function file(page: string, node = '', objects: PdfObject[] = []): Uint8Array {
@@ -87,10 +89,12 @@ describe('numbers written as reals in what the stamp copies are written as reals
     await keeps('ExtGState', input, ['/LC 1.0', '/LJ 1.0']);
   });
 
-  it('a page rotation, on the page and inherited', async () => {
-    for (const [rotate, as] of [['90.0', '90.0'], ['90.', '90.0'], ['-90.0', '-90.0'], ['450.0', '450.0']]) {
-      await keeps(`/Rotate ${rotate} on the page`, file(`/MediaBox [0 0 200 300] /Rotate ${rotate}`), [`/Rotate ${as}`], true);
-      await keeps(`/Rotate ${rotate} inherited`, file('/MediaBox [0 0 200 300]', `/Rotate ${rotate} `), [`/Rotate ${as}`], true);
+  it('but a page rotation written as a real, on the page or inherited, is refused', async () => {
+    for (const rotate of ['90.0', '90.', '-90.0', '450.0']) {
+      for (const input of [file(`/MediaBox [0 0 200 300] /Rotate ${rotate}`), file('/MediaBox [0 0 200 300]', `/Rotate ${rotate} `)]) {
+        const e = await expectCode(stamp(input, { text: 'Received' }), 'DAMAGED');
+        expect(e.details, rotate).toEqual({ reason: PAGE_TREE_REASONS.rotate, page: 1 });
+      }
     }
   });
 
@@ -116,11 +120,11 @@ describe('numbers written as reals in what the stamp copies are written as reals
 
   it.runIf(hasTool('qpdf'))('in an encrypted file, whose copies are made anew', async () => {
     const annotation = '/Annots [<< /Type /Annot /Subtype /Square /Rect [24 150 169 250] /F 2.0 /C [0 0 1.0] /Contents (a note) >>]';
-    const plainFile = file(`/MediaBox [0 0 200 300] /Rotate 90.0 ${annotation} /Resources << /ExtGState << /G1 << /LC 1.0 >> >> >>`);
+    const plainFile = file(`/MediaBox [0 0 200.0 300] ${annotation} /Resources << /ExtGState << /G1 << /LC 1.0 >> >> >>`);
     const input = qpdfTransform(plainFile, ['--encrypt', '', 'owner', '128', '--use-aes=y', '--', '--object-streams=disable']);
     const { bytes, report } = await stamp(input, { text: 'Received' });
     expect(report.encrypted).toBe(true);
     const decrypted = text(qpdfTransform(bytes, ['--decrypt', '--object-streams=disable']));
-    for (const w of ['/Rotate 90.0', '/F 2.0', '/LC 1.0', '[ 0 0 1.0 ]']) expect(decrypted, w).toContain(w);
+    for (const w of ['/MediaBox [ 0 0 200.0 300 ]', '/F 2.0', '/LC 1.0', '[ 0 0 1.0 ]']) expect(decrypted, w).toContain(w);
   });
 });

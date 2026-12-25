@@ -16,6 +16,7 @@ import { readPages, type PageNode } from './document.ts';
 import type { PageGeometry } from './stamp-layout.ts';
 import { damaged, limitError, PdfToolsError } from './errors.ts';
 import type { Definition, Reader } from './reader.ts';
+import { wholeObject } from './page-image.ts';
 import { stringBytes } from './text.ts';
 import { PdfDict, PdfName, PdfRef, PdfString, withReals, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
@@ -62,6 +63,10 @@ export function* collectPages(reader: Reader, catalog: PdfDict, work: Work): Gen
     // Without a usable media box, readers draw the page at their default size; beside a usable crop box some take
     // the crop box instead, and the default box the new version writes would bring in a crop box others ignored.
     if (!boxOf(reader, inherited(reader, leaf, 'MediaBox')?.value) && boxOf(reader, inherited(reader, leaf, 'CropBox')?.value)) throw pageTreeDamaged('cropWithoutMedia', i + 1);
+    // A /Rotate in force of any other form than an integer multiple of 90 is read differently by readers (poppler
+    // takes `90.0` as no rotation, pdf.js and MuPDF turn the page), and the stamp would land elsewhere for some.
+    const rotate = inherited(reader, leaf, 'Rotate');
+    if (rotate && !quarterTurns(reader, rotate)) throw pageTreeDamaged('rotate', i + 1);
     if (leaf.via instanceof PdfRef) {
       // A page object met again: its paths must agree (the first was checked against its /Parent already).
       const first = seen.get(leaf.via.num);
@@ -117,6 +122,7 @@ export const PAGE_TREE_REASONS = {
   irregular: 'a page that readers read differently',
   cropWithoutMedia: 'a page with a /CropBox but no usable /MediaBox',
   untyped: 'a page or page tree node without the /Type its place in the tree requires',
+  rotate: 'a page whose /Rotate is not an integer multiple of 90',
 } as const;
 
 const pageTreeDamaged = (kind: keyof typeof PAGE_TREE_REASONS, page: number): PdfToolsError =>
@@ -432,6 +438,23 @@ function keep(n: PageNode, key: string, found: Inherited | null): void {
     inheritedMemo.set(n, memo);
   }
   memo.set(key, found);
+}
+
+/**
+ * Whether a /Rotate in force is an integer multiple of 90 written in digits: directly in its dictionary, or as an
+ * object of its own (or in an object stream) that holds only such an integer.
+ */
+function quarterTurns(reader: Reader, found: Inherited): boolean {
+  let value: PdfValue;
+  if (found.value instanceof PdfRef) {
+    const { value: v, definition } = reader.resolveWithDefinition(found.value);
+    if (definition === undefined || !wholeObject(reader, definition)) return false;
+    value = v;
+  } else {
+    if (found.on.node.reals?.includes('Rotate')) return false;
+    value = found.value;
+  }
+  return typeof value === 'number' && Number.isSafeInteger(value) && value % 90 === 0;
 }
 
 function boxOf(reader: Reader, v: PdfValue | undefined): [number, number, number, number] | undefined {
