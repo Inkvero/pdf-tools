@@ -11,7 +11,16 @@
 // raised). Those inputs make about a million objects each: each is copied twice from a collected heap and the
 // shorter longest step counts, since a long step of the copy is there in every run and a collection that stops the
 // process lands in one. The inputs are made in code.
+//
+// A step's time is its own: its wall time less the pauses of the garbage collector that fall inside it, as Node
+// reports them (performance entries of type 'gc', each a pause of the main thread, on the performance.now() clock).
+// A collection starts when the heap reaches a limit set from what is live, so where one lands depends on how much
+// reading holds: holding less moves a collection of what the copy leaves behind into the copy, in both runs alike.
+// Such a pause is not work of a step. Nothing else is taken off, so a step that itself runs long is still long (the
+// last test checks that).
 
+import { PerformanceObserver } from 'node:perf_hooks';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { copyInput } from '../src/copy.ts';
 import { analyse, readPages, type PageNode, type Reading } from '../src/document.ts';
 import { checkDocument, InputRules, PAGE_DROPS } from '../src/mergeable.ts';
@@ -21,15 +30,55 @@ import { drive, Work } from '../src/work.ts';
 import { buildPdf, type PdfObject } from './support/build.ts';
 import { allowance, sample, slowdown } from './support/pace.ts';
 
-/** Runs `steps` to the end, each step timed: its value and the longest step, in ms. */
-function timed<T>(steps: Generator<void, T, void>): { value: T; longest: number } {
-  let longest = 0;
+/** The collector's pauses seen so far, as [start, end] on the performance.now() clock. */
+const pauses: [number, number][] = [];
+const observer = new PerformanceObserver((list) => {
+  for (const e of list.getEntries()) pauses.push([e.startTime, e.startTime + e.duration]);
+});
+beforeAll(() => observer.observe({ entryTypes: ['gc'] }));
+afterAll(() => observer.disconnect());
+
+/** Runs `steps` to the end: its value and when each step started and ended. */
+function timed<T>(steps: Generator<void, T, void>): { value: T; spans: [number, number][] } {
+  const spans: [number, number][] = [];
   for (;;) {
     const start = performance.now();
     const step = steps.next();
-    longest = Math.max(longest, performance.now() - start);
-    if (step.done) return { value: step.value, longest };
+    spans.push([start, performance.now()]);
+    if (step.done) return { value: step.value, spans };
   }
+}
+
+/**
+ * Each step of `spans` with its wall time, the time of the collector's pauses the runtime reported inside it, and its
+ * own time (the one less the other), in ms. (The observer reports pauses after the fact: the event loop gets a turn
+ * first, and what is still queued is taken.) Only reported pauses are taken off: a step inside which no pause was
+ * reported keeps all of its wall time.
+ */
+async function ownTimes(spans: [number, number][]): Promise<{ wall: number; paused: number; own: number }[]> {
+  await sleep(0);
+  for (const e of observer.takeRecords()) pauses.push([e.startTime, e.startTime + e.duration]);
+  const inRun = pauses.filter(([, end]) => end >= spans[0][0]).sort((x, y) => x[0] - y[0]);
+  pauses.length = 0;
+  return spans.map(([start, end]) => {
+    let paused = 0;
+    for (const [ps, pe] of inRun) {
+      if (ps >= end) break;
+      paused += Math.max(0, Math.min(end, pe) - Math.max(start, ps));
+    }
+    return { wall: end - start, paused, own: end - start - paused };
+  });
+}
+
+/** The longest own time and the longest wall time of the steps in `spans`, in ms. */
+async function longestOwn(spans: [number, number][]): Promise<{ own: number; wall: number }> {
+  let own = 0;
+  let wall = 0;
+  for (const t of await ownTimes(spans)) {
+    own = Math.max(own, t.own);
+    wall = Math.max(wall, t.wall);
+  }
+  return { own, wall };
 }
 
 /** The longest step of the merge's own work on `bytes` once it is read and its pages found: the checks and the copy. */
@@ -54,7 +103,8 @@ async function longestStep(bytes: Uint8Array, limits: Partial<Limits> = {}): Pro
     }),
   );
   expect(copied.value.pages.length).toBe(leaves.length);
-  return Math.max(checked.longest, copied.longest);
+  const { own } = await longestOwn([...checked.spans, ...copied.spans]);
+  return own;
 }
 
 /** A one-page price list whose page reaches one object, `body`, through its resources. */
@@ -160,5 +210,50 @@ describe('the steps of a merge, inside one value', () => {
     }
     const factor = slowdown([...before, ...sample()]);
     for (let i = 0; i < inputs.length; i += 1) expect(longest[i], inputs[i][0]).toBeLessThan(allowance(15, factor, 50));
+  });
+
+  it('count a step that is long by itself as long, and take off only a pause the runtime reports inside a step', async () => {
+    const gc = (globalThis as { gc?: () => void }).gc;
+    // The longest of the steps, by wall time.
+    const longestOf = async (spans: [number, number][]) => (await ownTimes(spans)).reduce((x, y) => (y.wall > x.wall ? y : x));
+
+    // A step that spins for 100 ms on whole numbers, looking at the clock only every 100,000 rounds, so that it
+    // allocates next to nothing, and a step that waits 100 ms without running at all. In neither is a collection
+    // reported, and all of each is its own: well over the 50 ms the merge's steps are held to. (A collection still
+    // under way from the tests before could end inside a step: one is run to its end first.)
+    function* busy(): Generator<void, number, void> {
+      yield;
+      const until = performance.now() + 100;
+      let x = 1;
+      while (performance.now() < until) for (let k = 0; k < 100_000; k += 1) x = (x * 31 + k) | 0;
+      yield;
+      return x;
+    }
+    function* blocked(): Generator<void, number, void> {
+      yield;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+      yield;
+      return 0;
+    }
+    for (const long of [busy, blocked]) {
+      gc?.();
+      const step = await longestOf(timed(long()).spans);
+      expect(step.paused, long.name).toBe(0);
+      expect(step.own, long.name).toBe(step.wall);
+      expect(step.own, long.name).toBeGreaterThanOrEqual(95);
+    }
+
+    // A step that only collects a heap that holds much: the runtime reports the pause, and it is not the step's own.
+    if (!gc) return;
+    const held = Array.from({ length: 1_000_000 }, (_, i) => ({ i, name: `row ${i}` }));
+    function* collect(): Generator<void, number, void> {
+      yield;
+      gc!();
+      yield;
+      return held.length;
+    }
+    const collected = await longestOf(timed(collect()).spans);
+    expect(collected.paused).toBeGreaterThan(0);
+    expect(collected.own).toBeLessThan(collected.wall);
   });
 });
