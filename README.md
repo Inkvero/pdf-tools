@@ -51,8 +51,8 @@ Node 22 or later. ES modules only. No runtime dependencies.
   },
   metadata: { infoFields: ['Title', 'Producer'], customInfoFields: 0, xmp: true },
   active: {
-    javascript: 0, launch: 0, uri: 0, submitForm: 0, importData: 0, embeddedFile: 0, xfa: 0, richMedia: 0,
-    openAction: 0, additionalActions: 0, goToRemote: 0, goToEmbedded: 0, media: 0, threeD: 0,
+    javascript: 0, launch: 0, uri: 0, uriOther: 0, submitForm: 0, importData: 0, embeddedFile: 0, xfa: 0,
+    richMedia: 0, openAction: 0, additionalActions: 0, goToRemote: 0, goToEmbedded: 0, media: 0, threeD: 0,
   },
 }
 ```
@@ -160,7 +160,8 @@ Each count is the number of dictionaries of that kind found in the file:
 | --- | --- |
 | `javascript` | an action with `/S /JavaScript`, or any dictionary with a `/JS` entry |
 | `launch` | `/S /Launch` actions (start a program or open a file) |
-| `uri` | `/S /URI` actions (open a web address), including ordinary links |
+| `uri` | `/S /URI` actions (open a web address), every one, ordinary links included |
+| `uriOther` | the `/S /URI` actions among `uri` whose address is not an ordinary web or mail link (`http://`, `https://` or `mailto:`; the exact rules are in [docs/api.md](docs/api.md#link-addresses)): `javascript:`, `file:`, `data:`, an address without a scheme, and anything else |
 | `submitForm` | `/S /SubmitForm` actions (send form data somewhere) |
 | `importData` | `/S /ImportData` actions (load form data from a file) |
 | `embeddedFile` | embedded files: `/Type /EmbeddedFile` streams and the files `/EF` entries refer to, each file once |
@@ -180,7 +181,7 @@ Which action types are active:
 | --- | --- | --- |
 | `JavaScript` (or any `/JS` entry) | `javascript` | runs a script |
 | `Launch` | `launch` | starts a program or opens a file |
-| `URI` | `uri` | opens a web address |
+| `URI` | `uri`, and `uriOther` when the address is not an ordinary link | opens a web address |
 | `SubmitForm`, `ImportData` | `submitForm`, `importData` | sends form data out, loads it from a file |
 | `GoToR`, `GoToE` | `goToRemote`, `goToEmbedded` | opens another PDF, or one embedded in this one |
 | `Sound`, `Movie`, `Rendition` | `media` | plays media |
@@ -190,7 +191,9 @@ Which action types are active:
 
 An `/OpenAction` or an `/AA` entry counts under `openAction` or `additionalActions` only when its action is active
 (by any definition of the objects involved) or its `/Next` chain holds an active one. Opening at a page (a
-destination, or `/S /GoTo`) is not active content and is very common.
+destination, or `/S /GoTo`) is not active content and is very common. A URI action that runs on opening the
+document or on an event therefore counts twice: under `openAction` or `additionalActions`, and under `uri` (and
+`uriOther` when its address is not an ordinary link).
 
 Where a reference leads nowhere:
 
