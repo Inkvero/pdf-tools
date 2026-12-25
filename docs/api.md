@@ -592,7 +592,18 @@ it; beside a usable `/CropBox`, where readers do not agree on its size, the page
   before it, and a page whose content leaves `q` open gets that many more `Q` after it, up to 1,024 either way. A
   text object or a marked-content sequence (`BMC`, `BDC`) the content leaves open is ended after it (`ET`, `EMC`), so
   that no optional content group the page left open can hide the stamp. A page that needs more, and a page whose
-  content ends inside a string, an array, a dictionary or an inline image, is `DAMAGED`.
+  content ends inside a string, an array or a dictionary, is `DAMAGED`.
+- **A page whose own content streams hold an inline image is `DAMAGED`**, with the reason `'page contents with an
+  inline image'` and `details.page`. Readers end an inline image's data by rules of their own (the length its width
+  and height give, the filter's end mark, the first `EI` with or without white space after it, a look ahead at what
+  follows), so the `q` and `Q` after it can be counted differently and no wrapping is right for all of them. A
+  reader starts an inline image only at the word `BI`, and pdf.js reads one inside an array or a dictionary too and
+  splits longer words such as `qBI`, so the page is refused wherever its content streams hold the bytes `BI` in a
+  word or a name, at any depth of arrays and dictionaries, outside strings, hex strings and comments (a `B` at the end
+  of one stream and an `I` at the start of the next count too). `BI` inside a string, a hex string or a comment is
+  stamped. Inline images inside forms, Type 3 glyphs and annotation appearances are stamped: each of those is a
+  content stream of its own, which every reader parses on its own, so nothing in it runs on into the page's
+  content.
 - **Only contents that every reader reads alike are wrapped.** The wrapping counts the page's `q` and `Q` as readers
   count them, and readers split some contents into operators differently (pdf.js, poppler and MuPDF each have their
   own rules), so a page is stamped only when its contents are of a form they all read alike; any other page is
@@ -606,15 +617,8 @@ it; beside a usable `/CropBox`, where readers do not agree on its size, the page
     it and one unknown word to the others; a number written against letters (`1q`) is split by pdf.js and poppler
     and not by MuPDF;
   - no `)` outside a string (pdf.js stops reading the page there);
-  - no comment, string, hex string, inline image or word left open at the end of a content stream that is not the
+  - no comment, string, hex string or word left open at the end of a content stream that is not the
     last (readers that join the streams read on into the next, readers that put an end of line between them do not);
-  - each inline image ends in the same place for every reader. pdf.js ends its data at the filter's end mark
-    (`>` for `/ASCIIHexDecode`, `~>` for `/ASCII85Decode`, the JPEG's end marker for `/DCTDecode`) or else at the
-    first `EI` followed by white space and an operator; poppler and MuPDF after the bytes its width and height give
-    (unfiltered data). The image is accepted when `ID` is followed by white space, when its data holds no `EI`
-    followed by white space before the end the stamp takes (an `EI` with white space before it and a space or an end
-    of line after it, then an operator or an operand), and when the byte length or the end mark leaves only white
-    space before that `EI`;
   - each content stream's `/Length` is the length of its data (pdf.js and MuPDF end the data at `endstream`,
     poppler reads the bytes `/Length` gives, and on into what follows).
 - `/Resources` becomes a new dictionary: the resources in force, copied, with the stamp's font added to `/Font` under
@@ -626,6 +630,10 @@ it; beside a usable `/CropBox`, where readers do not agree on its size, the page
   a name, a stray byte). Copied as this reading reads them, such resources would show the page as some readers never
   showed it.
 - An inherited `/MediaBox`, `/CropBox` or `/Rotate` is written on the page itself.
+- A number that the copied values held written as a real is written as a real again, a whole one with `.0`
+  (`/Rotate 90.0`, `/F 2.0` in a direct annotation, `/LC 1.0` in a direct graphics state, the high value of an
+  `/Indexed` colour space): some readers read a key that wants an integer as absent when its value is a real, and
+  writing `2` for `2.0` would change how they show the page.
 - A stream listed among a node's `/Kids` (an image, say) is not a page to any reader: it is left as it is, and gets
   no stamp. `open()` counts it as a page, so it is counted in `report.pages`, in `details.page` and against
   `maxPages` all the same.
@@ -795,6 +803,9 @@ Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIM
     - `'page contents that cannot be ended'`, `'page contents that leave more graphics states unbalanced than
       can be wrapped'` and `'page contents that readers read differently'`, for a page the wrapping cannot hold (see
       **What is written**);
+    - `'page contents with an inline image'`, with `details.page`, for a page whose own content streams hold an
+      inline image (`BI`); inline images inside forms, Type 3 glyphs and appearances are stamped (see **What is
+      written**);
     - `'page resources that readers read differently'`, for a page whose resources or `/Font` would be copied as
       only this reading reads them (see **What is written**);
     - `'a file that readers repair differently'`, for a file that cannot take an ordinary update (see **What is
@@ -1482,7 +1493,7 @@ class PdfToolsError extends Error {
 | `code` | `details` |
 | --- | --- |
 | `NOT_PDF` | |
-| `DAMAGED` | `reason` (fixed words), sometimes `offset`; from `open` and `inspect`, `truncated: true` when the file does not end where a PDF ends (as `structure.truncated`): it was likely cut off. A hint, not a proof. The key is absent otherwise, never `false`; from `stamp`, for a page tree readers read differently, `page` |
+| `DAMAGED` | `reason` (fixed words), sometimes `offset`; from `open` and `inspect`, `truncated: true` when the file does not end where a PDF ends (as `structure.truncated`): it was likely cut off. A hint, not a proof. The key is absent otherwise, never `false`; from `stamp`, for a page tree readers read differently or a page whose contents hold an inline image, `page` |
 | `ENCRYPTED` | `revision` |
 | `WRONG_PASSWORD` | `revision` |
 | `UNSUPPORTED_SECURITY` | `reason`: `'certificate'`, `'handler'`, `'revision'` or `'method'`; `revision` when known |

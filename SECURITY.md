@@ -245,11 +245,13 @@ caller:
   each page's content streams token by token, decoded as the reading decodes them and under its limits, only to
   find where they end, how far their `q` and `Q` are out of balance, and which text object and marked-content
   sequences they leave open (ended before the stamp, so that an optional content group cannot hide it). Content
-  that cannot be ended cleanly (inside a string, an array, a dictionary or an inline image), that is out of balance
-  by more than 1,024, or that is not of a form every reader splits into the same operators (a word pdf.js splits, a
-  number written against letters, a `)` outside a string, a comment, string or word across a stream boundary, an
-  inline image whose end readers find in different places), is `DAMAGED`: the stamp is never placed where the
-  page's own content could undo or hide its graphics state.
+  that cannot be ended cleanly (inside a string, an array or a dictionary), that is out of balance by more than
+  1,024, that is not of a form every reader splits into the same operators (a word pdf.js splits, a number written
+  against letters, a `)` outside a string, a comment, string or word across a stream boundary), or that holds an
+  inline image (the bytes `BI` in a word or a name at any depth, outside strings, hex strings and comments: readers
+  end an inline image's data in different places, so where it ends is never decided), is `DAMAGED`: the stamp is
+  never placed where the page's own content could undo or hide its graphics state. Inline images inside forms,
+  Type 3 glyphs and appearances are stamped, since each is a content stream every reader parses on its own.
   The page's resources are copied into its new version only when every reader reads them alike: resources or a
   `/Font` that are a stream, or of syntax readers read differently, are `DAMAGED` too.
 - **The font is read only from the package.** The text is drawn with a subset of Inter made when the package is
