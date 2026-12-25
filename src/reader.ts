@@ -58,6 +58,9 @@ type Entry = { type: 0 } | { type: 1; offset: number; gen: number; odd?: boolean
 /** White space or a delimiter: where a name or number token ends. */
 const tokenEnds = (c: number | undefined): boolean =>
   c === undefined || c === 0x00 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d || c === 0x20 || c === 0x2f || c === 0x3c || c === 0x3e || c === 0x5b || c === 0x5d || c === 0x28 || c === 0x29 || c === 0x25;
+/** The spacing of the marks `Reader.spaceEnd` keeps in a run of white space, and the bytes it scans between two time checks. */
+const SPACE_MARK = 64;
+const SPACE_STEP = 64 * 1024;
 const isSpace = (c: number | undefined): boolean => c === 0x00 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d || c === 0x20;
 
 /** Places (and array elements) plainIntegers looks at between two yields; a power of two. */
@@ -1711,16 +1714,47 @@ export class Reader {
     if (this.headerOffset > 0 || this.objectStreams || this.isReferenced(num)) return false;
     for (const d of this.byNum.get(num) ?? []) if (!d.alternateOf && this.defsAt.get(d.offset)?.num === num) return false;
     if (offset < 0 || offset >= this.bytes.length) return true;
-    let at = offset;
     const end = Math.min(this.bytes.length, offset + WINDOW);
-    while (at < end && isSpace(this.bytes[at])) at += 1;
-    // White space beyond one window is not passed (fail closed): the walk stays bounded for every entry.
+    const at = Math.min(end, yield* this.spaceEnd(offset));
+    // White space beyond one window is not passed (fail closed).
     if (at === end && at < this.bytes.length) return false;
     let h = this.lexer.headerQuick(at);
     if (h === LONG) h = yield* this.lexer.headerSteps(at);
     return !h || h.start !== at;
   }
 
+
+  /**
+   * For each offset that is a multiple of `SPACE_MARK` inside a run of white space `spaceEnd` has scanned: where the
+   * run ends. Many entries may lead into one long run; each run is scanned once, and an entry inside a known run
+   * scans at most `SPACE_MARK` bytes before it reaches a mark.
+   */
+  private readonly spaceRuns = new Map<number, number>();
+
+  /** The end of the run of white space from `offset` (the first byte that is not white space, or the file's end). */
+  private *spaceEnd(offset: number): Generator<void, number, void> {
+    const b = this.bytes;
+    const marks: number[] = [];
+    let at = offset;
+    while (at < b.length) {
+      if (at % SPACE_MARK === 0) {
+        const known = this.spaceRuns.get(at);
+        if (known !== undefined) {
+          at = known;
+          break;
+        }
+        if (isSpace(b[at])) marks.push(at);
+      }
+      if (!isSpace(b[at])) break;
+      at += 1;
+      if ((at - offset) % SPACE_STEP === 0) {
+        this.work.checkpoint();
+        yield;
+      }
+    }
+    for (const m of marks) this.spaceRuns.set(m, at);
+    return at;
+  }
 
   /** Whether a reference read, in the file or in an object stream, names object number `num`. */
   isReferenced(num: number): boolean {
