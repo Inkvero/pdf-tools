@@ -90,7 +90,7 @@ export function* stampSteps(snapshot: StampSnapshot, work: Work): Generator<void
     const geometry = found ?? { media: [...DEFAULT_MEDIA_BOX] as [number, number, number, number], crop: undefined, rotate: 0, userUnit: 1 };
     const meter = { bytes: 0, streams: 0 };
     const wrap = yield* walkContents(reader, page, i + 1, work, meter);
-    yield* walkReached(reader, page, i + 1, work, reachMemo, meter);
+    yield* walkReached(reader, page, i + 1, work, reachMemo, meter, snapshot.limits);
     const fontName = yield* fontNameOf(reader, page);
     const drawn = pageColour(page);
     const spaceName = isOwn(drawn) ? yield* colourSpaceNameOf(reader, page) : undefined;

@@ -19,6 +19,7 @@ import type { Definition, Reader } from './reader.ts';
 import { wholeObject } from './page-image.ts';
 import { stringBytes } from './text.ts';
 import { PdfDict, PdfName, PdfRef, PdfString, withReals, type PdfValue } from './values.ts';
+import type { StampLimits } from './types.ts';
 import type { Work } from './work.ts';
 
 export interface StampPage {
@@ -675,14 +676,6 @@ function* walkStreams(
  */
 export const REACHED_READ_DIFFERENTLY = 'a form, pattern or glyph that readers draw differently';
 
-/** The `details.reason` of a page past one of the caps below. */
-export const REACHED_BEYOND_CAPS = 'forms, patterns or glyphs beyond what can be checked';
-
-/** The most distinct content streams one page may reach through its resources. */
-export const MAX_REACHED_STREAMS = 10_000;
-/** The most levels of resources nested inside the page's own (which are at level 0). */
-export const MAX_RESOURCE_DEPTH = 32;
-
 /** What the walks of one call remember: the streams that passed, and the resources whose streams all passed. */
 export interface ReachMemo {
   streams: Set<number>;
@@ -701,14 +694,22 @@ const REACH_STEP = 64;
  * walked alone, by the page's rules: its `Q` may never pass its `q`, and it may leave `q` open (up to 1,024) but not a
  * text object or a marked-content sequence. A stream that passed is not walked again in the call (`memo`), and a page
  * whose resources are an object whose streams all passed is not visited again. Everything else is `DAMAGED`, with the
- * page's number (from 1).
+ * page's number (from 1). More distinct streams than `maxReachedStreams`, or resources nested deeper than
+ * `maxResourceDepth` (the page's own at depth 0), is `LIMIT_EXCEEDED`.
  */
-export function* walkReached(reader: Reader, page: StampPage, pageNumber: number, work: Work, memo: ReachMemo, meter: WalkMeter): Generator<void, void, void> {
+export function* walkReached(
+  reader: Reader,
+  page: StampPage,
+  pageNumber: number,
+  work: Work,
+  memo: ReachMemo,
+  meter: WalkMeter,
+  limits: Pick<StampLimits, 'maxReachedStreams' | 'maxResourceDepth'>,
+): Generator<void, void, void> {
   const resIn = inherited(reader, page.node, 'Resources');
   if (!resIn) return;
   if (resIn.value instanceof PdfRef && memo.resources.has(resIn.value.num)) return;
   const refused = (): PdfToolsError => new PdfToolsError('DAMAGED', `the file is damaged: ${REACHED_READ_DIFFERENTLY} (page ${pageNumber})`, { reason: REACHED_READ_DIFFERENTLY, page: pageNumber });
-  const beyond = (): PdfToolsError => new PdfToolsError('DAMAGED', `the file is damaged: ${REACHED_BEYOND_CAPS} (page ${pageNumber})`, { reason: REACHED_BEYOND_CAPS, page: pageNumber });
   const seen = new Set<number>();
   let reached = 0;
   let looked = 0;
@@ -727,7 +728,7 @@ export function* walkReached(reader: Reader, page: StampPage, pageNumber: number
     const dict = reader.resolve(v);
     if (!(dict instanceof PdfDict) || !dict.stream || !check(dict)) return;
     seen.add(v.num);
-    if (++reached > MAX_REACHED_STREAMS) throw beyond();
+    if (++reached > limits.maxReachedStreams) throw limitError('maxReachedStreams', limits.maxReachedStreams, `page ${pageNumber} reaches more forms, patterns and glyphs than allowed`);
     if ((reached & (REACH_STEP - 1)) === 0) {
       work.checkpoint();
       yield;
@@ -751,7 +752,7 @@ export function* walkReached(reader: Reader, page: StampPage, pageNumber: number
     if (value === null || !enter(value)) continue;
     const res = reader.resolve(value);
     if (!(res instanceof PdfDict)) continue;
-    if (depth > MAX_RESOURCE_DEPTH) throw beyond();
+    if (depth > limits.maxResourceDepth) throw limitError('maxResourceDepth', limits.maxResourceDepth, `page ${pageNumber} has resources nested deeper than allowed`);
     const sub = (key: string): readonly [string, PdfValue][] => {
       const d = reader.resolve(res.get(key));
       return d instanceof PdfDict && enter(res.get(key)) ? d.entries : [];

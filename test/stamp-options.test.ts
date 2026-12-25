@@ -132,7 +132,7 @@ test('imageToPdf: each argument out of range is INVALID_ARGUMENT with the path a
 });
 
 test('the defaults are frozen and exported', () => {
-  expect(defaultStampLimits).toEqual({ ...defaultLimits, maxPages: 10_000, maxAddedBytes: 5_000_000 });
+  expect(defaultStampLimits).toEqual({ ...defaultLimits, maxPages: 10_000, maxAddedBytes: 5_000_000, maxReachedStreams: 10_000, maxResourceDepth: 32 });
   expect(defaultImageLimits).toEqual({ maxBytes: 50_000_000, maxPixels: 100_000_000, maxWidth: 20_000, maxHeight: 20_000, maxDecodedBytes: 400_000_000, timeoutMs: 30_000 });
   expect(Object.isFrozen(defaultStampLimits) && Object.isFrozen(defaultImageLimits)).toBe(true);
 });

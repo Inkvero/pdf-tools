@@ -303,7 +303,7 @@ export function readMergeArguments(inputs: unknown, options: unknown): MergeSnap
 
 // ---- stamp ----
 
-export const DEFAULT_STAMP_LIMITS: Readonly<Limits & StampLimits> = Object.freeze({ ...DEFAULT_LIMITS, maxPages: 10_000, maxAddedBytes: 5_000_000 });
+export const DEFAULT_STAMP_LIMITS: Readonly<Limits & StampLimits> = Object.freeze({ ...DEFAULT_LIMITS, maxPages: 10_000, maxAddedBytes: 5_000_000, maxReachedStreams: 10_000, maxResourceDepth: 32 });
 
 const STAMP_KEYS = ['text', 'position', 'size', 'color', 'margin', 'missingGlyph', 'limits', 'signal', 'timeoutMs'];
 const POSITIONS: readonly StampPosition[] = ['bottom-left', 'bottom-center', 'bottom-right', 'top-left', 'top-center', 'top-right'];

@@ -8,10 +8,11 @@
 // or not at all, and no wrapping of the page's contents can prevent that (a form drawn three times pops three levels).
 // It may leave saved states open (every reader restores its own save at the stream's end), but not a text object or
 // a marked-content sequence, which nothing after it could end. Such a page is DAMAGED, with the page's number. A page
-// that reaches more than 10,000 such streams, or resources nested deeper than 32, is DAMAGED too.
+// that reaches more such streams than limits.maxReachedStreams, or resources nested deeper than
+// limits.maxResourceDepth, is LIMIT_EXCEEDED.
 
 import { stamp } from '../src/index.ts';
-import { REACHED_BEYOND_CAPS, REACHED_READ_DIFFERENTLY } from '../src/stamp-page.ts';
+import { REACHED_READ_DIFFERENTLY } from '../src/stamp-page.ts';
 import { buildPdf, flate, type PdfObject } from './support/build.ts';
 import { availableReaders, extractText } from './support/readers.ts';
 import { expectCode } from './support/tools.ts';
@@ -272,14 +273,23 @@ describe('the caps on the streams a page reaches', () => {
     return onePage('q /X Do Q\n', '/XObject << /X 100 0 R >>', objects);
   };
 
-  it('10,000 streams are stamped, 10,001 refused', { timeout: 120_000 }, async () => {
+  const over = async (input: Uint8Array, limit: string, value: number): Promise<void> => {
+    const e = await expectCode(stamp(input, { text: 'Received 2026-12-25' }), 'LIMIT_EXCEEDED');
+    expect(e.details).toEqual({ limit, value });
+  };
+
+  it('10,000 streams are stamped, 10,001 refused, and stamped with the limit raised', { timeout: 120_000 }, async () => {
     await stamped('10,000', manyForms(10_000), false);
-    await refused('10,001', manyForms(10_001), REACHED_BEYOND_CAPS);
+    await over(manyForms(10_001), 'maxReachedStreams', 10_000);
+    const { report } = await stamp(manyForms(10_001), { text: 'Received 2026-12-25', limits: { maxReachedStreams: 10_001 } });
+    expect(report.pages).toBe(1);
   });
 
-  it('resources nested 32 deep are stamped, 33 refused', async () => {
+  it('resources nested 32 deep are stamped, 33 refused, and stamped with the limit raised', async () => {
     await stamped('32', chain(32), false);
-    await refused('33', chain(33), REACHED_BEYOND_CAPS);
+    await over(chain(33), 'maxResourceDepth', 32);
+    const { report } = await stamp(chain(33), { text: 'Received 2026-12-25', limits: { maxResourceDepth: 33 } });
+    expect(report.pages).toBe(1);
   });
 
   it('a page with 20 Type 3 fonts of 256 glyphs each is stamped', { timeout: 60_000 }, async () => {

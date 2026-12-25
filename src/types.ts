@@ -584,6 +584,13 @@ export interface StampLimits {
    * Bytes the stamp may add to the file, beyond 1,024 per page. Default 5 000 000.
    */
   maxAddedBytes: number;
+  /**
+   * The most distinct content streams (form XObjects, tiling patterns, Type 3 glyph procedures, soft-mask groups) one
+   * page may reach through its resources, at any depth; each is read to check it. Default 10 000.
+   */
+  maxReachedStreams: number;
+  /** The most levels of resources nested inside a page's own (a form's resources inside the page's, and so on). Default 32. */
+  maxResourceDepth: number;
 }
 
 export interface StampOptions {
@@ -601,7 +608,7 @@ export interface StampOptions {
   margin?: number;
   /** A character the font has no glyph for: refuse (`MISSING_GLYPH`, the default) or draw "?" and report it. */
   missingGlyph?: 'refuse' | 'replace';
-  /** The limits of reading, `maxPages` (default 10 000 for `stamp`), and `maxAddedBytes`. */
+  /** The limits of reading, `maxPages` (default 10 000 for `stamp`), `maxAddedBytes`, `maxReachedStreams` and `maxResourceDepth`. */
   limits?: Partial<Limits & StampLimits>;
   signal?: AbortSignal;
   timeoutMs?: number;

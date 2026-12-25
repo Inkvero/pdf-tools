@@ -61,7 +61,7 @@ describe('the public entry', () => {
   });
 
   it('exports the default limits of a stamp as a frozen object', () => {
-    expect(entry.defaultStampLimits).toEqual({ ...entry.defaultLimits, maxPages: 10_000, maxAddedBytes: 5_000_000 });
+    expect(entry.defaultStampLimits).toEqual({ ...entry.defaultLimits, maxPages: 10_000, maxAddedBytes: 5_000_000, maxReachedStreams: 10_000, maxResourceDepth: 32 });
     expect(Object.isFrozen(entry.defaultStampLimits)).toBe(true);
   });
 

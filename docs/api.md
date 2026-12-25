@@ -774,11 +774,13 @@ a page with a `/UserUnit`.
 ### `StampLimits` and `defaultStampLimits`
 
 `options.limits` of `stamp` takes the keys of [`Limits`](#limits-and-defaultlimits) (with `maxPages` 10 000 by default
-instead of 2 000) and `maxAddedBytes`:
+instead of 2 000), `maxAddedBytes`, `maxReachedStreams` and `maxResourceDepth`:
 
 | Limit | Default | What it bounds |
 | --- | --- | --- |
 | `maxAddedBytes` | 5 000 000 | The output is at most the input's length plus 1,024 bytes per page object stamped (a page object reached twice counts once) plus `maxAddedBytes`. Beyond that: `LIMIT_EXCEEDED` with `limit: 'maxAddedBytes'`, as soon as the writing passes it. |
+| `maxReachedStreams` | 10 000 | The distinct content streams (form XObjects, tiling patterns, Type 3 glyph procedures, soft-mask groups) one page may reach through its resources, at any depth; each is read to check it (see **What is written**). A stream shared by many pages counts on each page that reaches it, but is read once in the call. Beyond that: `LIMIT_EXCEEDED` with `limit: 'maxReachedStreams'`. |
+| `maxResourceDepth` | 32 | The levels of resources nested inside a page's own (a form's resources inside the page's are at level 1, a form inside that form's at level 2, and so on). Beyond that: `LIMIT_EXCEEDED` with `limit: 'maxResourceDepth'`. |
 
 `defaultStampLimits` is a frozen object with the defaults of both. The work runs in short steps, as for the other
 calls, and `timeoutMs` and `signal` bound the whole call. `timeoutMs` is 10,000 ms by default, as for `open`, also
@@ -848,7 +850,7 @@ Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIM
     no `/Rotate` key on it or on any node above it has no rotation, and a usable `/Rotate` on the page is in force
     whatever a node above it holds. A number with an exponent or too long to
     read alike is refused as syntax readers read differently (`'a page that readers read differently'`).
-- `LIMIT_EXCEEDED` with `details.limit` `'maxAddedBytes'`;
+- `LIMIT_EXCEEDED` with `details.limit` `'maxAddedBytes'`, `'maxReachedStreams'` or `'maxResourceDepth'`;
 - `LIMIT_EXCEEDED` with `details.limit` `'maxObjectValues'` for a page whose merged resources would pass
   `maxObjectValues`: the new version of a page holds its resources and `/Font` copied into one object, so resources
   spread over several objects, each within the limit, can pass it together. The stamp refuses such a page rather
