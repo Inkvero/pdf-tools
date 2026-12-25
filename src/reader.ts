@@ -321,7 +321,8 @@ export class Reader {
   readonly lexer: Lexer;
   readonly defs: Definition[] = [];
   private readonly defsAt = new Map<number, Definition>();
-  private readonly byNum = new Map<number, Definition[]>();
+  /** Every definition of a number: a single one as itself, an array from the second on. */
+  private readonly byNum = new Map<number, Definition | Definition[]>();
   private readonly tried = new Set<number>();
   private readonly sections: Section[] = [];
   private readonly sectionAt = new Map<number, Section>();
@@ -448,9 +449,10 @@ export class Reader {
     this.defs.push(d);
     this.inForceCache.delete(d.num);
     this.repairing.delete(d.num);
-    let list = this.byNum.get(d.num);
-    if (!list) this.byNum.set(d.num, (list = []));
-    list.push(d);
+    const had = this.byNum.get(d.num);
+    if (had === undefined) this.byNum.set(d.num, d);
+    else if (Array.isArray(had)) had.push(d);
+    else this.byNum.set(d.num, [had, d]);
   }
 
   private addParsed(parsed: ParsedObject, offset: number, hidden: boolean, keyed = true): void {
@@ -1238,7 +1240,8 @@ export class Reader {
 
   /** Every definition of object `num`, in every revision, hidden ones and those in object streams too. */
   definitionsOf(num: number): Definition[] {
-    return this.byNum.get(num) ?? [];
+    const v = this.byNum.get(num);
+    return v === undefined ? [] : Array.isArray(v) ? v : [v];
   }
 
   /**
@@ -1924,7 +1927,7 @@ export class Reader {
       }
       if (!container) return false;
       const held = container;
-      if (!(this.byNum.get(num) ?? []).some((m) => m.container === held && m.index === e.index)) return false;
+      if (!this.definitionsOf(num).some((m) => m.container === held && m.index === e.index)) return false;
     }
     return true;
   }
@@ -2024,7 +2027,7 @@ export class Reader {
   }
 
   private findInForce(num: number): Definition | undefined {
-    const list = this.byNum.get(num) ?? [];
+    const list = this.definitionsOf(num);
     const e = this.entries.get(num);
     if (e) {
       if (e.type === 0) return undefined;
@@ -2118,7 +2121,7 @@ export class Reader {
         this.work.checkpoint();
         yield;
       }
-      const visible = list.filter((d) => !d.hidden).length;
+      const visible = Array.isArray(list) ? list.filter((d) => !d.hidden).length : list.hidden ? 0 : 1;
       if (visible > 1) n += visible - 1;
     }
     return n;
