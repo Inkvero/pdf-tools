@@ -3,9 +3,11 @@
 
 // What the reader keeps of a file while it reads it, which must not change any result: the definitions of an object
 // number (one, or several), the counts of a second reading of an object (only what it adds beyond the first), the
-// shared table of dictionary keys (capped), and the arrays and dictionaries the lexer builds (exactly the items read,
-// in a list of their own, whether read at once or in steps).
+// shared table of dictionary keys (capped), the arrays and dictionaries the lexer builds (exactly the items read, in
+// a list of their own, whether read at once or in steps), and the memory a read structure holds.
 
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { readStructure } from '../src/document.ts';
 import { inspect } from '../src/index.ts';
 import { Lexer } from '../src/lexer.ts';
@@ -15,6 +17,7 @@ import { PdfDict, type PdfValue } from '../src/values.ts';
 import { drive, Work } from '../src/work.ts';
 import { appendUpdate, doc, latin1 } from './support/build.ts';
 import { expectActive } from './support/kinds.ts';
+import { chainPdf } from './support/many-objects.ts';
 
 const work = (): Work => new Work({ ...DEFAULT_LIMITS }, undefined);
 
@@ -186,5 +189,20 @@ describe('the arrays and dictionaries the lexer builds', () => {
     const lexer = new Lexer(latin1('[1 2 3 4 5 6 7 8] [9 10]'), w);
     expect(() => lexer.valueAt(0)).toThrow(/maxObjectValues/);
     expect(lexer.valueAt(18).value).toEqual([9, 10]);
+  });
+});
+
+describe('what a read structure holds', () => {
+  it('a chain of 20,000 page tree nodes, read with its object streams, holds under 24 MB (about 30 MB in 0.5.0)', async () => {
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc') as () => void;
+    const bytes = chainPdf(20_000);
+    gc();
+    const before = process.memoryUsage().heapUsed;
+    const reader = await read(bytes);
+    gc();
+    const held = process.memoryUsage().heapUsed - before;
+    expect(reader.defs.length).toBe(20_002);
+    expect(held).toBeLessThan(24 * 1024 * 1024);
   });
 });
