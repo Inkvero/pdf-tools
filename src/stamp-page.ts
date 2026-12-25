@@ -59,8 +59,10 @@ export function* collectPages(reader: Reader, catalog: PdfDict, work: Work): Gen
     if (leaf.node.stream) continue;
     // What the page inherits, found here in steps: a deep tree is walked up once per key, and later look-ups are kept.
     for (const key of INHERITED_KEYS) yield* checks.inherit(leaf, key);
+    yield* checks.inherit(leaf, 'Rotate', true);
     yield* checks.checkResources(leaf, i + 1);
     yield* checks.checkRegular(leaf, i + 1);
+    yield* checks.checkContents(leaf, i + 1);
     // Without a usable media box, readers draw the page at their default size; beside a usable crop box some take
     // the crop box instead, and the default box the new version writes would bring in a crop box others ignored.
     if (!boxOf(reader, inherited(reader, leaf, 'MediaBox')?.value) && boxOf(reader, inherited(reader, leaf, 'CropBox')?.value)) throw pageTreeDamaged('cropWithoutMedia', i + 1);
@@ -137,6 +139,9 @@ const INHERITED_KEYS = ['MediaBox', 'CropBox', 'Rotate', 'Resources'] as const;
 /** The most /Parent links followed up from a page. */
 const MAX_PARENT_CHAIN = 256;
 
+/** What `throughParent` gives for a value found further up than MAX_PARENT_CHAIN - 1 links. */
+const BEYOND = Symbol('beyond');
+
 /** What the /Parent links from a dictionary lead to for one key: the value and how many links away it is. */
 interface ParentFound {
   links: number;
@@ -181,14 +186,16 @@ class TreeChecks {
    * A page whose /Parent links lead to another inherited /MediaBox, /CropBox, /Rotate or /Resources than the nodes
    * whose /Kids reach it: readers that inherit through /Parent and those that inherit through /Kids then show the page
    * differently (a /Parent naming another node, a /Parent written as a dictionary, a root of the tree with a /Parent).
-   * Only a value found through /Parent counts: a page or node without /Parent is not refused.
+   * A key absent along one path counts as a value: found along the other, the page is refused. A value further up
+   * than the /Parent links followed is not compared.
    */
   *checkParent(leaf: PageNode, page: number): Generator<void, void, void> {
     for (const key of INHERITED_KEYS) {
       const found = yield* this.throughParent(leaf.node, key);
-      if (found === undefined) continue;
+      if (found === BEYOND) continue;
       const kids = inherited(this.reader, leaf, key);
-      if (kids === undefined || !(yield* this.sameValue(found, kids.value, 0))) throw pageTreeDamaged('parent', page);
+      if (found === undefined && kids === undefined) continue;
+      if (found === undefined || kids === undefined || !(yield* this.sameValue(found, kids.value, 0))) throw pageTreeDamaged('parent', page);
     }
   }
 
@@ -197,7 +204,7 @@ class TreeChecks {
    * links away; null counts as absent. Each dictionary's distance to its nearest value is kept, so a chain is followed
    * once whatever number of pages lead into it.
    */
-  private *throughParent(dict: PdfDict, key: string): Generator<void, PdfValue | undefined, void> {
+  private *throughParent(dict: PdfDict, key: string): Generator<void, PdfValue | typeof BEYOND | undefined, void> {
     let memo = this.parents.get(key);
     if (!memo) {
       memo = new Map();
@@ -237,7 +244,8 @@ class TreeChecks {
       memo.set(path[i], end.value === undefined ? NOT_FOUND : { links: end.links + (path.length - i), value: end.value });
     }
     const found = memo.get(dict)!;
-    return found.links < MAX_PARENT_CHAIN ? found.value : undefined;
+    if (found.value === undefined) return undefined;
+    return found.links < MAX_PARENT_CHAIN ? found.value : BEYOND;
   }
 
   /** A page whose /Resources is not a dictionary while a node above has one: readers differ on whether it inherits them. */
@@ -256,6 +264,26 @@ class TreeChecks {
         for (let d = this.reader.inForce(n.via.num); d; d = d.container) if (d.irregular) throw pageTreeDamaged('irregular', page);
       }
       this.regular.add(n);
+    }
+  }
+
+  /**
+   * A page whose /Contents, or an entry of its /Contents array, is a reference to nothing or to null, or another value
+   * that is not a stream: readers differ on whether such a page draws its other streams, and the wrapped contents would
+   * hold the same entry (poppler draws nothing of such a page). A page without /Contents, or with a direct null there,
+   * has none and is not refused; an empty array holds no entry that fails.
+   */
+  *checkContents(leaf: PageNode, page: number): Generator<void, void, void> {
+    const own = leaf.node.get('Contents');
+    if (own === undefined || own === null) return;
+    const resolved = this.reader.resolve(own);
+    for (const v of Array.isArray(resolved) ? resolved : [own]) {
+      if (this.due()) {
+        this.work.checkpoint();
+        yield;
+      }
+      const s = this.reader.resolve(v);
+      if (!(s instanceof PdfDict) || !s.stream) throw pageTreeDamaged('irregular', page);
     }
   }
 
@@ -308,7 +336,8 @@ class TreeChecks {
   }
 
   /** `inherited` in steps: what it finds for the page and each node on the way is kept for later look-ups. */
-  *inherit(page: PageNode, key: string): Generator<void, void, void> {
+  *inherit(page: PageNode, key: string, present = false): Generator<void, void, void> {
+    const memoKey = present ? `${key} present` : key;
     const path: PageNode[] = [];
     let found: Inherited | null = null;
     for (let n: PageNode | undefined = page; n; n = n.up) {
@@ -316,14 +345,14 @@ class TreeChecks {
         this.work.checkpoint();
         yield;
       }
-      const known = inheritedMemo.get(n)?.get(key);
+      const known = inheritedMemo.get(n)?.get(memoKey);
       if (known !== undefined) {
         found = known;
         break;
       }
       path.push(n);
       const value = n.node.get(key);
-      if (value !== undefined && this.reader.resolve(value) !== null) {
+      if (value !== undefined && (present || this.reader.resolve(value) !== null)) {
         found = { value, on: n };
         break;
       }
@@ -333,7 +362,7 @@ class TreeChecks {
         this.work.checkpoint();
         yield;
       }
-      keep(path[i], key, found);
+      keep(path[i], memoKey, found);
     }
   }
 
@@ -688,14 +717,22 @@ export const newReachMemo = (): ReachMemo => ({ streams: new Set(), resources: n
 const VISIT_STEP = 1024;
 const REACH_STEP = 64;
 
+/** The roles an object is read in while the streams a page reaches are looked for: each has a visited set of its own. */
+type Role = 'resources' | 'XObject' | 'Pattern' | 'Font' | 'ExtGState' | 'type3' | 'charProcs' | 'graphicsState' | 'form' | 'tiling' | 'softMask' | 'glyph';
+
 /**
  * Walks every content stream the page reaches from the resources in force, through nested resources: form XObjects,
- * tiling patterns, Type 3 glyph procedures and soft-mask groups, breadth first, each object once a page. Each stream is
- * walked alone, by the page's rules: its `Q` may never pass its `q`, and it may leave `q` open (up to 1,024) but not a
- * text object or a marked-content sequence. A stream that passed is not walked again in the call (`memo`), and a page
- * whose resources are an object whose streams all passed is not visited again. Everything else is `DAMAGED`, with the
- * page's number (from 1). More distinct streams than `maxReachedStreams`, or resources nested deeper than
- * `maxResourceDepth` (the page's own at depth 0), is `LIMIT_EXCEEDED`.
+ * tiling patterns, Type 3 glyph procedures (of a font in the resources' `/Font` or in a graphics state's `/Font`) and
+ * soft-mask groups, breadth first, each object once a page in each role it is read in. An object read in one role (a
+ * resource dictionary, one of its four sub-dictionaries, a Type 3 font, `/CharProcs`, a graphics state, or a stream as
+ * a form, pattern, soft mask or glyph) is read again when met in another, so a mark in one role never hides what the
+ * object holds in another. Each stream is walked once a page, whatever its role, alone and by the page's rules: its `Q`
+ * may never pass its `q`, and it may leave `q` open (up to 1,024) but not a text object or a marked-content sequence;
+ * its `/Resources` are read the first time it is met in a role that has them. A stream that passed is not walked again
+ * in the call (`memo`), and a page whose resources are an object already visited for an earlier page is not visited
+ * again. Everything else is `DAMAGED`, with the page's number (from 1). More distinct streams than
+ * `maxReachedStreams`, or resources nested deeper than `maxResourceDepth` (the page's own at depth 0), is
+ * `LIMIT_EXCEEDED`.
  */
 export function* walkReached(
   reader: Reader,
@@ -710,35 +747,46 @@ export function* walkReached(
   if (!resIn) return;
   if (resIn.value instanceof PdfRef && memo.resources.has(resIn.value.num)) return;
   const refused = (): PdfToolsError => new PdfToolsError('DAMAGED', `the file is damaged: ${REACHED_READ_DIFFERENTLY} (page ${pageNumber})`, { reason: REACHED_READ_DIFFERENTLY, page: pageNumber });
-  const seen = new Set<number>();
-  let reached = 0;
+  /** One set of object numbers per role: an object is skipped only when met again in the same role. */
+  const roles = new Map<Role, Set<number>>();
+  /** The distinct streams the page reaches, whatever their roles (walked once each, and counted against the cap). */
+  const streams = new Set<number>();
+  /** The streams whose `/Resources` are queued. */
+  const resourced = new Set<number>();
   let looked = 0;
   const queue: [PdfValue, number][] = [[resIn.value, 0]];
   const due = (): boolean => (++looked & (VISIT_STEP - 1)) === 0;
-  /** Whether `v` is an object not yet entered on this page (and marks it); direct values are always entered. */
-  const enter = (v: PdfValue | undefined): boolean => {
+  /** Whether `v` is an object not yet entered on this page in `role` (and marks it); direct values are always entered. */
+  const enter = (v: PdfValue | undefined, role: Role): boolean => {
     if (!(v instanceof PdfRef)) return true;
-    if (seen.has(v.num)) return false;
-    seen.add(v.num);
+    let set = roles.get(role);
+    if (!set) roles.set(role, (set = new Set()));
+    if (set.has(v.num)) return false;
+    set.add(v.num);
     return true;
   };
-  /** A stream reached: counted, walked unless it passed before, and its resources queued at `depth`. */
-  const take = function* (v: PdfValue | undefined, depth: number, check: (dict: PdfDict) => boolean, withResources: boolean): Generator<void, void, void> {
-    if (!(v instanceof PdfRef) || seen.has(v.num)) return;
+  /** A stream reached in `role`: counted and walked the first time the page meets it, its resources queued at `depth` the first time it is met in a role that has them. */
+  const take = function* (v: PdfValue | undefined, depth: number, role: Role, check: (dict: PdfDict) => boolean, withResources: boolean): Generator<void, void, void> {
+    if (!(v instanceof PdfRef) || !enter(v, role)) return;
     const dict = reader.resolve(v);
     if (!(dict instanceof PdfDict) || !dict.stream || !check(dict)) return;
-    seen.add(v.num);
-    if (++reached > limits.maxReachedStreams) throw limitError('maxReachedStreams', limits.maxReachedStreams, `page ${pageNumber} reaches more forms, patterns and glyphs than allowed`);
-    if ((reached & (REACH_STEP - 1)) === 0) {
-      work.checkpoint();
-      yield;
+    if (!streams.has(v.num)) {
+      streams.add(v.num);
+      if (streams.size > limits.maxReachedStreams) throw limitError('maxReachedStreams', limits.maxReachedStreams, `page ${pageNumber} reaches more forms, patterns and glyphs than allowed`);
+      if ((streams.size & (REACH_STEP - 1)) === 0) {
+        work.checkpoint();
+        yield;
+      }
+      if (!memo.streams.has(v.num)) {
+        const wrap = yield* walkStreams(reader, [v], work, meter, refused, refused);
+        if (wrap.extra > 0 || wrap.inText || wrap.marked > 0) throw refused();
+        memo.streams.add(v.num);
+      }
     }
-    if (!memo.streams.has(v.num)) {
-      const wrap = yield* walkStreams(reader, [v], work, meter, refused, refused);
-      if (wrap.extra > 0 || wrap.inText || wrap.marked > 0) throw refused();
-      memo.streams.add(v.num);
+    if (withResources && !resourced.has(v.num)) {
+      resourced.add(v.num);
+      queue.push([dict.get('Resources') ?? null, depth]);
     }
-    if (withResources) queue.push([dict.get('Resources') ?? null, depth]);
   };
   const named = (dict: PdfDict, name: string, want: string): boolean => {
     const n = reader.resolve(dict.get(name));
@@ -747,60 +795,66 @@ export function* walkReached(
   const any = (): boolean => true;
   const isForm = (d: PdfDict): boolean => named(d, 'Subtype', 'Form');
   const isTiling = (d: PdfDict): boolean => reader.resolve(d.get('PatternType')) === 1;
+  /** A font named in resources or in a graphics state: if a Type 3 font, its glyphs and its resources. */
+  const font = function* (v: PdfValue | undefined, depth: number): Generator<void, void, void> {
+    if (v === undefined || !enter(v, 'type3')) return;
+    const f = reader.resolve(v);
+    if (!(f instanceof PdfDict) || !named(f, 'Subtype', 'Type3')) return;
+    const procs = reader.resolve(f.get('CharProcs'));
+    if (procs instanceof PdfDict && enter(f.get('CharProcs'), 'charProcs')) {
+      for (const [, g] of procs.entries) {
+        if (due()) {
+          work.checkpoint();
+          yield;
+        }
+        yield* take(g, depth + 1, 'glyph', any, false);
+      }
+    }
+    queue.push([f.get('Resources') ?? null, depth + 1]);
+  };
   for (let at = 0; at < queue.length; at += 1) {
     const [value, depth] = queue[at];
-    if (value === null || !enter(value)) continue;
+    if (value === null || !enter(value, 'resources')) continue;
     const res = reader.resolve(value);
     if (!(res instanceof PdfDict)) continue;
     if (depth > limits.maxResourceDepth) throw limitError('maxResourceDepth', limits.maxResourceDepth, `page ${pageNumber} has resources nested deeper than allowed`);
-    const sub = (key: string): readonly [string, PdfValue][] => {
+    const sub = (key: 'XObject' | 'Pattern' | 'Font' | 'ExtGState'): readonly [string, PdfValue][] => {
       const d = reader.resolve(res.get(key));
-      return d instanceof PdfDict && enter(res.get(key)) ? d.entries : [];
+      return d instanceof PdfDict && enter(res.get(key), key) ? d.entries : [];
     };
     for (const [, v] of sub('XObject')) {
       if (due()) {
         work.checkpoint();
         yield;
       }
-      yield* take(v, depth + 1, isForm, true);
+      yield* take(v, depth + 1, 'form', isForm, true);
     }
     for (const [, v] of sub('Pattern')) {
       if (due()) {
         work.checkpoint();
         yield;
       }
-      yield* take(v, depth + 1, isTiling, true);
+      yield* take(v, depth + 1, 'tiling', isTiling, true);
     }
     for (const [, v] of sub('Font')) {
       if (due()) {
         work.checkpoint();
         yield;
       }
-      if (!enter(v)) continue;
-      const font = reader.resolve(v);
-      if (!(font instanceof PdfDict) || !named(font, 'Subtype', 'Type3')) continue;
-      const procs = reader.resolve(font.get('CharProcs'));
-      if (procs instanceof PdfDict && enter(font.get('CharProcs'))) {
-        for (const [, g] of procs.entries) {
-          if (due()) {
-            work.checkpoint();
-            yield;
-          }
-          yield* take(g, depth + 1, any, false);
-        }
-      }
-      queue.push([font.get('Resources') ?? null, depth + 1]);
+      yield* font(v, depth);
     }
     for (const [, v] of sub('ExtGState')) {
       if (due()) {
         work.checkpoint();
         yield;
       }
-      if (!enter(v)) continue;
+      if (!enter(v, 'graphicsState')) continue;
       const gs = reader.resolve(v);
       if (!(gs instanceof PdfDict)) continue;
       const mask = reader.resolve(gs.get('SMask'));
-      if (mask instanceof PdfDict) yield* take(mask.get('G'), depth + 1, any, true);
+      if (mask instanceof PdfDict) yield* take(mask.get('G'), depth + 1, 'softMask', any, true);
+      const gsFont = reader.resolve(gs.get('Font'));
+      if (Array.isArray(gsFont)) yield* font(gsFont[0], depth);
     }
   }
   if (resIn.value instanceof PdfRef) memo.resources.add(resIn.value.num);

@@ -205,7 +205,9 @@ describe('page trees that readers read differently are refused as DAMAGED, namin
   };
 
   it('a page object two paths reach with different inherited values; with equal ones it is stamped, counted twice', async () => {
-    await refused(stampCase('page-in-two-kids-inherited'), 'twoPaths', 2);
+    // The page's /Parent is the root, without the /Rotate and /CropBox the first listing node gives: refused at the
+    // first path already, as a /Parent that leads to other values (a value absent along one path counts).
+    await refused(stampCase('page-in-two-kids-inherited'), 'parent', 1);
     for (const [key, a, b] of [
       ['MediaBox', '[0 0 300 300]', '[0 0 400 300]'],
       ['CropBox', '[0 0 200 200]', '[0 0 250 200]'],
@@ -230,7 +232,7 @@ describe('page trees that readers read differently are refused as DAMAGED, namin
     }
   });
 
-  it('a page whose /Parent leads to other inherited values than the node listing it, or a root with a /Parent', async () => {
+  it('a page whose /Parent leads to other inherited values than the node listing it, or none, or a root with a /Parent', async () => {
     const tree = (pageParent: string, extra: { num: number; body: string }[] = [], root = ''): Uint8Array =>
       buildPdf({
         objects: [
@@ -246,10 +248,21 @@ describe('page trees that readers read differently are refused as DAMAGED, namin
     await refused(tree('/Parent 9 0 R', [other]), 'parent', 1);
     await refused(tree('/Parent << /Type /Pages /Rotate 90 >>'), 'parent', 1);
     await refused(tree('/Parent 2 0 R', [other], '/Parent 9 0 R'), 'parent', 1);
-    // A /Parent that leads to the same values, or none, is stamped.
-    for (const input of [tree('/Parent 2 0 R'), tree(''), tree('/Parent 9 0 R', [{ num: 9, body: '<< /Type /Pages /Kids [] /Count 0 >>' }])]) {
+    // A /Parent that leads to none of the values the listing node gives, or no /Parent: a key absent along one path
+    // counts as a value of its own (readers that inherit through /Parent give such a page the default box).
+    await refused(tree(''), 'parent', 1);
+    await refused(tree('/Parent 9 0 R', [{ num: 9, body: '<< /Type /Pages /Kids [] /Count 0 >>' }]), 'parent', 1);
+    await refused(tree('/Parent 9 0 R', [{ num: 9, body: `<< /Type /Pages /Kids [] /Count 0 ${RES} >>` }]), 'parent', 1);
+    // A /Parent that leads to the same values, a key absent along both paths counting as the same, is stamped.
+    const same = { num: 9, body: `<< /Type /Pages /Kids [] /Count 0 /MediaBox [0 0 300 300] ${RES} >>` };
+    for (const input of [tree('/Parent 2 0 R'), tree('/Parent 9 0 R', [same]), tree(`/MediaBox [0 0 300 300] ${RES}`)]) {
       expect((await stamp(input, { text: T })).report.pages).toBe(1);
     }
+    // Only along /Parent, or only along the listing node, a /CropBox refuses the page; on both, equal, it is stamped.
+    const crop = '/CropBox [0 0 250 250]';
+    await refused(tree('/Parent 9 0 R', [{ num: 9, body: `<< /Type /Pages /Kids [] /Count 0 /MediaBox [0 0 300 300] ${RES} ${crop} >>` }]), 'parent', 1);
+    await refused(tree('/Parent 9 0 R', [same], crop), 'parent', 1);
+    expect((await stamp(tree('/Parent 9 0 R', [{ num: 9, body: `<< /Type /Pages /Kids [] /Count 0 /MediaBox [0 0 300 300] ${RES} ${crop} >>` }], crop), { text: T })).report.pages).toBe(1);
   });
 
   it('/Resources null or not a dictionary on the page while a node above has usable ones', async () => {

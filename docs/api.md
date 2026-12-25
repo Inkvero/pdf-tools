@@ -586,8 +586,9 @@ it; beside a usable `/CropBox`, where readers do not agree on its size, the page
 **What is written.** For each page, a new version of the page object, with every key it has or inherits kept, except:
 
 - `/Contents` becomes the page's own contents, wrapped in `q` and `Q`, followed by the stamp. A page without
-  `/Contents` (absent, or `null`) gets the stamp alone; a page whose `/Contents` is an empty array, or names no
-  stream, keeps it and is wrapped as any other. The wrapping keeps the stamp independent of the state the page's own
+  `/Contents` (absent, or `null`) gets the stamp alone; a page whose `/Contents` is an empty array keeps it and is
+  wrapped as any other. A page whose `/Contents`, or an entry of its array, leads to no stream is `DAMAGED` (see the
+  reasons below). The wrapping keeps the stamp independent of the state the page's own
   content leaves behind: a page whose content ends with more `Q` than it has `q` before them gets that many more `q`
   before it, and a page whose content leaves `q` open gets that many more `Q` after it, up to 1,024 either way. A
   text object or a marked-content sequence (`BMC`, `BDC`) the content leaves open is ended after it (`ET`, `EMC`), so
@@ -621,7 +622,8 @@ it; beside a usable `/CropBox`, where readers do not agree on its size, the page
   - each content stream's `/Length` is the length of its data (pdf.js and MuPDF end the data at `endstream`,
     poppler reads the bytes `/Length` gives, and on into what follows).
 - **Forms, patterns and glyphs the page can draw are held to the same rules.** Every form XObject, tiling pattern,
-  Type 3 glyph procedure and soft-mask group reachable from the page's resources, at any depth, is read on its own
+  Type 3 glyph procedure (of a font in `/Font` or set by a graphics state's `/Font`) and soft-mask group reachable
+  from the page's resources, at any depth, by any of the ways a reader can reach it, is read on its own
   and must be of the accepted form above, must never restore more graphics states than it has saved (a reader may
   then undo the page's own save, and the stamp's, at the point where it is drawn), and must not leave a text object
   or a marked-content sequence open; it may leave up to 1,024 saved states open. Otherwise the page is `DAMAGED`
@@ -649,8 +651,8 @@ it; beside a usable `/CropBox`, where readers do not agree on its size, the page
   `maxPages` all the same.
 
 Nothing else in the file is changed. The update's cross-reference section is of the kind of the file's last one
-(table or stream). The new objects take the first numbers above the highest number the file defines that nothing in
-the file refers to, so that a reference to an object the file lacks still leads to none, and the numbers stay near the
+(table or stream). The new objects take the first numbers above the highest number the file defines that no object
+or trailer of the file refers to, so that a reference to an object the file lacks still leads to none, and the numbers stay near the
 file's own (some readers ignore object numbers far above a file's length). The trailer's `/Size` does not move them,
 as some producers write it far above the objects; a number that has only a cross-reference entry, with no object and
 no reference, may be taken, since the update's entry is the later one. The update's `/Size` is the larger of the old
@@ -838,15 +840,20 @@ Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIM
     `/Parent` links up from the page finds a `/MediaBox`, `/CropBox`, `/Rotate` or `/Resources` that differs from
     the one inherited through the nodes whose `/Kids` reach the page (a `/Parent` that names another node, one
     written as a dictionary, a root of the tree with a `/Parent`). Readers that inherit through `/Parent` and
-    readers that inherit through `/Kids` show such a page differently. A `/Parent` that is not the listing node but
-    leads to no such value, or to the same values, is not refused.
+    readers that inherit through `/Kids` show such a page differently. A key found along one path and absent along
+    the other counts as a different value: a page without `/Parent`, or whose `/Parent` leads to none of the values
+    the listing nodes give, is refused when they give one. A `/Parent` that is not the listing node but leads to the
+    same values, a key absent along both paths counting as the same, is not refused.
   - `'a page whose /Resources is not a dictionary while a node above it has one'`: `/Resources` null, a number or
     another value that is not a dictionary on the page, with a dictionary on a node above. Some readers take the
     node's resources and some take none.
   - `'a page that readers read differently'`: the page object, or a node above it that is an object of its own (for a
     page written directly in `/Kids`, the node holding it), is of syntax readers read differently (a key that is not
     a name, a stray byte), or sits in an object stream of such syntax. Written again as this reading reads it, the
-    page would show as some readers never showed it (MuPDF, for example, drops the whole dictionary).
+    page would show as some readers never showed it (MuPDF, for example, drops the whole dictionary). The same
+    reason is given for a page whose `/Contents`, or an entry of its `/Contents` array, is a reference to an object
+    the file does not define, a reference to `null`, or another value that is not a stream: readers differ on whether
+    they draw such a page (poppler draws none of it once a stream is added beside the entry).
   - `'a page with a /CropBox but no usable /MediaBox'`: no `/MediaBox` of four numbers with an area on the page or
     above it, and a usable `/CropBox` in force. Some readers draw such a page at the crop box and some at the default
     612 by 792 points, and the default box written on the new version would bring in a crop box the others ignored.
@@ -1519,7 +1526,7 @@ class PdfToolsError extends Error {
 | `code` | `details` |
 | --- | --- |
 | `NOT_PDF` | |
-| `DAMAGED` | `reason` (fixed words), sometimes `offset`; from `open` and `inspect`, `truncated: true` when the file does not end where a PDF ends (as `structure.truncated`): it was likely cut off. A hint, not a proof. The key is absent otherwise, never `false`; from `stamp`, for a page tree readers read differently or a page whose contents hold an inline image, `page` |
+| `DAMAGED` | `reason` (fixed words), sometimes `offset`; from `open` and `inspect`, `truncated: true` when the file does not end where a PDF ends (as `structure.truncated`): it was likely cut off. A hint, not a proof. The key is absent otherwise, never `false`; from `stamp`, for a page tree readers read differently, a page whose contents hold an inline image, or a form, pattern or glyph that readers draw differently, `page` |
 | `ENCRYPTED` | `revision` |
 | `WRONG_PASSWORD` | `revision` |
 | `UNSUPPORTED_SECURITY` | `reason`: `'certificate'`, `'handler'`, `'revision'` or `'method'`; `revision` when known |

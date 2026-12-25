@@ -251,8 +251,9 @@ caller:
   inline image (the bytes `BI` in a word or a name at any depth, outside strings, hex strings and comments: readers
   end an inline image's data in different places, so where it ends is never decided), is `DAMAGED`: the stamp is
   never placed where the page's own content could undo or hide its graphics state. Every form XObject, tiling
-  pattern, Type 3 glyph procedure and soft-mask group the page's resources reach, at any depth (each object once a
-  page, so a cycle ends), is read on its own and held to the same form; it must also never restore more graphics
+  pattern, Type 3 glyph procedure (of a font in `/Font` or set by a graphics state) and soft-mask group the page's
+  resources reach, at any depth and in every role an object plays on the way (each object once a page in each role,
+  so a cycle ends and a mark in one role never hides another), is read on its own and held to the same form; it must also never restore more graphics
   states than it saves (pdf.js lets such a stream undo the page's save and the stamp's) and not leave a text object
   or marked content open. Otherwise the page is `DAMAGED`. Each such stream is read once in the call, under
   `maxStreamBytes`, `maxInflateBytes` and the time limit, with a step at least every 64 KiB walked, 64 streams reached
@@ -266,7 +267,7 @@ caller:
 - **It writes only new versions of the pages** (and of a page's parent, for a page written directly in `/Kids`), the
   stamp's streams and its font: every other object, and every byte of the original, stays as it was. The update is
   bounded before it is written: at most 1,024 bytes a page plus `maxAddedBytes` (default 5 MB). The writing stops with `LIMIT_EXCEEDED` as soon as it passes
-  that. Its new objects take the first numbers above the file's own that nothing in the file refers to, so a
+  that. Its new objects take the first numbers above the file's own that no object or trailer of the file refers to, so a
   reference to a missing object never comes to lead to the stamp's, and a reference to a very high number neither
   moves them nor makes the update grow.
 - **A damaged file is attached to, not rewritten, where that is safe.** A file whose last cross-reference section is

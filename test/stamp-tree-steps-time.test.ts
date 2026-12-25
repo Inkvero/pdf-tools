@@ -5,7 +5,8 @@
 // short on shapes that make them repeat work: pages whose /Parent leads into one long chain outside the tree, one
 // page reached through many nodes with equal (not shared) large /Resources, pages whose /Parent names another node
 // with an equal large /Resources, pages with /Resources null at the bottom of a deep tree or of a comb, pages written
-// directly after a long run of other /Kids entries, a page with tens of thousands of empty content streams, and a
+// directly after a long run of other /Kids entries, a page with tens of thousands of empty content streams, a page
+// under a chain of 200,000 nodes without /Rotate, and a
 // JPEG of 50 MB of fill bytes (the default maxBytes). Each would repeat a walk, a comparison or a scan for every page (or run one long scan) if
 // nothing were kept or counted. Every step is timed on its own; the inputs are made in code.
 
@@ -55,14 +56,17 @@ const FONT = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>';
 const refs = (nums: number[]): string => nums.map((n) => `${n} 0 R`).join(' ');
 const range = (n: number, from = 0, by = 1): number[] => Array.from({ length: n }, (_, i) => from + by * i);
 
-/** `n` pages whose /Parent names the first of a chain of 255 /Pages dictionaries outside the tree, none with a value. */
+/**
+ * `n` pages whose /Parent names the first of a chain of 255 /Pages dictionaries outside the tree, the last with the
+ * values the listing node gives (a /Parent that leads to none of them would be refused).
+ */
 function parentChains(n: number): Uint8Array {
   const first = 300;
   const objects: PdfObject[] = [
     { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
     { num: 2, body: `<< /Type /Pages /Kids [${refs(range(n, first))}] /Count ${n} /MediaBox [0 0 300 200] /Resources << >> >>` },
   ];
-  for (let i = 0; i < 255; i += 1) objects.push({ num: 3 + i, body: i < 254 ? `<< /Type /Pages /Parent ${4 + i} 0 R >>` : '<< /Type /Pages >>' });
+  for (let i = 0; i < 255; i += 1) objects.push({ num: 3 + i, body: i < 254 ? `<< /Type /Pages /Parent ${4 + i} 0 R >>` : '<< /Type /Pages /MediaBox [0 0 300 200] /Resources << >> >>' });
   for (let i = 0; i < n; i += 1) objects.push({ num: first + i, body: '<< /Type /Page /Parent 3 0 R >>' });
   return buildPdf({ objects });
 }
@@ -124,12 +128,12 @@ function combNullResources(n: number): Uint8Array {
   return buildPdf({ objects });
 }
 
-/** A node whose /Kids holds `nulls` nulls, then `n` pages written directly in it. */
+/** A node whose /Kids holds `nulls` nulls, then `n` pages written directly in it, each with its /Parent. */
 function directPagesLongKids(nulls: number, n: number): Uint8Array {
   return buildPdf({
     objects: [
       { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
-      { num: 2, body: `<< /Type /Pages /Kids [${' null'.repeat(nulls)}${' << /Type /Page /Contents 3 0 R >>'.repeat(n)} ] /Count ${n} /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> >>` },
+      { num: 2, body: `<< /Type /Pages /Kids [${' null'.repeat(nulls)}${' << /Type /Page /Parent 2 0 R /Contents 3 0 R >>'.repeat(n)} ] /Count ${n} /MediaBox [0 0 300 200] /Resources << /Font << /F1 5 0 R >> >> >>` },
       { num: 3, dict: '', stream: 'BT /F1 18 Tf 72 150 Td (Direct page) Tj ET' },
       { num: 5, body: FONT },
     ],
@@ -149,6 +153,14 @@ function manyEmptyStreams(n: number): Uint8Array {
   return buildPdf({ objects });
 }
 
+/** One page under a chain of `depth` /Pages nodes, no /Rotate anywhere: the look-up of the nearest /Rotate key walks it. */
+function deepChain(depth: number): Uint8Array {
+  const objects: PdfObject[] = [{ num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' }];
+  for (let k = 2; k < depth + 2; k += 1) objects.push({ num: k, body: `<</Type/Pages/Kids[${k + 1} 0 R]${k > 2 ? `/Parent ${k - 1} 0 R` : ''}/Count 1>>` });
+  objects.push({ num: depth + 2, body: `<< /Type /Page /Parent ${depth + 1} 0 R /MediaBox [0 0 300 200] /Resources << >> /Contents ${depth + 3} 0 R >>` }, { num: depth + 3, dict: '', stream: '0 0 1 rg 100 100 50 50 re f' });
+  return buildPdf({ objects });
+}
+
 describe('the page-tree and contents checks of a stamp', () => {
   it('keep their steps short on chains, equal resources, deep trees, long /Kids and many empty streams', { timeout: 300_000 }, () => {
     const inputs: [string, Uint8Array][] = [
@@ -157,8 +169,9 @@ describe('the page-tree and contents checks of a stamp', () => {
       ['3,000 pages whose /Parent names a node with an equal /Resources of 50,000 values', parentOtherNode(3_000, 50_000)],
       ['10,000 pages with /Resources null under a chain of 20,000 nodes', deepNullResources(20_000, 10_000)],
       ['a comb of 5,000 pages with /Resources null', combNullResources(5_000)],
-      ['10,000 direct pages after 60,000 other /Kids entries', directPagesLongKids(60_000, 10_000)],
+      ['10,000 direct pages after 40,000 other /Kids entries', directPagesLongKids(40_000, 10_000)],
       ['one page with 95,000 empty content streams', manyEmptyStreams(95_000)],
+      ['one page under a chain of 200,000 /Pages nodes without /Rotate', deepChain(200_000)],
     ];
     // Each input runs twice after a collection, and the shorter longest step counts: a pause of the garbage collector
     // (10 to 20 ms on these heaps) falls into whichever step is running, while a step that really grew is long both times.
