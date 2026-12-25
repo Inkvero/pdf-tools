@@ -331,6 +331,8 @@ export class Reader {
   private decidingTrailer: PdfDict | undefined;
   private readonly startxrefs: number[] = [];
   private readonly readXrefStreamDefs = new Set<Definition>();
+  /** The definitions readObjectStreams has looked at, while it runs (let go when it ends). */
+  private readObjectStreamDefs = new Set<Definition>();
   /** How far each step has looked at `defs` and `sections`, so every round only looks at what is new. */
   private xrefCursor = 0;
   private sectionCursor = 0;
@@ -1248,6 +1250,11 @@ export class Reader {
 
   /** Every definition of object `num`, in every revision, hidden ones and those in object streams too. */
   definitionsOf(num: number): Definition[] {
+    return this.listOf(num);
+  }
+
+  /** As definitionsOf, for the reader's own lookups. */
+  private listOf(num: number): Definition[] {
     const v = this.byNum.get(num);
     return v === undefined ? [] : Array.isArray(v) ? v : [v];
   }
@@ -1764,8 +1771,6 @@ export class Reader {
     // Every 4,096 entries or definitions looked at, the time limit and an abort are checked and the event loop
     // gets a turn.
     const containers = new Set<number>();
-    // The definitions this call has looked at (only this call needs them).
-    const readObjectStreamDefs = new Set<Definition>();
     let looked = 0;
     for (const section of this.sections) {
       for (const e of section.entries.values()) {
@@ -1783,8 +1788,8 @@ export class Reader {
         yield;
       }
       const d = this.defs[i];
-      if (readObjectStreamDefs.has(d)) continue;
-      readObjectStreamDefs.add(d);
+      if (this.readObjectStreamDefs.has(d)) continue;
+      this.readObjectStreamDefs.add(d);
       const dict = d.value;
       if (!(dict instanceof PdfDict) || !dict.stream) continue;
       // /N and /First as each candidate definition gives them: the one in force first, then the others.
@@ -1910,6 +1915,7 @@ export class Reader {
     // Lookups made before the objects in object streams were known are dropped.
     this.inForceCache.clear();
     this.repairing.clear();
+    this.readObjectStreamDefs = new Set<Definition>();
   }
 
   /**
@@ -1939,7 +1945,7 @@ export class Reader {
       }
       if (!container) return false;
       const held = container;
-      if (!this.definitionsOf(num).some((m) => m.container === held && m.index === e.index)) return false;
+      if (!this.listOf(num).some((m) => m.container === held && m.index === e.index)) return false;
     }
     return true;
   }
@@ -2039,7 +2045,7 @@ export class Reader {
   }
 
   private findInForce(num: number): Definition | undefined {
-    const list = this.definitionsOf(num);
+    const list = this.listOf(num);
     const e = this.entries.get(num);
     if (e) {
       if (e.type === 0) return undefined;
