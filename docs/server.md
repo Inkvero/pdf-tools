@@ -1,9 +1,14 @@
 # Running inspections on a server
 
-`inspect` bounds its own work (see the limits in the [README](../README.md#limits)), but it runs on the thread
-that calls it. Between its steps it gives the event loop a turn; with the default limits no single step took longer
-than about 130 ms on the hostile test files (see [SECURITY.md](../SECURITY.md#measured-worst-cases)). A crafted file
-can still make an inspection use a few hundred megabytes before a limit stops it.
+`inspect` bounds its own work (see the limits in the [README](../README.md#limits)), but it runs on the thread that
+calls it. Between its steps it gives the event loop a turn; with the default limits no single step took longer than
+about 130 ms on the hostile test files (see [SECURITY.md](../SECURITY.md#measured-worst-cases)). These step times are
+of the library's own work. A garbage collection of the JavaScript runtime can hold the event loop longer: during the
+copy of a large merge (an array of 975,000 small dictionaries) we measured, on Node 24.24.0 (Linux x64), collection
+pauses of up to 151 ms with the process pinned to 2 cores, and steps of 60 to 92 ms with the process limited to 2
+CPUs by a quota (natively on an Apple-silicon machine, up to 106 ms). Where the event loop matters, run large reads
+and merges off the request path, in a child process or a worker. A crafted file can still make an inspection use a
+few hundred megabytes before a limit stops it.
 
 On a server that inspects uploads, run `inspect` outside the main thread. Which way depends on what must be
 contained.
@@ -66,13 +71,13 @@ export function inspectInChild(bytes, options = {}) {
 `maxInflateBytes`), and on Linux a cgroup or `prlimit --as` on the child bounds it absolutely. A file full of `obj`
 keywords, which could take far more memory than its size while under every other limit, is refused under
 `maxObjects`: at the default limits such a file peaks at 157 to 175 MB of resident memory in a fresh process, and a
-file with just under 250 000 of them at 144 to 163 MB. A file full of `endstream` keywords is refused the same way,
-under `maxObjects`, at about 112 MB, and one full of `startxref` or `trailer` keywords takes about 106 MB. The most a
-file within the limits costs is then a file of real objects and their values, and its memory follows `maxObjects` and
+file with just under 250 000 of them at 144 to 200 MB. A file full of `endstream` keywords is refused the same way,
+under `maxObjects`, at about 112 MB, and one full of `startxref` or `trailer` keywords takes up to about 122 MB. The
+most a file within the limits costs is then a file of real objects and their values, and its memory follows `maxObjects` and
 `maxValues`: about 280 MB for the headers of 250 000 objects alone, about 180 MB at 100 000 (each copy of an
 object-stream member filed under another number counts as one of these objects). Values add by kind: over an
 integer, about 30 to 35 bytes for each name or empty array, about 82 for each empty dictionary and about 390 for each
-one-byte string, so that at the default limits 250 000 objects of seven one-byte strings each take about 970 MB, and
+one-byte string, so that at the default limits 250 000 objects of seven one-byte strings each take up to about 975 MB, and
 at `maxObjects` 100 000 with `maxValues` 1 000 000 a file takes up to about 560 MB. (Resident memory, the high-water
 mark of a fresh Node 26.13.1 process on an Apple-silicon laptop, the median of 5 runs; most rows' runs within 15 MB
 of each other, and no run more than 17 MB above its row's median.)
