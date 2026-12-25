@@ -114,8 +114,9 @@ describe('many trailers before one long run: the reading gives way', () => {
   it('the same lines with the comment lines first and the `%trailer` lines last are read as before', async () => {
     const plain = await inspect(file(''));
     const result = await inspect(file(COMMENT.repeat(LINES) + '%trailer\n'.repeat(KEYWORDS)));
-    // The keywords in comments find no dictionary: the file reads as the document alone, repaired.
-    expect(result).toEqual({ ...plain, structure: { ...plain.structure, repaired: true } });
+    // The keywords in comments find no dictionary: the file reads as the document alone, repaired. The lines come
+    // after `%%EOF`, so the file does not end as a PDF ends.
+    expect(result).toEqual({ ...plain, structure: { ...plain.structure, repaired: true, truncated: true } });
   });
 });
 

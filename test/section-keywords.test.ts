@@ -389,7 +389,10 @@ describe('input without a PDF header', () => {
   }
 });
 
-/** What the reader gives for the files above (from the release before the searches were changed). */
+/**
+ * What the reader gives for the files above (from the release before the searches were changed; `truncated` was
+ * added later: the files without a cross-reference section end without `%%EOF`).
+ */
 const ONE_REVISION = { revisions: 1, xrefStreams: false, objectStreams: false, linearized: false, shadowedObjects: 0 };
 const PIN = {
   /** `HELLO` and the end of line before the end. */
@@ -399,9 +402,9 @@ const PIN = {
   /** `HELLOx`. */
   endsAtTight: 6,
   manyTrailersInfo: { Title: 'six' },
-  manyTrailersStructure: { ...ONE_REVISION, hiddenObjects: 0, repaired: true },
-  realTrailerStructure: { ...ONE_REVISION, hiddenObjects: 0, repaired: false },
-  orders: Array.from({ length: 4 }, () => ({ pages: 1, structure: { ...ONE_REVISION, hiddenObjects: 1, repaired: true }, info: {} })),
+  manyTrailersStructure: { ...ONE_REVISION, hiddenObjects: 0, repaired: true, truncated: true },
+  realTrailerStructure: { ...ONE_REVISION, hiddenObjects: 0, repaired: false, truncated: false },
+  orders: Array.from({ length: 4 }, () => ({ pages: 1, structure: { ...ONE_REVISION, hiddenObjects: 1, repaired: true, truncated: false }, info: {} })),
 };
 
 // ---- the kept keywords and ends count against maxSections and maxObjects ----

@@ -39,6 +39,32 @@ function findHeader(bytes: Uint8Array): { offset: number; version: string } {
   return { offset, version: `${major.value}.${bytes[major.end + 1] - 0x30}` };
 }
 
+/** How far from the end `%%EOF` is looked for: it and the white space after it must lie within these last bytes. */
+const END_WINDOW = 1024;
+
+/**
+ * Whether the file ends where a PDF ends: `%%EOF`, then only white space (0x00, 0x09, 0x0A, 0x0C, 0x0D, 0x20), all
+ * within the last 1,024 bytes. Reads those bytes only, so the work does not grow with the file. A file that does
+ * not is likely cut off: a hint, not a proof.
+ */
+export function endsAsPdf(bytes: Uint8Array): boolean {
+  const start = Math.max(0, bytes.length - END_WINDOW);
+  let end = bytes.length;
+  while (end > start) {
+    const b = bytes[end - 1];
+    if (b !== 0x00 && b !== 0x09 && b !== 0x0a && b !== 0x0c && b !== 0x0d && b !== 0x20) break;
+    end--;
+  }
+  return (
+    end - start >= 5 &&
+    bytes[end - 5] === 0x25 &&
+    bytes[end - 4] === 0x25 &&
+    bytes[end - 3] === 0x45 &&
+    bytes[end - 2] === 0x4f &&
+    bytes[end - 1] === 0x46
+  );
+}
+
 const versionValue = (v: string): number => {
   const [a, b] = v.split('.').map(Number);
   return a * 10 + b;
@@ -396,6 +422,7 @@ export function* analyse(snapshot: OptionsSnapshot, work: Work, reading?: Partia
       shadowedObjects,
       hiddenObjects,
       repaired: reader.repaired || reader.pagesRepaired,
+      truncated: !endsAsPdf(snapshot.bytes),
     },
     metadata: { infoFields: info.fields, customInfoFields: info.custom, xmp: xmp !== null },
     active,
