@@ -927,10 +927,10 @@ export class Lexer {
   private buf2!: Token;
   private depth = 0;
   /**
-   * One reused list per nesting level for the items of an open array, and one for the entries of an open dictionary:
-   * a value is read into its level's list and copied at its close into a list of exactly its items, so that no array
-   * the reader keeps has room to spare. A list is taken from its level while in use (another value at that level,
-   * meanwhile, gets a new one).
+   * One reused list per nesting level for the items of an array read in steps, and one for the entries of an open
+   * dictionary: a value is read into its level's list and copied at its close into a list of exactly its items, so
+   * that no array the reader keeps has room to spare. A list is taken from its level while in use (another value at
+   * that level, meanwhile, gets a new one). (An array read at once is grown on its own and copied the same way.)
    */
   private readonly lists: (PdfValue[] | undefined)[] = [];
   private readonly entryLists: ([string, PdfValue][] | undefined)[] = [];
@@ -1587,18 +1587,18 @@ export class Lexer {
 
   private array(): PdfValue[] {
     this.enter();
-    const list = this.takeList();
     try {
-      let n = 0;
-      while (!isCmd(this.buf1, ']') && this.buf1.k !== EOF) list[n++] = this.getObj();
-      return this.arrayEnd(list.slice(0, n));
+      // (Read at once, also past depth 64: a list grown here and copied at the close, so that the frame of this
+      // recursion stays as small as it was and as deep a value is read.)
+      const out: PdfValue[] = [];
+      while (!isCmd(this.buf1, ']') && this.buf1.k !== EOF) out.push(this.getObj());
+      return this.arrayEnd(out.slice());
     } finally {
-      this.lists[this.depth] = list;
       this.depth -= 1;
     }
   }
 
-  /** The reused list of the current nesting level for an array's items (see lists). */
+  /** The reused list of the current nesting level for the items of an array read in steps (see lists). */
   private takeList(): PdfValue[] {
     const list = this.lists[this.depth] ?? [];
     this.lists[this.depth] = undefined;
