@@ -601,9 +601,8 @@ it; beside a usable `/CropBox`, where readers do not agree on its size, the page
   splits longer words such as `qBI`, so the page is refused wherever its content streams hold the bytes `BI` in a
   word or a name, at any depth of arrays and dictionaries, outside strings, hex strings and comments (a `B` at the end
   of one stream and an `I` at the start of the next count too). `BI` inside a string, a hex string or a comment is
-  stamped. Inline images inside forms, Type 3 glyphs and annotation appearances are stamped: each of those is a
-  content stream of its own, which every reader parses on its own, so nothing in it runs on into the page's
-  content.
+  stamped. An inline image inside a form, a pattern or a Type 3 glyph is refused by the next rule; inside an
+  annotation appearance it is stamped.
 - **Only contents that every reader reads alike are wrapped.** The wrapping counts the page's `q` and `Q` as readers
   count them, and readers split some contents into operators differently (pdf.js, poppler and MuPDF each have their
   own rules), so a page is stamped only when its contents are of a form they all read alike; any other page is
@@ -621,6 +620,15 @@ it; beside a usable `/CropBox`, where readers do not agree on its size, the page
     last (readers that join the streams read on into the next, readers that put an end of line between them do not);
   - each content stream's `/Length` is the length of its data (pdf.js and MuPDF end the data at `endstream`,
     poppler reads the bytes `/Length` gives, and on into what follows).
+- **Forms, patterns and glyphs the page can draw are held to the same rules.** Every form XObject, tiling pattern,
+  Type 3 glyph procedure and soft-mask group reachable from the page's resources, at any depth, is read on its own
+  and must be of the accepted form above, must never restore more graphics states than it has saved (a reader may
+  then undo the page's own save, and the stamp's, at the point where it is drawn), and must not leave a text object
+  or a marked-content sequence open; it may leave up to 1,024 saved states open. Otherwise the page is `DAMAGED`
+  (`'a form, pattern or glyph that readers draw differently'`). Each such stream is read once in the call, however
+  many pages reach it. A page that reaches more than 10,000 of them, or resources nested deeper than 32, is refused
+  with `LIMIT_EXCEEDED` (`maxReachedStreams`, `maxResourceDepth`; see
+  [`StampLimits`](#stamplimits-and-defaultstamplimits)). Annotation appearances are not looked into.
 - `/Resources` becomes a new dictionary: the resources in force, copied, with the stamp's font added to `/Font` under
   a name the page does not use (`/IvStamp`, or `/IvStamp1`, `/IvStamp2` … when that is taken); for the stamp's own
   colour space (see **Colour** below) it is added to `/ColorSpace` the same way. Resources, or their `/Font`, that
@@ -805,14 +813,20 @@ Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIM
       can be wrapped'` and `'page contents that readers read differently'`, for a page the wrapping cannot hold (see
       **What is written**);
     - `'page contents with an inline image'`, with `details.page`, for a page whose own content streams hold an
-      inline image (`BI`); inline images inside forms, Type 3 glyphs and appearances are stamped (see **What is
-      written**);
+      inline image (`BI`); one inside an annotation appearance is stamped (see **What is written**);
+    - `'a form, pattern or glyph that readers draw differently'`, with `details.page`, for a page that reaches,
+      through its resources, a form, tiling pattern, Type 3 glyph or soft-mask group not of the accepted form, that
+      restores more graphics states than it saves, or that leaves a text object or marked content open (see **What
+      is written**);
     - `'page resources that readers read differently'`, for a page whose resources or `/Font` would be copied as
       only this reading reads them (see **What is written**);
     - `'a file that readers repair differently'`, for a file that cannot take an ordinary update (see **What is
       written**);
     - `'a number that cannot be written'`, `'a stream inside another object'` and `'a word that is not a value'`,
       for a value copied into the update (a page's keys and resources) that cannot be written as PDF.
+
+  These reasons are a closed list of fixed strings: a caller may compare `details.reason` with them for equality, and
+  changing one of them is a breaking change.
 - `DAMAGED` for a page tree that readers read differently, where no one new version of the page would be right for
   all of them. `details.page` is the page at fault, counted from 1 as `open()` counts the pages (for the first
   reason, the second place the page object is reached), and `details.reason` is one of this closed list:

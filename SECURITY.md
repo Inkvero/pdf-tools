@@ -250,8 +250,14 @@ caller:
   against letters, a `)` outside a string, a comment, string or word across a stream boundary), or that holds an
   inline image (the bytes `BI` in a word or a name at any depth, outside strings, hex strings and comments: readers
   end an inline image's data in different places, so where it ends is never decided), is `DAMAGED`: the stamp is
-  never placed where the page's own content could undo or hide its graphics state. Inline images inside forms,
-  Type 3 glyphs and appearances are stamped, since each is a content stream every reader parses on its own.
+  never placed where the page's own content could undo or hide its graphics state. Every form XObject, tiling
+  pattern, Type 3 glyph procedure and soft-mask group the page's resources reach, at any depth (each object once a
+  page, so a cycle ends), is read on its own and held to the same form; it must also never restore more graphics
+  states than it saves (pdf.js lets such a stream undo the page's save and the stamp's) and not leave a text object
+  or marked content open. Otherwise the page is `DAMAGED`. Each such stream is read once in the call, under
+  `maxStreamBytes`, `maxInflateBytes` and the time limit, with a step at least every 64 KiB walked, 64 streams reached
+  and 1,024 resource entries looked at; more than `maxReachedStreams` (10,000) on a page, or resources nested deeper
+  than `maxResourceDepth` (32), is `LIMIT_EXCEEDED`. Inline images inside annotation appearances are stamped.
   The page's resources are copied into its new version only when every reader reads them alike: resources or a
   `/Font` that are a stream, or of syntax readers read differently, are `DAMAGED` too.
 - **The font is read only from the package.** The text is drawn with a subset of Inter made when the package is

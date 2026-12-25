@@ -809,8 +809,8 @@ export function* walkReached(
 /**
  * The `details.reason` of page contents that hold an inline image: the bytes "BI" in a word or a name of the page's
  * own content streams, at any nesting, outside strings, hex strings and comments. Readers end an inline image's data
- * by rules of their own, so what follows it may be read differently; inline images in forms, Type 3 glyphs and
- * appearance streams are in streams of their own and are stamped.
+ * by rules of their own, so what follows it may be read differently. One in a stream the page reaches through its
+ * resources is refused as `REACHED_READ_DIFFERENTLY`; one in an appearance stream is not looked at.
  */
 export const INLINE_IMAGE = 'page contents with an inline image';
 
