@@ -258,6 +258,22 @@ describe('page trees that readers read differently are refused as DAMAGED, namin
     for (const input of [tree('/Parent 2 0 R'), tree('/Parent 9 0 R', [same]), tree(`/MediaBox [0 0 300 300] ${RES}`)]) {
       expect((await stamp(input, { text: T })).report.pages).toBe(1);
     }
+    // Nothing of the four along either path (the page has its own /MediaBox and /Resources, no node has any): stamped,
+    // with its /Parent naming another node, and with no /Parent.
+    const bare = (pageParent: string, extra: { num: number; body: string }[] = []): Uint8Array =>
+      buildPdf({
+        objects: [
+          { num: 1, body: '<< /Type /Catalog /Pages 2 0 R >>' },
+          { num: 2, body: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>' },
+          { num: 3, body: `<< /Type /Page ${pageParent} /MediaBox [0 0 300 300] ${RES} /Contents 4 0 R >>` },
+          content,
+          font,
+          ...extra,
+        ],
+      });
+    for (const input of [bare('/Parent 9 0 R', [{ num: 9, body: '<< /Type /Pages /Kids [] /Count 0 >>' }]), bare('')]) {
+      expect((await stamp(input, { text: T })).report.pages).toBe(1);
+    }
     // Only along /Parent, or only along the listing node, a /CropBox refuses the page; on both, equal, it is stamped.
     const crop = '/CropBox [0 0 250 250]';
     await refused(tree('/Parent 9 0 R', [{ num: 9, body: `<< /Type /Pages /Kids [] /Count 0 /MediaBox [0 0 300 300] ${RES} ${crop} >>` }]), 'parent', 1);
