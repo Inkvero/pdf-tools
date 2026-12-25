@@ -12,7 +12,7 @@
 // A reference is not written here: the caller is given it and writes it (or notes where it goes).
 
 import { damaged, PdfToolsError } from './errors.ts';
-import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
+import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, realsOf, type PdfValue } from './values.ts';
 
 /** Bytes written one after another into a buffer that grows as needed. */
 export class ByteWriter {
@@ -78,6 +78,16 @@ export function numberText(n: number): string {
   // From 1e21 up (always a whole number): the digits, then zeros. Below 1e-6: a point, zeros, then the digits.
   if (exponent > 0) return `${sign}${digits}${'0'.repeat(exponent + 1 - digits.length)}`;
   return `${sign}0.${'0'.repeat(-exponent - 1)}${digits}`;
+}
+
+/**
+ * The text of a number that was written as a real in the file it was read from: as `numberText`, with `.0` after a
+ * whole number. Some readers read a key that wants an integer as absent when its value is written as a real (`/F 2.0`,
+ * `/Rotate 90.0`), so a copy keeps the form.
+ */
+export function realText(n: number): string {
+  const s = numberText(n);
+  return s.includes('.') ? s : `${s}.0`;
 }
 
 const HEX = '0123456789ABCDEF';
@@ -233,14 +243,23 @@ function* writeLongString(w: ByteWriter, s: PdfString, due: Due): Generator<void
   yield* writeHexStringSteps(w, yield* s.bytesSteps(), due);
 }
 
-/** As `writeValue`, in steps. */
-export function* writeValueSteps(w: ByteWriter, v: PdfValue, ref: RefSteps, due: Due): Generator<void, void, void> {
+/**
+ * As `writeValue`, in steps. With `reals`, a number noted as written as a real (`PdfDict.reals`, `realsOf`) is written
+ * as one (`realText`), in every array and dictionary inside `v` too.
+ */
+export function* writeValueSteps(w: ByteWriter, v: PdfValue, ref: RefSteps, due: Due, reals = false): Generator<void, void, void> {
   if (Array.isArray(v)) {
     w.byte(0x5b);
+    // The indexes are noted in ascending order.
+    const marked = reals ? realsOf(v) : undefined;
+    let next = 0;
     for (let i = 0; i < v.length; i += 1) {
       if (i > 0) w.byte(0x20);
       const x = v[i];
-      if (isContainer(x)) yield* writeValueSteps(w, x, ref, due);
+      const real = marked !== undefined && marked[next] === i;
+      if (real) next += 1;
+      if (isContainer(x)) yield* writeValueSteps(w, x, ref, due, reals);
+      else if (real && typeof x === 'number') w.text(realText(x));
       else if (x instanceof PdfRef) {
         // (Its steps, if any, run here; none are made for a reference written at once.)
         const steps = ref(w, x);
@@ -253,7 +272,8 @@ export function* writeValueSteps(w: ByteWriter, v: PdfValue, ref: RefSteps, due:
   } else if (v instanceof PdfDict && !v.stream) {
     w.byte(0x3c);
     w.byte(0x3c);
-    for (const [key, value] of v.entries) yield* writeEntrySteps(w, key, value, ref, due);
+    const keys = reals && v.reals ? new Set(v.reals) : undefined;
+    for (const [key, value] of v.entries) yield* writeEntrySteps(w, key, value, ref, due, reals, keys?.has(key) ?? false);
     w.byte(0x3e);
     w.byte(0x3e);
   } else if (v instanceof PdfRef) {
@@ -266,11 +286,12 @@ export function* writeValueSteps(w: ByteWriter, v: PdfValue, ref: RefSteps, due:
   }
 }
 
-/** As `writeEntry`, in steps. */
-export function* writeEntrySteps(w: ByteWriter, key: string, value: PdfValue, ref: RefSteps, due: Due): Generator<void, void, void> {
+/** As `writeEntry`, in steps; `reals` as for `writeValueSteps`, and `real`: the value was written as a real. */
+export function* writeEntrySteps(w: ByteWriter, key: string, value: PdfValue, ref: RefSteps, due: Due, reals = false, real = false): Generator<void, void, void> {
   writeName(w, key);
   if (!startsWithDelimiter(value)) w.byte(0x20);
-  if (isContainer(value)) yield* writeValueSteps(w, value, ref, due);
+  if (isContainer(value)) yield* writeValueSteps(w, value, ref, due, reals);
+  else if (real && typeof value === 'number') w.text(realText(value));
   else if (value instanceof PdfRef) {
     const steps = ref(w, value);
     if (steps !== undefined) yield* steps;
@@ -279,10 +300,11 @@ export function* writeEntrySteps(w: ByteWriter, key: string, value: PdfValue, re
   if (due()) yield;
 }
 
-/** As `writeStreamDict`, in steps. */
-export function* writeStreamDictSteps(w: ByteWriter, dict: PdfDict, length: number, ref: RefSteps, due: Due): Generator<void, void, void> {
+/** As `writeStreamDict`, in steps; `reals` as for `writeValueSteps`. */
+export function* writeStreamDictSteps(w: ByteWriter, dict: PdfDict, length: number, ref: RefSteps, due: Due, reals = false): Generator<void, void, void> {
   w.byte(0x3c);
   w.byte(0x3c);
-  for (const [key, value] of dict.entries) if (key !== 'Length') yield* writeEntrySteps(w, key, value, ref, due);
+  const keys = reals && dict.reals ? new Set(dict.reals) : undefined;
+  for (const [key, value] of dict.entries) if (key !== 'Length') yield* writeEntrySteps(w, key, value, ref, due, reals, keys?.has(key) ?? false);
   w.text(`/Length ${length}>>`);
 }

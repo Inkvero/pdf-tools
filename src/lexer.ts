@@ -29,7 +29,7 @@
 import { commentEnd, firstAtLeast, isDigit, keywordAt, latin1, skipSpace, skipSpaceBounded, skipSpaceSteps, WINDOW } from './bytes.ts';
 import { gapForm, MAX_COMMENT, MAX_COMMENTS, MAX_GENERATION_DIGITS, MAX_NUMBER, MAX_OBJECT_DIGITS, MAX_SPACE, plainDigits, plainNumber } from './canonical.ts';
 import { limitError } from './errors.ts';
-import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
+import { markReal, PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
 /** The longest number token read in an object header. */
@@ -912,6 +912,12 @@ function gbkHeld(b: Uint8Array, from: number, to: number, held: number): number 
   return held;
 }
 
+/** `a` with the members at `reals` noted as numbers written as reals (see `markReal`): on the array the reader keeps, not on a reused list. */
+function withArrayReals(a: PdfValue[], reals: number[] | undefined): PdfValue[] {
+  if (reals) for (const i of reals) markReal(a, i);
+  return a;
+}
+
 /** The most items a reused list of the lexer keeps room for between two values (see Lexer.lists). */
 const KEPT_LIST = 4096;
 
@@ -1601,8 +1607,14 @@ export class Lexer {
       // (Read at once, also past depth 64: a list grown here and copied at the close, so that the frame of this
       // recursion stays as small as it was and as deep a value is read.)
       const out: PdfValue[] = [];
-      while (!isCmd(this.buf1, ']') && this.buf1.k !== EOF) out.push(this.getObj());
-      return this.arrayEnd(out.slice());
+      let reals: number[] | undefined;
+      while (!isCmd(this.buf1, ']') && this.buf1.k !== EOF) {
+        const written = this.buf1;
+        const value = this.getObj();
+        if (this.writtenReal(written, value)) (reals ??= []).push(out.length);
+        out.push(value);
+      }
+      return this.arrayEnd(withArrayReals(out.slice(), reals));
     } finally {
       this.depth -= 1;
     }
@@ -1613,6 +1625,11 @@ export class Lexer {
     const list = this.lists[this.depth] ?? [];
     this.lists[this.depth] = undefined;
     return list;
+  }
+
+  /** Whether an array member read from the token `written` on is a number not written as a whole number (see `markReal`). */
+  private writtenReal(written: Token, value: PdfValue): boolean {
+    return typeof value === 'number' && written.k === NUM && (written.end - written.start > MAX_NUMBER || !wholeNumber(this.bytes, written.start, written.end));
   }
 
   /** An array whose elements are read: its `]` used up. */
@@ -1797,8 +1814,12 @@ export class Lexer {
     const list = this.takeList();
     try {
       let n = 0;
+      let reals: number[] | undefined;
       while (!isCmd(this.buf1, ']') && this.buf1.k !== EOF) {
-        list[n++] = this.opens() ? yield* this.getObjSteps() : this.getObj();
+        const written = this.buf1;
+        const value = this.opens() ? yield* this.getObjSteps() : this.getObj();
+        if (this.writtenReal(written, value)) (reals ??= []).push(n);
+        list[n++] = value;
         // The value's last token read may have stopped in a keyword: it ends first (see wordSteps).
         if (this.word !== undefined) yield* this.wordSteps();
         else if (this.paced()) {
@@ -1806,7 +1827,7 @@ export class Lexer {
           yield;
         }
       }
-      return this.arrayEnd(list.slice(0, n));
+      return this.arrayEnd(withArrayReals(list.slice(0, n), reals));
     } finally {
       if (list.length <= KEPT_LIST) this.lists[this.depth] = list;
       this.depth -= 1;

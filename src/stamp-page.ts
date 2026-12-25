@@ -17,7 +17,7 @@ import type { PageGeometry } from './stamp-layout.ts';
 import { damaged, limitError, PdfToolsError } from './errors.ts';
 import type { Definition, Reader } from './reader.ts';
 import { stringBytes } from './text.ts';
-import { PdfDict, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
+import { PdfDict, PdfName, PdfRef, PdfString, withReals, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
 export interface StampPage {
@@ -698,9 +698,9 @@ function* plain(reader: Reader, v: PdfValue, holder: Definition | undefined, due
   if (Array.isArray(v)) {
     const out: PdfValue[] = [];
     for (const x of v) out.push(yield* plain(reader, x, holder, due));
-    return out;
+    return withReals(v, out);
   }
-  if (v instanceof PdfDict && !v.stream) return new PdfDict(yield* plainEntries(reader, v.entries, holder, due));
+  if (v instanceof PdfDict && !v.stream) return withReals(v, new PdfDict(yield* plainEntries(reader, v.entries, holder, due)));
   return v;
 }
 
@@ -829,10 +829,15 @@ export function* pageVersion(
   const ownHolder = holderOf(reader, node);
   const kept = own.entries.filter(([k]) => k !== 'Contents' && k !== 'Resources' && !(k === 'MediaBox' && !geometry)); // an unusable box is replaced below
   const entries = yield* plainEntries(reader, kept, ownHolder, due);
+  // The keys whose number was written as a real, on the page or on the node it inherits from: written so again.
+  const keptKeys = new Set(kept.map(([k]) => k));
+  const reals = (own.reals ?? []).filter((k) => keptKeys.has(k));
   for (const key of ['MediaBox', 'CropBox', 'Rotate'] as const) {
     if (own.has(key) || (key === 'MediaBox' && !geometry)) continue;
     const found = inherited(reader, node, key);
-    if (found) entries.push([key, yield* plain(reader, found.value, holderOf(reader, found.on), due)]);
+    if (!found) continue;
+    entries.push([key, yield* plain(reader, found.value, holderOf(reader, found.on), due)]);
+    if (found.on.node.reals?.includes(key)) reals.push(key);
   }
   if (!geometry) entries.push(['MediaBox', [...DEFAULT_MEDIA_BOX]]);
 
@@ -841,22 +846,25 @@ export function* pageVersion(
   const fontName = yield* fontNameFor(fonts);
   const fontEntries = yield* plainEntries(reader, fonts?.entries ?? [], fontHolder, due);
   fontEntries.push([fontName, parts.font]);
+  const fontDict = fonts ? withReals(fonts, new PdfDict(fontEntries)) : new PdfDict(fontEntries);
   const replaced = (k: string): boolean => k === 'Font' || (parts.colourSpace !== undefined && k === 'ColorSpace');
   const resEntries = yield* plainEntries(reader, (resDict?.entries ?? []).filter(([k]) => !replaced(k)), resHolder, due);
-  resEntries.push(['Font', new PdfDict(fontEntries)]);
+  resEntries.push(['Font', fontDict]);
   if (parts.colourSpace !== undefined) {
     // /ColorSpace the same way, with the stamp's colour space under a name it does not have.
     const { dict: spaces, holder: spaceHolder } = subResource(reader, resDict, resHolder, 'ColorSpace');
     const spaceEntries = yield* plainEntries(reader, spaces?.entries ?? [], spaceHolder, due);
     spaceEntries.push([yield* nameFor(spaces), parts.colourSpace]);
-    resEntries.push(['ColorSpace', new PdfDict(spaceEntries)]);
+    resEntries.push(['ColorSpace', spaces ? withReals(spaces, new PdfDict(spaceEntries)) : new PdfDict(spaceEntries)]);
   }
-  entries.push(['Resources', new PdfDict(resEntries)]);
+  entries.push(['Resources', resDict ? withReals(resDict, new PdfDict(resEntries)) : new PdfDict(resEntries)]);
 
   const originals: PdfValue[] = [];
   for (const v of contentsOf(reader, own.get('Contents'))) originals.push(yield* plain(reader, v, ownHolder, due));
   entries.push(['Contents', hasContents(page) ? [parts.open, ...originals, parts.close, parts.stamp] : [parts.stamp]]);
-  return { dict: new PdfDict(entries), fontName };
+  const dict = new PdfDict(entries);
+  if (reals.length > 0) dict.reals = reals;
+  return { dict, fontName };
 }
 
 /** The new version of the node holding direct pages: its /Kids with each direct page replaced by its version. */
@@ -873,7 +881,7 @@ export function* nodeVersion(reader: Reader, parent: PageNode, versions: Readonl
   }
   const entries: [string, PdfValue][] = [];
   for (const [k, v] of parent.node.entries) entries.push([k, k === 'Kids' ? list : yield* plain(reader, v, holder, due)]);
-  return new PdfDict(entries);
+  return withReals(parent.node, new PdfDict(entries));
 }
 
 /**

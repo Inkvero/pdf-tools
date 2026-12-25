@@ -15,7 +15,7 @@ import { damaged, limitError, PdfToolsError } from './errors.ts';
 import { DEFAULT_LIMITS } from './options.ts';
 import type { Reader } from './reader.ts';
 import { ByteWriter, writeStreamDictSteps, writeValueSteps, type RefSteps } from './serialise.ts';
-import { PdfDict, PdfRef, PdfString, type PdfValue } from './values.ts';
+import { PdfDict, PdfRef, PdfString, withReals, type PdfValue } from './values.ts';
 import type { Work } from './work.ts';
 
 /** A stream to write: its dictionary (without /Length, which the writer adds) and its data, encoded, not encrypted. */
@@ -106,11 +106,11 @@ function mapStrings(v: PdfValue, f: (bytes: Uint8Array) => Uint8Array): PdfValue
     const bytes = f(v.bytes());
     return new PdfString(() => bytes, undefined, bytes.length);
   }
-  if (Array.isArray(v)) return v.map((x) => mapStrings(x, f));
+  if (Array.isArray(v)) return withReals(v, v.map((x) => mapStrings(x, f)));
   if (v instanceof PdfDict) {
     const d = new PdfDict(v.entries.map(([k, x]) => [k, mapStrings(x, f)] as [string, PdfValue]));
     d.stream = v.stream;
-    return d;
+    return withReals(v, d);
   }
   return v;
 }
@@ -148,12 +148,12 @@ export function* writeUpdate(reader: Reader, plan: UpdatePlan, objects: readonly
     offsets.set(num, { offset: base + w.length, gen });
     w.text(`${num} ${gen} obj\n`);
     if (isStreamBody(value)) {
-      yield* writeStreamDictSteps(w, value.dict, value.data.length, refText, due);
+      yield* writeStreamDictSteps(w, value.dict, value.data.length, refText, due, true);
       w.text('\nstream\n');
       w.raw(value.data);
       w.text('\nendstream\nendobj\n');
     } else {
-      yield* writeValueSteps(w, value, refText, due);
+      yield* writeValueSteps(w, value, refText, due, true);
       w.text('\nendobj\n');
     }
     if (cap && w.length > cap.bytes) throw cap.error();
