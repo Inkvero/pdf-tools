@@ -63,9 +63,11 @@ export function* collectPages(reader: Reader, catalog: PdfDict, work: Work): Gen
     // Without a usable media box, readers draw the page at their default size; beside a usable crop box some take
     // the crop box instead, and the default box the new version writes would bring in a crop box others ignored.
     if (!boxOf(reader, inherited(reader, leaf, 'MediaBox')?.value) && boxOf(reader, inherited(reader, leaf, 'CropBox')?.value)) throw pageTreeDamaged('cropWithoutMedia', i + 1);
-    // A /Rotate in force of any other form than an integer multiple of 90 is read differently by readers (poppler
-    // takes `90.0` as no rotation, pdf.js and MuPDF turn the page), and the stamp would land elsewhere for some.
-    const rotate = inherited(reader, leaf, 'Rotate');
+    // A /Rotate in force of any other form than an integer multiple of 90 within 32 bits is read differently by
+    // readers (poppler takes `90.0` as no rotation, pdf.js and MuPDF turn the page), and the stamp would land
+    // elsewhere for some. The nearest /Rotate key counts even when it is null or a reference to nothing: readers
+    // differ on whether such a key hides one above it.
+    const rotate = inherited(reader, leaf, 'Rotate', true);
     if (rotate && !quarterTurns(reader, rotate)) throw pageTreeDamaged('rotate', i + 1);
     if (leaf.via instanceof PdfRef) {
       // A page object met again: its paths must agree (the first was checked against its /Parent already).
@@ -407,26 +409,28 @@ interface Inherited {
 const inheritedMemo = new WeakMap<PageNode, Map<string, Inherited | null>>();
 
 /**
- * The value of `key` on the page or the nearest node above it; a null value (or a reference to none) counts as absent.
- * Kept for each node on the way, so a deep tree is walked up once per key, not once per page.
+ * The value of `key` on the page or the nearest node above it; a null value (or a reference to none) counts as absent,
+ * unless `present` is set: then the nearest key there is counts, whatever its value. Kept for each node on the way, so
+ * a deep tree is walked up once per key, not once per page.
  */
-function inherited(reader: Reader, page: PageNode, key: string): Inherited | undefined {
+function inherited(reader: Reader, page: PageNode, key: string, present = false): Inherited | undefined {
+  const memoKey = present ? `${key} present` : key;
   const path: PageNode[] = [];
   let found: Inherited | null = null;
   for (let n: PageNode | undefined = page; n; n = n.up) {
-    const known = inheritedMemo.get(n)?.get(key);
+    const known = inheritedMemo.get(n)?.get(memoKey);
     if (known !== undefined) {
       found = known;
       break;
     }
     path.push(n);
     const value = n.node.get(key);
-    if (value !== undefined && reader.resolve(value) !== null) {
+    if (value !== undefined && (present || reader.resolve(value) !== null)) {
       found = { value, on: n };
       break;
     }
   }
-  for (const n of path) keep(n, key, found);
+  for (const n of path) keep(n, memoKey, found);
   return found ?? undefined;
 }
 
@@ -441,8 +445,9 @@ function keep(n: PageNode, key: string, found: Inherited | null): void {
 }
 
 /**
- * Whether a /Rotate in force is an integer multiple of 90 written in digits: directly in its dictionary, or as an
- * object of its own (or in an object stream) that holds only such an integer.
+ * Whether a /Rotate in force is an integer multiple of 90 within the signed 32-bit range written in digits: directly in
+ * its dictionary, or as an object of its own (or in an object stream) that holds only such an integer. Null, and a
+ * reference to nothing, are not.
  */
 function quarterTurns(reader: Reader, found: Inherited): boolean {
   let value: PdfValue;
@@ -454,7 +459,7 @@ function quarterTurns(reader: Reader, found: Inherited): boolean {
     if (found.on.node.reals?.includes('Rotate')) return false;
     value = found.value;
   }
-  return typeof value === 'number' && Number.isSafeInteger(value) && value % 90 === 0;
+  return typeof value === 'number' && Number.isInteger(value) && value >= -0x80000000 && value <= 0x7fffffff && value % 90 === 0;
 }
 
 function boxOf(reader: Reader, v: PdfValue | undefined): [number, number, number, number] | undefined {

@@ -6,7 +6,9 @@
 // `90.0` as no rotation where pdf.js and MuPDF turn the page, and a value that is not a multiple of 90 is taken as 0
 // by some and rounded by others. The stamp is placed for one rotation, so on such a page it would land on another
 // side of the page for some reader: the page is refused. An indirect /Rotate counts as the value it leads to, which
-// must be an object written as such an integer; null, or a reference to nothing, counts as absent.
+// must be an object written as such an integer. The integer must lie within the signed 32-bit range, where readers
+// agree. A /Rotate key that is present must say a rotation: null, or a reference to nothing, as the nearest /Rotate on
+// the page or above it is refused too; a /Rotate absent from the page and every node above it is no rotation.
 
 import { stamp } from '../src/index.ts';
 import { PAGE_TREE_REASONS } from '../src/stamp-page.ts';
@@ -69,6 +71,23 @@ describe('a page whose /Rotate is not an integer multiple of 90 is DAMAGED', () 
     }
   });
 
+  it('an integer multiple of 90 beyond the signed 32-bit range, of either sign, on the page or inherited', async () => {
+    for (const r of ['2147483700', '-2147483700', '4294967296', '-4294967296', '90000000000', '-90000000000']) {
+      await refused(twoPages('', '', `/Rotate ${r}`), 2, `page ${r}`);
+      await refused(twoPages(`/Rotate ${r}`, ''), 1, `node ${r}`);
+      await refused(twoPages('', '/Rotate 9 0 R', '', [{ num: 9, body: r }]), 1, `indirect ${r}`);
+    }
+  });
+
+  it('null, or a reference to nothing, as the nearest /Rotate on the page or above it', async () => {
+    for (const r of ['null', '99 0 R', '9 0 R']) {
+      const objects = [{ num: 9, body: 'null' }];
+      await refused(twoPages('', '', `/Rotate ${r}`, objects), 2, `page ${r}`);
+      await refused(twoPages(`/Rotate ${r}`, '', '', objects), 1, `node ${r}`);
+      await refused(twoPages('/Rotate 90', `/Rotate ${r}`, '', objects), 1, `page ${r} over 90`);
+    }
+  });
+
   it('on the page, over a usable /Rotate above it', async () => {
     await refused(twoPages('/Rotate 90', '/Rotate 45'), 1, '45 over 90');
     await refused(twoPages('/Rotate 90', '/Rotate 90.0'), 1, '90.0 over 90');
@@ -99,7 +118,7 @@ describe('a page whose /Rotate is not an integer multiple of 90 is DAMAGED', () 
 
 describe('a /Rotate that is absent or an integer multiple of 90 is stamped', () => {
   it('direct, on the page or inherited, and its integer form kept', async () => {
-    for (const r of ['0', '90', '-90', '180', '270', '360', '450', '-0', '+90', '000090']) {
+    for (const r of ['0', '90', '-90', '180', '270', '360', '450', '-0', '+90', '000090', '2147483610', '-2147483610']) {
       const update = await stamped(twoPages('', `/Rotate ${r}`, `/Rotate ${r}`), `page ${r}`);
       if (['90', '180', '270'].includes(r)) expect(update, r).toContain(`/Rotate ${r}`);
       expect(update, r).not.toMatch(/\/Rotate [-+]?\d*\./);
@@ -124,14 +143,15 @@ describe('a /Rotate that is absent or an integer multiple of 90 is stamped', () 
     await stamped(inStream, 'object stream');
   });
 
-  it('absent, null, or a reference to nothing', async () => {
+  it('absent from the page and every node above it', async () => {
     await stamped(twoPages('', ''), 'absent');
-    await stamped(twoPages('', '/Rotate null'), 'null');
-    await stamped(twoPages('', '/Rotate 99 0 R'), 'reference to nothing');
   });
 
   it('a value of the wrong form that a usable /Rotate on the page overrides', async () => {
     await stamped(twoPages('/Rotate 90.0', '/Rotate 90', '/Rotate 0'), '90 over 90.0');
+    await stamped(twoPages('/Rotate null', '/Rotate 90', '/Rotate 0'), '90 over null');
+    await stamped(twoPages('/Rotate 99 0 R', '/Rotate 90', '/Rotate 0'), '90 over a reference to nothing');
+    await stamped(twoPages('/Rotate 2147483700', '/Rotate 90', '/Rotate 0'), '90 over one beyond 32 bits');
   });
 });
 

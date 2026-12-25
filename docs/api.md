@@ -741,8 +741,6 @@ a page with a `/UserUnit`.
   - a page tree of an irregular shape: a kid that is not a dictionary, a page written directly in `/Kids`, a
     `/Count` larger than the pages found, a root of the tree typed `/Page`, a node typed neither `/Pages` nor
     `/Page`, a second page written inside `/Kids`;
-  - a `/Rotate` beyond 32 bits that is an integer multiple of 90 (any other `/Rotate` that is not one is refused,
-    see the errors below);
   - a box that readers take differently: a `/MediaBox` of the wrong form on the page over a usable one above, a
     `/MediaBox` or `/CropBox` without width, numbers beyond 32 bits;
   - page content that restores more graphics states than it saves (a `Q` with no `q` open): pdf.js and poppler
@@ -840,12 +838,15 @@ Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIM
     `/Type` is not `/Page`, or a node between the root and a page whose `/Type` is not `/Pages` (a missing `/Type`
     counts). Readers that go by `/Type` take such an entry for something else or skip it, so the pages they show
     differ. The root of the page tree is not looked at.
-  - `'a page whose /Rotate is not an integer multiple of 90'`: the `/Rotate` in force (the page's own, or else the
-    nearest node's above it; null, or a reference to nothing, counts as absent) is not an integer written in digits
-    that is a multiple of 90, directly or as an object of its own that holds only that integer: `90.0`, `45`, `/R90`
-    are refused. Readers turn such a page each in its own way (poppler reads `90.0` as no rotation where pdf.js and
-    MuPDF turn the page; a value that is not a multiple of 90 is taken as 0 or rounded), and the stamp, placed for
-    one rotation, would land on another side of the page for some of them. A number with an exponent or too long to
+  - `'a page whose /Rotate is not an integer multiple of 90'`: the `/Rotate` in force (the page's own key, or else
+    the nearest node's above it) is not an integer written in digits that is a multiple of 90 within the signed
+    32-bit range (-2147483648 to 2147483647), directly or as an object of its own that holds only that integer:
+    `90.0`, `45`, `/R90`, `2147483700` are refused, and so are `null` and a reference to nothing, since a `/Rotate`
+    key that is present must say a rotation. Readers turn such a page each in its own way (poppler reads `90.0` as
+    no rotation where pdf.js and MuPDF turn the page; a value that is not a multiple of 90 is taken as 0 or rounded),
+    and the stamp, placed for one rotation, would land on another side of the page for some of them. A page with
+    no `/Rotate` key on it or on any node above it has no rotation, and a usable `/Rotate` on the page is in force
+    whatever a node above it holds. A number with an exponent or too long to
     read alike is refused as syntax readers read differently (`'a page that readers read differently'`).
 - `LIMIT_EXCEEDED` with `details.limit` `'maxAddedBytes'`;
 - `LIMIT_EXCEEDED` with `details.limit` `'maxObjectValues'` for a page whose merged resources would pass
