@@ -195,3 +195,16 @@ test('the same input gives the same bytes', async () => {
     expect(Buffer.compare(await imageToPdf(src), await imageToPdf(src)), JSON.stringify(o)).toBe(0);
   }
 });
+
+test('a tRNS colour key above the bit depth has its high bits masked off, as PNG decoders do', async () => {
+  // 40 by 40 RGB, 8 bits, every pixel red, key (0x0100, 0, 0): masked, the key is black and no pixel matches.
+  const rgbRows = Array.from({ length: 40 }, () => [0, ...Array.from({ length: 40 }, () => [255, 0, 0]).flat()]).flat();
+  const rgb = file(ihdr(40, 40, 8, 2), chunk('tRNS', [1, 0, 0, 0, 0, 0]), idat(rgbRows), iend);
+  expect((await imageOf(await imageToPdf(rgb))).image.get('Mask')).toEqual([0, 0, 0, 0, 0, 0]);
+  expect(await worstDifference(rgb, 40, 40)).toBeLessThanOrEqual(2);
+  // 40 by 40 grey, 4 bits, every pixel black, key 16: masked, the key is 0 and every pixel matches.
+  const greyRows = Array.from({ length: 40 }, () => [0, ...new Array<number>(20).fill(0)]).flat();
+  const grey = file(ihdr(40, 40, 4, 0), chunk('tRNS', [0, 16]), idat(greyRows), iend);
+  expect((await imageOf(await imageToPdf(grey))).image.get('Mask')).toEqual([0, 0]);
+  expect(await worstDifference(grey, 40, 40)).toBeLessThanOrEqual(2);
+});

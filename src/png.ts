@@ -414,13 +414,16 @@ function colourSpace(c: Chunks): PdfValue {
   return [name('Indexed'), name('DeviceRGB'), entries - 1, bytesString(c.palette!)];
 }
 
-/** The colour key mask of a grey or RGB image with tRNS: each sample's value, as a range of one. */
+/**
+ * The colour key mask of a grey or RGB image with tRNS: each sample's value, as a range of one. Bits above the depth
+ * are masked off, as PNG says decoders do (not clamped: a key of 0x0100 at 8 bits is 0, not 255).
+ */
 function colourKey(c: Chunks): [string, PdfValue][] {
   if (!c.trns || (c.header.type !== 0 && c.header.type !== 2)) return [];
   const max = (1 << c.header.depth) - 1;
   const key: number[] = [];
   for (let i = 0; i < c.trns.length; i += 2) {
-    const v = Math.min(max, (c.trns[i] << 8) | c.trns[i + 1]);
+    const v = ((c.trns[i] << 8) | c.trns[i + 1]) & max;
     key.push(v, v);
   }
   return [['Mask', key]];
