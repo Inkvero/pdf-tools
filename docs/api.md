@@ -251,7 +251,7 @@ then each object the pages reach.
 | Damage: a file that needed repair to be read, hidden objects, an object that cannot be decoded, an irregular page tree, a page tree node or an object the pages reach that readers read differently (irregular syntax, a key written twice, a further reading of its syntax, a stream whose `/Length` does not give its data, a reference under another generation than the object in force for its number) | refused, `DAMAGED` | the copy would be one reading of a file other readers read otherwise |
 | Incremental updates | kept: only the definitions in force are copied; `replacedDefinitions` counts those left behind | earlier revisions do not reach the result |
 | Object streams and cross-reference streams | kept: read, and written as plain objects | |
-| Active content counted by `inspect()` in any revision: every kind but `uri`, `embeddedFile` and `openAction` (scripts, launch, submit and import actions, XFA, rich media, 3D, media, embedded go-to, active additional actions, and `unresolved`) | refused, `active-content` | |
+| Active content counted by `inspect()` in any revision: every kind but `uri`, `uriOther`, `embeddedFile` and `openAction` (scripts, launch, submit and import actions, XFA, rich media, 3D, media, embedded go-to, active additional actions, and `unresolved`) | refused, `active-content` | |
 | A form with fields, a form field or a widget annotation the pages reach, an XFA form to render | refused, `form` | fields merge by name, and leaving out widgets loses what they show |
 | A form without fields | left out, without a report entry | nothing is lost |
 | Links to the web (a URI action), or to a page of the same input (a destination array, or a go-to action with one) | kept, the page reference leading to the copied page | |
@@ -586,10 +586,38 @@ most of the time it takes (see [Measured worst cases](../SECURITY.md#measured-wo
 A file refused as `DAMAGED` by `open` or `inspect` for which this rule gives `true` has `details.truncated: true`
 (see [`PdfToolsError`](#pdftoolserror)).
 
-`ActiveCounts` has one number for each `ActiveKind`: `javascript`, `launch`, `uri`, `submitForm`, `importData`,
-`embeddedFile`, `xfa`, `richMedia`, `openAction`, `additionalActions`, `goToRemote`, `goToEmbedded`, `media`,
-`threeD`, `unresolved` (a reference in an action position that could not be followed; treat it as active). The
-README lists what each counts and which action types are active.
+`ActiveCounts` has one number for each `ActiveKind`: `javascript`, `launch`, `uri`, `uriOther`, `submitForm`,
+`importData`, `embeddedFile`, `xfa`, `richMedia`, `openAction`, `additionalActions`, `goToRemote`, `goToEmbedded`,
+`media`, `threeD`, `unresolved` (a reference in an action position that could not be followed; treat it as active).
+The README lists what each counts and which action types are active.
+
+### Link addresses
+
+`uri` counts every URI action (`/S /URI`), as it always has: an ordinary web link counts there as much as any other.
+`uriOther` counts the URI actions among them whose address is not an ordinary web or mail link, so a caller can
+accept ordinary links and refuse the rest. An address is ordinary only when all of these hold; any other address
+counts under `uriOther`:
+
+1. The action's `/URI` is a string (literal or hex), written in the action or reached through one reference. A
+   value of any other type (a name, a number, an array, null), a missing `/URI`, a reference to an object defined
+   nowhere, a reference to a reference, and a reference to an object one of whose definitions is not such a string
+   or cannot be read are not ordinary. A string is read as the file gives it, decrypted in an encrypted file. When
+   the action has more than one `/URI` entry, every one must be ordinary.
+2. Its bytes begin with `http://`, `https://` or `mailto:`, in any ASCII case and with nothing before them.
+3. Every byte is from 0x21 to 0x7E: no space, tab, line end or other control character (browsers strip them inside a
+   scheme), no DEL, and no byte above 0x7E (so text in UTF-16 is never ordinary).
+4. It is at most 2,048 bytes long. A string written in more than 8,320 bytes in the file is not read and not
+   ordinary: written in its usual form, an address of 2,048 bytes needs at most four bytes for each of its bytes
+   (`\ddd`), and 32 more when it is encrypted.
+
+An address without a scheme (one a reader would resolve against the catalog's `/URI /Base`) is not ordinary. Like
+every other count, an action counts when any definition of the objects on the way makes it so. Nothing about the
+target is judged: an ordinary address may still lead anywhere on the web, or open a mail with a prepared body.
+
+A URI action that runs when the document opens (`/OpenAction`, or in the `/Next` chain of one) also counts under
+`openAction`, and one that runs on an event (an entry of an `/AA` dictionary) also counts under
+`additionalActions`, besides `uri` and, when its address is not ordinary, `uriOther`. A link annotation's action
+(`/A`) counts under `uri` (and `uriOther`) only.
 
 The inspection never holds text from the file.
 

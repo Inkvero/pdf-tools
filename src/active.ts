@@ -15,8 +15,9 @@
 // of the file however often an object is referred to.
 
 import type { ActiveCounts } from './types.ts';
-import { PdfDict, PdfName, PdfRef, type PdfValue } from './values.ts';
+import { PdfDict, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
 import type { Definition, Reader } from './reader.ts';
+import { stringBytes } from './text.ts';
 
 /** The names that decide a kind, each a bit. */
 const BIT: Record<string, number> = {
@@ -84,6 +85,7 @@ export const emptyCounts = (): ActiveCounts => ({
   javascript: 0,
   launch: 0,
   uri: 0,
+  uriOther: 0,
   submitForm: 0,
   importData: 0,
   embeddedFile: 0,
@@ -97,6 +99,28 @@ export const emptyCounts = (): ActiveCounts => ({
   threeD: 0,
   unresolved: 0,
 });
+
+/** The longest link address, in bytes, that can be ordinary. */
+const MAX_ADDRESS = 2048;
+/**
+ * The most bytes an address may be written in to be read at all. A string in its written form takes at most four
+ * bytes for each byte it holds (`\ddd`), and an encrypted one holds at most 32 bytes more than its text (the AES
+ * initialisation vector and padding): no ordinary address needs more, so a longer one is not ordinary unread, and
+ * the work for each address is bounded before it starts.
+ */
+const MAX_ADDRESS_WRITTEN = 4 * (MAX_ADDRESS + 32);
+const ORDINARY_SCHEMES = ['http://', 'https://', 'mailto:'].map((s) => Uint8Array.from(s, (c) => c.charCodeAt(0)));
+
+/**
+ * Whether the bytes of a link address are an ordinary web or mail link: at most MAX_ADDRESS bytes, beginning with
+ * `http://`, `https://` or `mailto:` in any ASCII case, and every byte 0x21 to 0x7E (no white space or control
+ * character, which browsers strip from a scheme, no DEL, no byte above 0x7E, so no UTF-16 text).
+ */
+export function ordinaryAddress(b: Uint8Array): boolean {
+  if (b.length > MAX_ADDRESS) return false;
+  for (const c of b) if (c < 0x21 || c > 0x7e) return false;
+  return ORDINARY_SCHEMES.some((scheme) => scheme.length <= b.length && scheme.every((c, i) => (b[i] >= 0x41 && b[i] <= 0x5a ? b[i] + 0x20 : b[i]) === c));
+}
 
 /** Nodes visited between two yields. */
 const STEP = 256;
@@ -230,6 +254,25 @@ export function* countActive(reader: Reader, files = new Set<string>(), visit?: 
   };
 
 
+  // ---- link addresses: ordinary only as a string written directly, or through one reference whose every definition is one ----
+  const ordinaryString = (v: PdfValue, holder: Definition): boolean =>
+    v instanceof PdfString && v.written <= MAX_ADDRESS_WRITTEN && ordinaryAddress(stringBytes(reader, v, holder));
+  const ordinaryRefs = new Map<number, boolean>();
+  const ordinaryUri = (v: PdfValue, owner: Definition): boolean => {
+    if (!(v instanceof PdfRef)) return ordinaryString(v, owner);
+    let known = ordinaryRefs.get(v.num);
+    if (known === undefined) {
+      const defs = reader.definitionsOf(v.num);
+      known = defs.length > 0;
+      for (const d of defs) {
+        tick();
+        if (d.undecodable || !ordinaryString(d.value, d)) known = false;
+      }
+      ordinaryRefs.set(v.num, known);
+    }
+    return known;
+  };
+
   const visitDict = (d: PdfDict, owner: Definition, c: ActiveCounts): void => {
     const s = ofKey(d, 'S');
     const sub = ofKey(d, 'Subtype');
@@ -237,7 +280,11 @@ export function* countActive(reader: Reader, files = new Set<string>(), visit?: 
     const S = s.mask;
     if (S & BIT.JavaScript || d.has('JS')) c.javascript += 1;
     if (S & BIT.Launch) c.launch += 1;
-    if (S & BIT.URI) c.uri += 1;
+    if (S & BIT.URI) {
+      c.uri += 1;
+      const addresses = d.all('URI');
+      if (addresses.length === 0 || !addresses.every((v) => ordinaryUri(v, owner))) c.uriOther += 1;
+    }
     if (S & BIT.SubmitForm) c.submitForm += 1;
     if (S & BIT.ImportData) c.importData += 1;
     if (S & BIT.GoToR) c.goToRemote += 1;

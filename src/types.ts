@@ -65,6 +65,11 @@ export type ActiveKind =
   | 'javascript'
   | 'launch'
   | 'uri'
+  /**
+   * The URI actions among `uri` whose address is not an ordinary web or mail link: not a string beginning with
+   * `http://`, `https://` or `mailto:`, of bytes 0x21 to 0x7E only and at most 2,048 bytes long.
+   */
+  | 'uriOther'
   | 'submitForm'
   | 'importData'
   | 'embeddedFile'
