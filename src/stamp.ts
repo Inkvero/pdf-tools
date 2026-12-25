@@ -13,7 +13,7 @@ import type { StampSnapshot } from './options.ts';
 import { greyProfile, rgbProfile } from './stamp-icc.ts';
 import { colourFor, isOwn, layoutStamp, ownColour, type ColourOp, type PageGeometry } from './stamp-layout.ts';
 import { stampFacts } from './stamp-report.ts';
-import { checkObjectValues, closeStream, collectPages, colourSpaceNameOf, DEFAULT_MEDIA_BOX, defaultCatches, fontNameOf, geometryOf, hasContents, nodeVersion, openStream, pageVersion, walkContents, type StampPage } from './stamp-page.ts';
+import { checkObjectValues, closeStream, collectPages, colourSpaceNameOf, DEFAULT_MEDIA_BOX, defaultCatches, fontNameOf, geometryOf, hasContents, newReachMemo, nodeVersion, openStream, pageVersion, walkContents, walkReached, type StampPage } from './stamp-page.ts';
 import type { StampResult } from './types.ts';
 import { checkUpdatable, planUpdate, writeUpdate, type NewObject } from './update.ts';
 import { PdfDict, PdfName, PdfRef, type PdfValue } from './values.ts';
@@ -81,12 +81,16 @@ export function* stampSteps(snapshot: StampSnapshot, work: Work): Generator<void
   const gids = new Set<number>();
   let lines = 1;
   let truncated = false;
+  // The streams the pages reach through their resources: each walked once in the call.
+  const reachMemo = newReachMemo();
   for (const [i, page] of pages.entries()) {
     work.checkpoint();
     yield;
     const found = geometryOf(reader, page);
     const geometry = found ?? { media: [...DEFAULT_MEDIA_BOX] as [number, number, number, number], crop: undefined, rotate: 0, userUnit: 1 };
-    const wrap = yield* walkContents(reader, page, i + 1, work);
+    const meter = { bytes: 0, streams: 0 };
+    const wrap = yield* walkContents(reader, page, i + 1, work, meter);
+    yield* walkReached(reader, page, i + 1, work, reachMemo, meter);
     const fontName = yield* fontNameOf(reader, page);
     const drawn = pageColour(page);
     const spaceName = isOwn(drawn) ? yield* colourSpaceNameOf(reader, page) : undefined;

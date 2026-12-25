@@ -505,6 +505,17 @@ const WALK_STEP = 64 * 1024;
 const isSpace = (c: number): boolean => c === 0x00 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d || c === 0x20;
 const isDelimiter = (c: number): boolean => c === 0x28 || c === 0x29 || c === 0x3c || c === 0x3e || c === 0x5b || c === 0x5d || c === 0x7b || c === 0x7d || c === 0x2f || c === 0x25;
 
+type LexMode = 'normal' | 'comment' | 'string' | 'hex';
+
+/**
+ * What the walks over one page have done since the last step: content bytes and streams, counted over the page's own
+ * contents and every stream it reaches together, so that many streams that are each short still reach a step.
+ */
+export interface WalkMeter {
+  bytes: number;
+  streams: number;
+}
+
 /**
  * Walks the page's content streams in order, as one sequence (a token, string or comment may run on from one stream
  * into the next, as readers read them), and counts `q` and `Q` outside strings, arrays and dictionaries. Contents that
@@ -512,11 +523,23 @@ const isDelimiter = (c: number): boolean => c === 0x28 || c === 0x29 || c === 0x
  * an inline image are `DAMAGED` too (see `INLINE_IMAGE`): where its data ends is not walked. Each stream is decoded as
  * the reading decodes it, under its limits. `pageNumber` (from 1) goes into the refusal of an inline image.
  */
-type LexMode = 'normal' | 'comment' | 'string' | 'hex';
-
-export function* walkContents(reader: Reader, page: StampPage, pageNumber: number, work: Work): Generator<void, ContentsWrap, void> {
+export function* walkContents(reader: Reader, page: StampPage, pageNumber: number, work: Work, meter: WalkMeter = { bytes: 0, streams: 0 }): Generator<void, ContentsWrap, void> {
   const inlineImage = (): PdfToolsError => new PdfToolsError('DAMAGED', `the file is damaged: ${INLINE_IMAGE} (page ${pageNumber})`, { reason: INLINE_IMAGE, page: pageNumber });
-  const streams = contentsOf(reader, page.node.node.get('Contents'));
+  return yield* walkStreams(reader, contentsOf(reader, page.node.node.get('Contents')), work, meter, damaged, inlineImage);
+}
+
+/**
+ * The walk of `walkContents` over `streams`, each refusal made by `refuse` (with its reason) or, for an inline image,
+ * by `inlineImage`. An error of decoding a stream goes out as it is.
+ */
+function* walkStreams(
+  reader: Reader,
+  streams: readonly PdfValue[],
+  work: Work,
+  meter: WalkMeter,
+  refuse: (reason: string) => PdfToolsError,
+  inlineImage: () => PdfToolsError,
+): Generator<void, ContentsWrap, void> {
   let depth = 0;
   let lowest = 0;
   let inText = false;
@@ -549,17 +572,15 @@ export function* walkContents(reader: Reader, page: StampPage, pageNumber: numbe
     if (token === '') return;
     const name = token.startsWith('/');
     // Every word outside arrays and dictionaries must be one word to every reader (see `readAlike`).
-    if (!name && nesting === 0 && (longWord || !readAlike(token))) throw damaged(READ_DIFFERENTLY);
+    if (!name && nesting === 0 && (longWord || !readAlike(token))) throw refuse(READ_DIFFERENTLY);
     if (!name && !NUMBER_START.test(token)) operator(token);
     token = '';
     longWord = false;
     afterB = false;
   };
-  let walked = 0;
-  let streamsWalked = 0;
   for (const ref of streams) {
     // Streams are counted as well as bytes: many empty streams take time to resolve and decode too.
-    if ((++streamsWalked & 1023) === 0) {
+    if ((++meter.streams & 1023) === 0) {
       work.checkpoint();
       yield;
     }
@@ -567,15 +588,15 @@ export function* walkContents(reader: Reader, page: StampPage, pageNumber: numbe
     if (!(value instanceof PdfDict) || !value.stream) continue;
     // A /Length that is not the length of the data: pdf.js and MuPDF end the data at `endstream`, poppler reads the
     // bytes /Length gives (and on into what follows), so readers do not split the stream alike.
-    if (!lengthFits(reader.resolve(value.get('Length')), value.stream.data)) throw damaged(READ_DIFFERENTLY);
+    if (!lengthFits(reader.resolve(value.get('Length')), value.stream.data)) throw refuse(READ_DIFFERENTLY);
     const data = yield* reader.streamData(definition, value);
     // What the stream before ended in: readers that join the streams (poppler) and readers that put an end of line
     // between them (pdf.js) read on differently. A "B" and an "I" joined so are an inline image to poppler.
     if (edge === 'word' && afterB && data[0] === 0x49) throw inlineImage();
-    if (edge === 'open' || (edge === 'word' && data.length > 0 && !isSpace(data[0]) && !isDelimiter(data[0]))) throw damaged(READ_DIFFERENTLY);
+    if (edge === 'open' || (edge === 'word' && data.length > 0 && !isSpace(data[0]) && !isDelimiter(data[0]))) throw refuse(READ_DIFFERENTLY);
     if (data.length > 0) edge = undefined;
     for (let i = 0; i < data.length; i += 1) {
-      if ((++walked & (WALK_STEP - 1)) === 0) {
+      if ((++meter.bytes & (WALK_STEP - 1)) === 0) {
         work.checkpoint();
         yield;
       }
@@ -603,7 +624,7 @@ export function* walkContents(reader: Reader, page: StampPage, pageNumber: numbe
       }
       if (isDelimiter(c)) {
         // A ")" outside a string: pdf.js stops reading the page there, the others read on.
-        if (c === 0x29) throw damaged(READ_DIFFERENTLY);
+        if (c === 0x29) throw refuse(READ_DIFFERENTLY);
         endToken();
         afterB = false;
         if (c === 0x25) mode = 'comment';
@@ -637,11 +658,151 @@ export function* walkContents(reader: Reader, page: StampPage, pageNumber: numbe
     afterB = joinB;
   }
   if (mode === 'comment') mode = 'normal';
-  if (mode !== 'normal' || nesting > 0) throw damaged('page contents that cannot be ended');
+  if (mode !== 'normal' || nesting > 0) throw refuse('page contents that cannot be ended');
   const extra = -lowest;
-  if (extra > MAX_WRAP || depth > MAX_WRAP) throw damaged('page contents that leave more graphics states unbalanced than can be wrapped');
-  if (marked > MAX_WRAP) throw damaged('page contents that leave more graphics states unbalanced than can be wrapped');
+  if (extra > MAX_WRAP || depth > MAX_WRAP) throw refuse('page contents that leave more graphics states unbalanced than can be wrapped');
+  if (marked > MAX_WRAP) throw refuse('page contents that leave more graphics states unbalanced than can be wrapped');
   return { extra, open: depth, inText, marked };
+}
+
+// ---- the streams a page reaches through its resources ---------------------------------------------------------
+
+/**
+ * The `details.reason` of a page that reaches, through its resources, a content stream (a form XObject, a tiling
+ * pattern, a Type 3 glyph procedure, a soft-mask group) that is not held to the page's rules, or that restores more
+ * graphics states than it saves, or leaves a text object or a marked-content sequence open: pdf.js lets such a stream
+ * pop the save around it and then the page's own, so the stamp could be drawn under its state or not at all.
+ */
+export const REACHED_READ_DIFFERENTLY = 'a form, pattern or glyph that readers draw differently';
+
+/** The `details.reason` of a page past one of the caps below. */
+export const REACHED_BEYOND_CAPS = 'forms, patterns or glyphs beyond what can be checked';
+
+/** The most distinct content streams one page may reach through its resources. */
+export const MAX_REACHED_STREAMS = 10_000;
+/** The most levels of resources nested inside the page's own (which are at level 0). */
+export const MAX_RESOURCE_DEPTH = 32;
+
+/** What the walks of one call remember: the streams that passed, and the resources whose streams all passed. */
+export interface ReachMemo {
+  streams: Set<number>;
+  resources: Set<number>;
+}
+
+export const newReachMemo = (): ReachMemo => ({ streams: new Set(), resources: new Set() });
+
+/** Entries of resource dictionaries looked at, and streams reached, between two steps. */
+const VISIT_STEP = 1024;
+const REACH_STEP = 64;
+
+/**
+ * Walks every content stream the page reaches from the resources in force, through nested resources: form XObjects,
+ * tiling patterns, Type 3 glyph procedures and soft-mask groups, breadth first, each object once a page. Each stream is
+ * walked alone, by the page's rules: its `Q` may never pass its `q`, and it may leave `q` open (up to 1,024) but not a
+ * text object or a marked-content sequence. A stream that passed is not walked again in the call (`memo`), and a page
+ * whose resources are an object whose streams all passed is not visited again. Everything else is `DAMAGED`, with the
+ * page's number (from 1).
+ */
+export function* walkReached(reader: Reader, page: StampPage, pageNumber: number, work: Work, memo: ReachMemo, meter: WalkMeter): Generator<void, void, void> {
+  const resIn = inherited(reader, page.node, 'Resources');
+  if (!resIn) return;
+  if (resIn.value instanceof PdfRef && memo.resources.has(resIn.value.num)) return;
+  const refused = (): PdfToolsError => new PdfToolsError('DAMAGED', `the file is damaged: ${REACHED_READ_DIFFERENTLY} (page ${pageNumber})`, { reason: REACHED_READ_DIFFERENTLY, page: pageNumber });
+  const beyond = (): PdfToolsError => new PdfToolsError('DAMAGED', `the file is damaged: ${REACHED_BEYOND_CAPS} (page ${pageNumber})`, { reason: REACHED_BEYOND_CAPS, page: pageNumber });
+  const seen = new Set<number>();
+  let reached = 0;
+  let looked = 0;
+  const queue: [PdfValue, number][] = [[resIn.value, 0]];
+  const due = (): boolean => (++looked & (VISIT_STEP - 1)) === 0;
+  /** Whether `v` is an object not yet entered on this page (and marks it); direct values are always entered. */
+  const enter = (v: PdfValue | undefined): boolean => {
+    if (!(v instanceof PdfRef)) return true;
+    if (seen.has(v.num)) return false;
+    seen.add(v.num);
+    return true;
+  };
+  /** A stream reached: counted, walked unless it passed before, and its resources queued at `depth`. */
+  const take = function* (v: PdfValue | undefined, depth: number, check: (dict: PdfDict) => boolean, withResources: boolean): Generator<void, void, void> {
+    if (!(v instanceof PdfRef) || seen.has(v.num)) return;
+    const dict = reader.resolve(v);
+    if (!(dict instanceof PdfDict) || !dict.stream || !check(dict)) return;
+    seen.add(v.num);
+    if (++reached > MAX_REACHED_STREAMS) throw beyond();
+    if ((reached & (REACH_STEP - 1)) === 0) {
+      work.checkpoint();
+      yield;
+    }
+    if (!memo.streams.has(v.num)) {
+      const wrap = yield* walkStreams(reader, [v], work, meter, refused, refused);
+      if (wrap.extra > 0 || wrap.inText || wrap.marked > 0) throw refused();
+      memo.streams.add(v.num);
+    }
+    if (withResources) queue.push([dict.get('Resources') ?? null, depth]);
+  };
+  const named = (dict: PdfDict, name: string, want: string): boolean => {
+    const n = reader.resolve(dict.get(name));
+    return n instanceof PdfName && n.name === want;
+  };
+  const any = (): boolean => true;
+  const isForm = (d: PdfDict): boolean => named(d, 'Subtype', 'Form');
+  const isTiling = (d: PdfDict): boolean => reader.resolve(d.get('PatternType')) === 1;
+  for (let at = 0; at < queue.length; at += 1) {
+    const [value, depth] = queue[at];
+    if (value === null || !enter(value)) continue;
+    const res = reader.resolve(value);
+    if (!(res instanceof PdfDict)) continue;
+    if (depth > MAX_RESOURCE_DEPTH) throw beyond();
+    const sub = (key: string): readonly [string, PdfValue][] => {
+      const d = reader.resolve(res.get(key));
+      return d instanceof PdfDict && enter(res.get(key)) ? d.entries : [];
+    };
+    for (const [, v] of sub('XObject')) {
+      if (due()) {
+        work.checkpoint();
+        yield;
+      }
+      yield* take(v, depth + 1, isForm, true);
+    }
+    for (const [, v] of sub('Pattern')) {
+      if (due()) {
+        work.checkpoint();
+        yield;
+      }
+      yield* take(v, depth + 1, isTiling, true);
+    }
+    for (const [, v] of sub('Font')) {
+      if (due()) {
+        work.checkpoint();
+        yield;
+      }
+      if (!enter(v)) continue;
+      const font = reader.resolve(v);
+      if (!(font instanceof PdfDict) || !named(font, 'Subtype', 'Type3')) continue;
+      const procs = reader.resolve(font.get('CharProcs'));
+      if (procs instanceof PdfDict && enter(font.get('CharProcs'))) {
+        for (const [, g] of procs.entries) {
+          if (due()) {
+            work.checkpoint();
+            yield;
+          }
+          yield* take(g, depth + 1, any, false);
+        }
+      }
+      queue.push([font.get('Resources') ?? null, depth + 1]);
+    }
+    for (const [, v] of sub('ExtGState')) {
+      if (due()) {
+        work.checkpoint();
+        yield;
+      }
+      if (!enter(v)) continue;
+      const gs = reader.resolve(v);
+      if (!(gs instanceof PdfDict)) continue;
+      const mask = reader.resolve(gs.get('SMask'));
+      if (mask instanceof PdfDict) yield* take(mask.get('G'), depth + 1, any, true);
+    }
+  }
+  if (resIn.value instanceof PdfRef) memo.resources.add(resIn.value.num);
 }
 
 /**

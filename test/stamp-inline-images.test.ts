@@ -6,12 +6,13 @@
 // height, a filter's end mark, the first EI with or without white space after it, a look-ahead over what follows), so
 // the q and Q after it may be counted differently and no wrapping is right for all of them. A reader starts an inline
 // image only at the word BI, and pdf.js reads one inside an array or a dictionary too, and splits words such as "qBI";
-// so the bytes BI in any word or name, at any nesting, outside strings, hex strings and comments, are refused. Inline
-// images in forms, Type 3 glyphs and appearance streams are in streams of their own and are stamped. A stray Q (more Q
-// than q) is stamped: the wrapping's extra q turns it into a restore of the page's initial state in every reader.
+// so the bytes BI in any word or name, at any nesting, outside strings, hex strings and comments, are refused. An
+// inline image in a form or a Type 3 glyph the page reaches is refused too, as every stream reached through the
+// resources is held to the page's rules; in an appearance stream it is stamped. A stray Q (more Q than q) is stamped:
+// the wrapping's extra q turns it into a restore of the page's initial state in every reader.
 
 import { stamp } from '../src/index.ts';
-import { INLINE_IMAGE } from '../src/stamp-page.ts';
+import { INLINE_IMAGE, REACHED_READ_DIFFERENTLY } from '../src/stamp-page.ts';
 import { buildPdf, flate, type PdfObject } from './support/build.ts';
 import { availableReaders, darkPixels, extractText, render } from './support/readers.ts';
 import { expectCode } from './support/tools.ts';
@@ -124,7 +125,7 @@ describe('BI that no reader reads as an operator is stamped', () => {
   });
 });
 
-describe('an inline image in a stream of its own is stamped', () => {
+describe('an inline image in a stream of its own', () => {
   const ended = `q 40 0 0 40 0 0 cm ${IMAGE} Q`;
   const unended = 'q 40 0 0 40 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /G ID \x80';
   // Review B's forms: pdf.js runs the first image on to the second EI; poppler ends filtered data at a bare EI.
@@ -132,21 +133,20 @@ describe('an inline image in a stream of its own is stamped', () => {
   const bareEi = `q BI /W 1 /H 1 /BPC 8 /CS /G /F /Fl ID ${Buffer.from(flate('\x80')).toString('latin1')}EIq 1 0 0 1 5000 5000 cm q EI\n`;
   const kinds: [string, string][] = [['ended', ended], ['unended', unended], ['run on', runOn], ['bare EI', bareEi]];
 
+  // A form or a Type 3 glyph the page reaches is held to the page's rules, the inline-image rule included.
   it.each(kinds)('a form: %s', async (name, content) => {
     const form: PdfObject = { num: 20, dict: '/Type /XObject /Subtype /Form /BBox [0 0 595 842]', stream: content };
-    const bytes = await stamped(name, page(['q /Fm1 Do Q 0 0 1 rg 300 300 50 50 re f\n'], '/XObject << /Fm1 20 0 R >>', [form]));
-    for (const tool of availableReaders()) {
-      if (tool === 'pdfjs') continue;
-      // The stamp's line: 24 points from the left, its baseline 12 points above the bottom of the page.
-      expect(darkPixels(await render(tool, bytes, 0, true), 24, 842 - 12 - 10, 24 + 90, 842 - 12), `${name}: ${tool}`).toBeGreaterThan(50);
-    }
+    const e = await expectCode(stamp(page(['q /Fm1 Do Q 0 0 1 rg 300 300 50 50 re f\n'], '/XObject << /Fm1 20 0 R >>', [form]), { text: 'Received 2026-12-23' }), 'DAMAGED');
+    expect(e.details, name).toEqual({ reason: REACHED_READ_DIFFERENTLY, page: 1 });
   });
 
   it.each(kinds)('a Type 3 glyph: %s', async (name, content) => {
     const font = '/Font << /T3 << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 21 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] >> >>';
-    await stamped(name, page(['q BT /T3 50 Tf 300 300 Td (a) Tj ET Q\n'], font, [{ num: 21, dict: '', stream: `1000 0 0 0 1000 1000 d1 ${content}` }]));
+    const e = await expectCode(stamp(page(['q BT /T3 50 Tf 300 300 Td (a) Tj ET Q\n'], font, [{ num: 21, dict: '', stream: `1000 0 0 0 1000 1000 d1 ${content}` }]), { text: 'Received 2026-12-23' }), 'DAMAGED');
+    expect(e.details, name).toEqual({ reason: REACHED_READ_DIFFERENTLY, page: 1 });
   });
 
+  // An appearance stream is not reached through the resources: it is drawn after the page, in a state of its own.
   it.each(kinds)('an appearance stream: %s', async (name, content) => {
     const annotation = '/Annots [<< /Type /Annot /Subtype /Square /Rect [300 300 350 350] /AP << /N 22 0 R >> >>]';
     await stamped(name, page(['0 0 1 rg 10 10 50 50 re f\n'], '', [{ num: 22, dict: '/Type /XObject /Subtype /Form /BBox [0 0 50 50]', stream: content }], annotation));
