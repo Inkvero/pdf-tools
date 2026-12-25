@@ -623,22 +623,24 @@ is of the usual form when all of these hold:
    element, as an address or a struct itself) gives no claim. Each of the three readings (PDF/A, PDF/UA, e-invoice)
    applies this rule to its own namespaces.
 7. **The values.** Each property has one value in the whole packet: two different values, in one `rdf:RDF` or in
-   two, give no claim (one value in two languages is one value). The part is one digit from 1 to 4 (PDF/UA: 1 to 9),
-   the conformance empty or one of A, B, U, F, E in either case, white space around a value dropped. The subject is
-   any `rdf:about`.
+   two, or one value in two languages, give no claim. A value written as an empty element tag (`<pdfaid:part/>`),
+   with a raw tab or end of line in an attribute, or with a raw carriage return in an element gives no claim (a
+   character reference is read). The part is one digit from 1 to 4 (PDF/UA: 1 to 9), the conformance empty or one of
+   A, B, U, F, E in either case, white space around a value dropped. The subject is any `rdf:about`.
 
 Limits, also part of the form: at most 8 `rdf:RDF` elements; at most 32 property levels; every value at most 4 096
-characters as written (a value: a property value in the namespaces read, or the value of `rdf:about`,
-`rdf:resource` or `rdf:datatype`, counted as written; namespace names too);
+characters as written (a value: a property value in the namespaces read on a top-level `rdf:Description`, whether or
+not it is read for the claim, or the value of `rdf:about` or `rdf:resource`, counted as written; namespace names
+too);
 `rdf:about` and `rdf:resource` in printable ASCII without a space or any of `<` `>` `"` `{` `}` `|` `\` `^` and a
-backquote; language tags of at most 64 characters, a first subtag of 1 to 8 letters and further subtags of 1 to 8
-letters or digits; and the reading's work budget. The reading checks the time limit and the abort as it goes.
+backquote; language tags of at most 64 characters as written, a first subtag of 1 to 8 letters and further subtags
+of 1 to 8 letters or digits; and the reading's work budget. A packet in which none of the namespaces read is written
+out (one written only with character references) is not parsed and gives no claim. The reading checks the time limit and the abort as it goes.
 
 So a declaration inside a comment, a processing instruction, a CDATA section or text, under a prefix bound to
 another namespace or one beginning with `xml`, in a packet with a comment inside `rdf:RDF`, or in any form outside
 the usual one, is no claim, and a packet that is not well-formed gives none. Values are the text as an XML parser
-reports it: the five predefined entities and character references decoded, ends of line turned into line feeds,
-and in attributes white space turned into spaces.
+reports it: the five predefined entities and character references decoded.
 
 ## `Metadata`
 
@@ -669,11 +671,13 @@ with a plain text value, in any of the packet's `rdf:RDF` elements; a property o
 gives `null`, and a description about another resource does not count. Prefixes are resolved in scope: a binding
 on the element or one of its ancestors. The namespaces are compared exactly (a namespace in another case is another
 namespace). Values are the text as an XML parser reports it: the five predefined entities and character references
-decoded, white space kept (not trimmed). Order-X (`urn:factur-x:pdfa:CrossIndustryDocument:1p0#`) declares an
+decoded, white space kept (not trimmed); a value written as an empty element tag, with a raw tab or end of line in an
+attribute or a raw carriage return in an element gives `null`. Order-X (`urn:factur-x:pdfa:CrossIndustryDocument:1p0#`) declares an
 order, not an invoice, and is not read.
 
 `eInvoice` is `null` when the packet declares no invoice, when it is not of the usual form, and when it does not say
-one thing for sure: properties in more than one of the namespaces, or a property with two different values.
+one thing for sure: properties in more than one of the namespaces, or a property with two different values or one
+value in two languages.
 
 Some generators write the invoice declaration in a second `rdf:RDF` beside a first one that holds other metadata.
 Every `rdf:RDF` of the root is read, so such a packet gives its declaration. (Earlier versions gave `null` for such a

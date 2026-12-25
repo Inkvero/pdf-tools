@@ -14,7 +14,9 @@ import { identification, type PacketInput } from './xmp.ts';
 //  2. `part` (and `conformance`) are in the identification namespace by the binding in scope, as an attribute of a
 //     top-level rdf:Description (any rdf:about) or as its child element with a plain value; a property of the
 //     namespace anywhere else gives no claim;
-//  3. each property has one value in the whole packet: two different values give no claim;
+//  3. each property has one value in the whole packet: two different values, or one value in two languages, give
+//     no claim; so does a value written as an empty element tag, with a raw tab or end of line in an attribute or a
+//     raw carriage return in an element;
 //  4. the part is one digit from 1 to 4 (PDF/UA: 1 to 9), the conformance empty or one of A, B, U, F, E in either
 //     case, with JavaScript white space around a value dropped;
 //  5. every value is at most 4,096 units as written; the reading is charged and checks the time limit as it goes.

@@ -40,6 +40,7 @@ const RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
 const LANGUAGE = /^[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*$/;
 /** Patterns tested through the Scan, each on a value already taken and charged. */
 const SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+const RAW_SPACE = /[\t\n\r]/;
 /** A character outside printable ASCII, or one RFC 3986 allows nowhere in an address. One class: no backtracking. */
 const NOT_ADDRESS = /[^\x21-\x7e]|[<>"{}|\\^`]/;
 const META = 'adobe:ns:meta/';
@@ -51,15 +52,16 @@ const XML_NAMESPACE = 'http://www.w3.org/XML/1998/namespace';
 const XML_PREFIX = /^xml/i;
 const PROPERTIES = ['DocumentType', 'DocumentFileName', 'Version', 'ConformanceLevel'] as const;
 /**
- * The longest value, as written (a namespace name, rdf:about, rdf:resource, a property value in a wanted namespace,
- * xml:lang): a longer one gives no declaration, decided before it is decoded.
+ * The longest value, as written (a namespace name, rdf:about, rdf:resource, a property value in a wanted namespace on
+ * a top-level description, whether or not its statements count): a longer one gives no declaration, decided before
+ * it is decoded.
  */
 const MAX_VALUE = 4096;
 type Property = (typeof PROPERTIES)[number];
 const INVOICE: ReadonlyMap<string, ReadonlySet<string>> = new Map([...SCHEMAS.keys()].map((uri) => [uri, new Set<string>(PROPERTIES)]));
 
-/** For each namespace read, each property read: its values as decoded. */
-type Values = Map<string, Map<string, Set<string>>>;
+/** For each namespace read, each property read: its values as decoded, each with its xml:lang. */
+type Values = Map<string, Map<string, Map<string, string>>>;
 
 /**
  * An XMP packet's bytes, with their text and their well-formedness worked out once, for every declaration read
@@ -215,8 +217,10 @@ function* startTag(scan: Scan, at: number): Generator<void, Tag | null, void> {
  *
  * No declaration (null) for a packet outside the usual XMP form (see the top of this file), and when it is not
  * certain what the packet declares: properties in more than one of the namespaces, or one property with two
- * different values. Only descriptions with rdf:about="" count, in any of the packet's rdf:RDF elements. Values are
- * exactly the text, references decoded and white space kept (in an attribute, normalised as XML does).
+ * different values, or one value in two languages. Only descriptions with rdf:about="" count, in any of the
+ * packet's rdf:RDF elements. Values are exactly the text, references decoded and white space kept; a value written as
+ * an empty element tag, with a raw tab or end of line in an attribute or a raw carriage return in an element gives
+ * no declaration.
  */
 export function* eInvoiceClaim(packet: PacketInput, checkpoint: () => void, seen?: (scan: Scan) => void): Generator<void, EInvoiceClaim | null, void> {
   const values = yield* statements(packetOf(packet), INVOICE, INVOICE_RULE, checkpoint, seen);
@@ -240,10 +244,10 @@ export function* eInvoiceClaim(packet: PacketInput, checkpoint: () => void, seen
 }
 
 /** The one value of a property: null when it has none, undefined when it has two different ones. */
-function single(props: Map<string, Set<string>> | undefined, prop: string): string | null | undefined {
+function single(props: Map<string, Map<string, string>> | undefined, prop: string): string | null | undefined {
   const set = props?.get(prop);
   if (!set) return null;
-  return set.size === 1 ? [...set][0] : undefined;
+  return set.size === 1 ? [...set.keys()][0] : undefined;
 }
 
 /**
@@ -279,12 +283,12 @@ function* read(packet: XmpPacket, wanted: ReadonlyMap<string, ReadonlySet<string
   const scan = new Scan(xmp, checkpoint);
   seen?.(scan);
   try {
-    // None of the namespaces written out in the packet, and no character reference that could write one: no
-    // declaration, and nothing to parse. (The namespaces hold no character that needs an entity reference.)
+    // None of the namespaces written out in the packet: no declaration, and nothing to parse. (One written with a
+    // character reference gives none either: a conservative null.)
     const n = xmp.length;
     let written = false;
     for (const uri of wanted.keys()) if ((written = (yield* scan.seek(uri, 0, n)) >= 0)) break;
-    if (!written && (yield* scan.seek('&#', 0, n)) < 0) return null;
+    if (!written) return null;
     // (The packet's text is decoded once, for the check and for the reading; the check is made once a packet.)
     if (!(yield* packet.wellFormed(checkpoint))) return null;
     return yield* walk(scan, wanted, rule);
@@ -421,6 +425,8 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rul
     wanted: boolean;
     /** Text other than white space in a property element. */
     text: boolean;
+    /** The xml:lang in scope, as written. */
+    lang: string;
     /** The rdf:RDF elements of x:xmpmeta; the node of a property element. */
     children: number;
   }
@@ -431,16 +437,24 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rul
   };
   const stack: Open[] = [];
   const values: Values = new Map();
-  /** A value of a wanted property, as written (at most MAX_VALUE characters); false when it is no value read here. */
-  const add = function* (schema: string, prop: string, raw: string, attribute: boolean): Generator<void, boolean, void> {
+  /**
+   * A value of a wanted property, as written (at most MAX_VALUE characters; null for an empty element tag), with the
+   * xml:lang in scope; false when it is no value read here.
+   */
+  const add = function* (schema: string, prop: string, raw: string | null, attribute: boolean, lang: string): Generator<void, boolean, void> {
     if (!wanted.get(schema)!.has(prop)) return true;
+    // An empty element tag, a raw tab or end of line in an attribute, a raw carriage return in an element: not every
+    // RDF/XML parser reads them alike (a raw one is normalised, its reference kept), so no value.
+    if (raw === null || (attribute ? scan.fits(RAW_SPACE, raw, MAX_VALUE) : scan.index(raw, '\r') >= 0)) return false;
     const value = yield* xmlValue(raw, attribute, scan);
     if (value === null) return false;
     let props = values.get(schema);
     if (!props) values.set(schema, (props = new Map()));
     let set = props.get(prop);
-    if (!set) props.set(prop, (set = new Set()));
-    set.add(value);
+    if (!set) props.set(prop, (set = new Map()));
+    // One value in two languages is two statements for an RDF reader: not one value.
+    if (set.has(value) && set.get(value) !== lang) return false;
+    set.set(value, lang);
     return true;
   };
   /** An address (rdf:about, rdf:resource) as decoded, or null when it is not of the plain form. */
@@ -559,6 +573,7 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rul
     let resource = false;
     let parseType: string | undefined;
     let propertyAttributes = false;
+    let lang = parent?.lang ?? '';
     for (const a of attrs) {
       if (role === 'meta') {
         if (a.uri !== META) return null;
@@ -566,8 +581,9 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rul
       }
       if (role === 'rdf' || role === 'container') return null;
       if (a.uri === XML_NAMESPACE && a.local === 'lang') {
-        const tag = a.value.length > MAX_VALUE ? null : yield* xmlValue(a.value, true, scan);
-        if (tag === null || !scan.fits(LANGUAGE, tag, 64)) return null;
+        // The plain form as written: a reference in it gives no claim.
+        if (!scan.fits(LANGUAGE, a.value, 64)) return null;
+        lang = a.value;
         continue;
       }
       // xml:base, other attributes of the XML namespace, prefixes beginning with "xml", unqualified names.
@@ -608,21 +624,21 @@ function* walk(scan: Scan, wanted: ReadonlyMap<string, ReadonlySet<string>>, rul
     if (role === 'top') {
       for (const a of attrs) {
         if (a.uri === null || a.uri === RDF || !wanted.has(a.uri)) continue;
-        if (a.value.length > MAX_VALUE || (counts && !(yield* add(a.uri, a.local, a.value, true)))) return null;
+        if (a.value.length > MAX_VALUE || (counts && !(yield* add(a.uri, a.local, a.value, true, lang)))) return null;
       }
     }
     if (role === 'property' && isWanted) {
       // A plain value: the text up to the matching end tag, nothing in between.
       const plain = tag.selfClosing || following?.tag.name === `/${tag.name}`;
       const value = tag.selfClosing ? '' : text.value;
-      if (!plain || value === null || (parent!.counts && !(yield* add(el.uri!, el.local, value, false)))) return null;
+      if (!plain || value === null || (parent!.counts && !(yield* add(el.uri!, el.local, tag.selfClosing ? null : value, false, lang)))) return null;
     }
     if (tag.selfClosing) {
       unbind(bound);
       if (role === 'meta') return null;
       if (!content(text)) return null;
     } else {
-      stack.push({ bound, role, depth, counts, holds, wanted: isWanted, text: false, children: 0 });
+      stack.push({ bound, role, depth, counts, holds, wanted: isWanted, text: false, lang, children: 0 });
       if (!content(text)) return null;
     }
   }
