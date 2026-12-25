@@ -574,6 +574,17 @@ most of the time it takes (see [Measured worst cases](../SECURITY.md#measured-wo
 | `shadowedObjects` | object definitions that a later definition of the same object replaces |
 | `hiddenObjects` | object definitions found only by scanning for object headers or at a cross-reference offset, not in the sequence of objects: for example an object inside another object's stream data |
 | `repaired` | something had to be tolerated to read the file: a wrong `startxref` or shifted offsets, cross-reference entries that lead to nothing or to another object, an object that cannot be parsed (kept as undecodable; among them an object holding a name written in more than 4,096 bytes after its `/` (counted as written, before `#xx` escapes are decoded) or a number written in more than 4,096 bytes (the whole token: signs, digits and point); such a token is read without its decoded value, and the object also counts in `active.unresolved`. A number then has the value NaN and is never part of a reference; a name keeps its first 4,097 bytes as written, `#xx` not decoded, and is never a dictionary key. What can be read of such an object is still read, as of any object that cannot be parsed, so where a result gives a name as text (`readEmbeddedFiles().files[].mediaType` and `.relationship`, a `readMetadata().info` field) such a name can appear as those 4,097 bytes, in a file whose report is not `complete`. In a trailer dictionary such a token does not mark the file `repaired`, as a keyword over 128 bytes there does not; it does make `readEmbeddedFiles().complete` `false`), junk between objects, a stream whose `/Length` is wrong, an object without `endobj`, a cross-reference chain that loops or is missing, a missing catalog reference, a compressed-object entry whose object stream the cross-reference chain does not give as a stream in use holding that object (for example an object stream that an incremental update redefines or frees: the object is still read from the earlier object stream, so nothing the file holds is left out of the counts), trailers that disagree on `/Encrypt`, or on the file identifier of an encrypted file (each trailer key is taken from the newest trailer that has it, so the file is read as the trailers together give it; see `encrypted`). Every trailer dictionary read counts, also bytes inside a stream that read as one (the keyword `trailer` and a dictionary with `/Encrypt` in the data of a stream stored without a filter), so a file can be marked for that alone. An `/Encrypt` given by reference is compared by the reference; one written directly is compared by value, up to 256 values nested 8 deep with 4,096 bytes of strings as written, and the first `/ID` string up to 4,096 bytes as written. A value beyond these limits is not compared: it marks the file, also a file with a single trailer. `readEmbeddedFiles().complete` is therefore `false` for such a file, as for any file that needed repair |
+| `truncated` | the file does not end where a PDF ends: `%%EOF`, then only white space (`0x00`, `0x09`, `0x0A`, `0x0C`, `0x0D`, `0x20`), within its last 1,024 bytes. The file was likely cut off, for example by a broken upload or download, and can be asked for again. A hint, not a proof (see below). Only the last 1,024 bytes are read for it; nothing is read, refused or repaired differently because of it |
+
+`truncated` is a hint, not a proof. It looks only at how the file ends, and has three known limits:
+
+- bytes after `%%EOF` (padding, a second header, an error page from a broken download) make it `true` for a whole file;
+- a file cut right after an earlier revision's `%%EOF` gives `false`: it reads as the whole older file;
+- `%%EOF` and the white space after it must fit in the last 1,024 bytes, so more white space than that (over 1,019
+  bytes) at the end gives `true`.
+
+A file refused as `DAMAGED` by `open` or `inspect` for which this rule gives `true` has `details.truncated: true`
+(see [`PdfToolsError`](#pdftoolserror)).
 
 `ActiveCounts` has one number for each `ActiveKind`: `javascript`, `launch`, `uri`, `submitForm`, `importData`,
 `embeddedFile`, `xfa`, `richMedia`, `openAction`, `additionalActions`, `goToRemote`, `goToEmbedded`, `media`,
@@ -1070,7 +1081,7 @@ class PdfToolsError extends Error {
 | `code` | `details` |
 | --- | --- |
 | `NOT_PDF` | |
-| `DAMAGED` | `reason` (fixed words), sometimes `offset` |
+| `DAMAGED` | `reason` (fixed words), sometimes `offset`; from `open` and `inspect`, `truncated: true` when the file does not end where a PDF ends (as `structure.truncated`): it was likely cut off. A hint, not a proof. The key is absent otherwise, never `false` |
 | `ENCRYPTED` | `revision` |
 | `WRONG_PASSWORD` | `revision` |
 | `UNSUPPORTED_SECURITY` | `reason`: `'certificate'`, `'handler'`, `'revision'` or `'method'`; `revision` when known |
