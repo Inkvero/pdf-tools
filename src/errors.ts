@@ -47,6 +47,11 @@ export interface PdfToolsErrorDetails {
   revision?: number;
   /** The option at fault (`INVALID_ARGUMENT`). */
   path?: string;
+  /**
+   * Present, and `true`, only on `DAMAGED` from `open` and `inspect` when the file does not end where a PDF ends
+   * (as `Inspection.structure.truncated`): it was likely cut off. A hint, not a proof. Absent otherwise.
+   */
+  truncated?: true;
 }
 
 /** The error thrown (as a rejection) for every problem this library reports. */

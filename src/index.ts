@@ -1,8 +1,8 @@
 // Copyright 2026 The Inkvero Authors
 // SPDX-License-Identifier: Apache-2.0
 
-import { analyse, type Analysis } from './document.ts';
-import { reported } from './errors.ts';
+import { analyse, endsAsPdf, type Analysis } from './document.ts';
+import { PdfToolsError, reported } from './errors.ts';
 import { DEFAULT_LIMITS, DEFAULT_MERGE_LIMITS, readArguments, readPageImageArguments } from './options.ts';
 import { readImagePage } from './page-image.ts';
 import type { EmbeddedFiles, Inspection, Limits, MergeLimits, Metadata, OpenOptions, PageImage, PageImageOptions, PdfDoc } from './types.ts';
@@ -87,7 +87,12 @@ export async function open(bytes: Uint8Array, options?: OpenOptions): Promise<Pd
     work.checkpoint();
     return new OpenedDoc(await drive(analyse(snapshot, work), work));
   } catch (error) {
-    throw reported(error);
+    const failure = reported(error);
+    // A damaged file that does not end as a PDF ends was likely cut off; the caller can ask for it again.
+    if (failure.code === 'DAMAGED' && !endsAsPdf(snapshot.bytes)) {
+      throw new PdfToolsError(failure.code, failure.message, { ...failure.details, truncated: true });
+    }
+    throw failure;
   }
 }
 

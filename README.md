@@ -47,7 +47,7 @@ Node 22 or later. ES modules only. No runtime dependencies.
   pdfa: { part: 2, conformance: 'B' },     // what the XMP metadata declares; not validated
   structure: {
     revisions: 1, xrefStreams: true, objectStreams: true, linearized: false,
-    shadowedObjects: 0, hiddenObjects: 0, repaired: false,
+    shadowedObjects: 0, hiddenObjects: 0, repaired: false, truncated: false,
   },
   metadata: { infoFields: ['Title', 'Producer'], customInfoFields: 0, xmp: true },
   active: {
@@ -409,7 +409,7 @@ Every failure is a `PdfToolsError` with a `code` and bounded `details` (numbers 
 | Code | Meaning |
 | --- | --- |
 | `NOT_PDF` | no `%PDF-x.y` header in the first 1024 bytes |
-| `DAMAGED` | the file cannot be read where something could hide: an object stream or cross-reference stream that cannot be decoded, a compressed-object entry that leads to nothing, an object header that is not a valid object number, an object found only by the header scan that cannot be parsed, no catalog |
+| `DAMAGED` | the file cannot be read where something could hide: an object stream or cross-reference stream that cannot be decoded, a compressed-object entry that leads to nothing, an object header that is not a valid object number, an object found only by the header scan that cannot be parsed, no catalog. `details.truncated: true` when the file does not end with `%%EOF` (it was likely cut off: a hint, not a proof) |
 | `ENCRYPTED`, `WRONG_PASSWORD`, `UNSUPPORTED_SECURITY` | see above |
 | `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED` | a limit, the time limit or the abort signal |
 | `INVALID_ARGUMENT` | the input is not a `Uint8Array`, or an option is wrong (`details.path` names it) |
@@ -438,6 +438,12 @@ scan for object headers and the sequence of objects find, which is every object 
 Trailers that disagree on `/Encrypt`, or on the file identifier of an encrypted file, are reported as
 `structure.repaired` too. Nothing is read differently for that: each trailer key is taken from the newest trailer
 that has it, so a file whose last trailer drops `/Encrypt` is still read, and reported, as encrypted.
+
+A file that does not end with `%%EOF` (then only white space, within its last 1,024 bytes) is reported as
+`structure.truncated`, and when it is refused as `DAMAGED`, with `details.truncated: true`: it was likely cut off
+and can be asked for again. This is a hint, not a proof: bytes after `%%EOF` also set it for a whole file, and a
+file cut right after an earlier revision's `%%EOF` reads as that older file without it. See
+[docs/api.md](docs/api.md#inspect).
 
 ## What it does not do
 

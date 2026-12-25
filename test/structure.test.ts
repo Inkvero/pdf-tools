@@ -142,6 +142,7 @@ describe('structure', () => {
       shadowedObjects: 0,
       hiddenObjects: 0,
       repaired: false,
+      truncated: false,
     });
   });
 

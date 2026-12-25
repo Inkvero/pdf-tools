@@ -126,6 +126,13 @@ export interface Inspection {
     hiddenObjects: number;
     /** Whether the file had to be repaired to be read: junk between objects, wrong stream lengths, a cross-reference chain that loops or is missing, a compressed object whose object stream is not listed as a stream in use holding it (for example redefined or freed by an update), trailers that disagree on `/Encrypt`, or on the file identifier of an encrypted file. */
     repaired: boolean;
+    /**
+     * Whether the file does not end where a PDF ends: `%%EOF`, then only white space, within its last 1,024 bytes.
+     * A hint that the file was cut off (for example by a broken download), not a proof. Bytes after `%%EOF` also
+     * make it `true` for a whole file, and a file cut right after an earlier revision's `%%EOF` reads as that older
+     * file and gives `false`.
+     */
+    truncated: boolean;
   };
   metadata: {
     /** The standard Info entries that are present (their values are returned by `readMetadata`, never here). */
