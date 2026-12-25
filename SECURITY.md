@@ -61,7 +61,7 @@ the file it makes in memory, and changes none of its inputs.
 - *Parser differences remain possible, in two narrow places.* Odd syntax is read as pdf.js reads it, both ways where pdf.js and qpdf differ, and an object pdf.js gives up on counts as `unresolved`. A header with comments between its tokens is read forwards (in the sequence of objects and at cross-reference offsets); wherever it stands, every number it may define is a candidate and it counts as `unresolved` ([docs/syntax.md](docs/syntax.md#object-headers)). What remains: a value that two parsers both accept but read differently.
 - *Spelled-out headers in uncompressed text count as unresolved.* A document whose visible text contains an object header spelled out (`1 0 obj`), stored uncompressed, is reported as `unresolved`. On 238 files (the 98 of the next item, with such text planted in every generated document, and qpdf's `--qdf` and uncompressed rewrites of 70 of them) this was the only cause of an `unresolved` count in an undamaged file (18 of 238, all rewrites; no header had more than one reading). The same 18, and nothing else, account for every count in the damage classes of the rewrites, except the cut-off tail, where the cut last object (often the cross-reference stream) is unreadable in 97 more; pdf.js opens none of those 115; in compressed data the measured rate is about 3·10⁻⁴ false counts per MB.
 - *Cut-off files are refused or count as unresolved.* On 98 files (output of Typst including PDF/A, macOS Quartz, LibreOffice, Ghostscript including PDF/A, pdf-lib, qpdf's rewrites of them: linearised, with object streams, encrypted with an empty user password; and a few dozen real-world documents), none was refused or counted anything as unresolved undamaged, nor with a wrong `startxref` (3 late, 2 early, past the end), 18 bytes inserted after the first object, a mail header, garbage after the end, or with the Info dictionary, a font, the outlines, the metadata, the structure tree or an annotation appearance deleted. With the last 1 % cut off, 19 of 98 were refused (no catalog left, or an object stream cut) and 34 counted the cut object as unresolved; of those 53, pdf.js opened 5.
-- *Time and memory have a floor.* Under the default limits the worst of the hostile test files took 1.27 s (1.54 s for the largest embedded XML the check reads) and about 460 MB more memory (peak of two inspections in one process), the longest step among those files (scanning a 19 MB string) kept the event loop for 131 ms, and an abort at 200 ms took effect at most 4 ms after `abort()` ran in every file still running then (see below). Typical files cost far less: opening one takes about 11 to 19 % longer than in 0.1.0 without embedded files (median and total over the published files without any; 20 to 28 % for files of 10 000 to 40 000 generated objects) and about 30 to 40 % longer for a published e-invoice (median and total; the slowest tenth 50 to 70 % or more). Timings compare the two versions in one process, alternating which runs first, and take the median of 21 runs of each file (7 for files with embedded files), with a load average of 3 to 5 from other work; they vary by several per cent with the machine and its load, which the ranges cover. Run inspections in a child process with its own heap limit for hard isolation ([docs/server.md](docs/server.md)); a worker thread with `resourceLimits` keeps the main thread free but, as measured there, does not reliably contain memory exhaustion.
+- *Time and memory have a floor.* Under the default limits the worst of the hostile test files took 1.27 s (1.54 s for the largest embedded XML the check reads) and about [MEASURE rss, was 460 MB] more memory (peak of two inspections in one process, Node [MEASURE Node version]), the longest step among those files (scanning a 19 MB string) kept the event loop for 131 ms, and an abort at 200 ms took effect at most 4 ms after `abort()` ran in every file still running then (see below). Typical files cost far less: opening one takes about 11 to 19 % longer than in 0.1.0 without embedded files (median and total over the published files without any; 20 to 28 % for files of 10 000 to 40 000 generated objects) and about 30 to 40 % longer for a published e-invoice (median and total; the slowest tenth 50 to 70 % or more). Timings compare the two versions in one process, alternating which runs first, and take the median of 21 runs of each file (7 for files with embedded files), with a load average of 3 to 5 from other work; they vary by several per cent with the machine and its load, which the ranges cover. Run inspections in a child process with its own heap limit for hard isolation ([docs/server.md](docs/server.md)); a worker thread with `resourceLimits` keeps the main thread free but, as measured there, does not reliably contain memory exhaustion.
 - *Counts are not verdicts.* A `uri` count is often an ordinary link (`uriOther` counts the links whose address is not
   an ordinary web or mail link, but an ordinary address may still lead anywhere); a `javascript` count may be harmless. A file with no active content can still be unpleasant to read.
 - *Certificate-encrypted files are not read* (`UNSUPPORTED_SECURITY`).
@@ -183,10 +183,10 @@ narrow; everything else is refused. What it reads, what it refuses and what it w
   entries took steps of at most 20 ms (Node 26, an Apple-silicon machine). Reading such an input has longer
   steps (see *Running out of time or memory* above).
 - **Memory.** Besides the inputs the caller holds, a merge needs:
-  - **the input being added**: it is read as `open` reads it, which peaks at about 1.6 to 2 KB per object of the
+  - **the input being added**: it is read as `open` reads it, which peaks at about [MEASURE heap, was 1.6 to 2 KB] per object of the
     input, and copied, which adds a few hundred bytes per object. An input of 249,990 small objects (16.4 MB, at
-    the default `maxObjects` of 250,000) peaks at about 500 MB for `open()` alone and 650 to 680 MB for one
-    merger `add`, measured on Node 26 on an Apple-silicon machine. This is let go when the add ends; only one input
+    the default `maxObjects` of 250,000) peaks at about [MEASURE rss, was 500 MB] for `open()` alone and [MEASURE rss, was 650 to 680 MB] for one
+    merger `add`, measured on Node [MEASURE Node version] on an Apple-silicon machine. This is let go when the add ends; only one input
     is read at a time. Lower `maxObjects` to lower it.
   - **the merged file**: the copied objects, and at the end the written file besides them, so about twice the
     output.
@@ -197,20 +197,20 @@ narrow; everything else is refused. What it reads, what it refuses and what it w
     entry. **These lists have no limit on their total.** It is bounded only by `maxInputs` times what each input
     reaches (at most its `maxObjects`): at the defaults, 2,000 copies of one input of 250,000 objects make 500 million
     entries, about 6 to 8 GB, for a merged file little larger than one input.
-  - **At the default merge limits, measured** (Node 26 on an Apple-silicon machine with 48 GB, one `merge` in a fresh
+  - **At the default merge limits, measured** (Node [MEASURE Node version] on an Apple-silicon machine with 48 GB, one `merge` in a fresh
     process):
-    - Ten inputs that make 2,000,000 objects (133 MB in all) peaked at about 1,900 MB of resident memory with Node's
-      default heap, and at about 1,000 MB with `--max-old-space-size=500`. Most of the difference is what reading the
+    - Ten inputs that make 2,000,000 objects (133 MB in all) peaked at about [MEASURE rss, was 1,900 MB] of resident memory with Node's
+      default heap, and at about [MEASURE rss, was 1,000 MB] with `--max-old-space-size=500`. Most of the difference is what reading the
       inputs leaves to the garbage collector, which a large heap collects late; a smaller heap limit lowers the peak.
-    - Twenty-six inputs that make a file of 500,000,000 bytes peaked at about 1,550 MB, about a third of it the inputs
+    - Twenty-six inputs that make a file of 500,000,000 bytes peaked at about [MEASURE rss, was 1,550 MB], about a third of it the inputs
       themselves: `merge` needs all of them at once. `createMerger` takes one input at a time and keeps no
       reference to it, so a caller can let each input go after its `add`.
   - **With untrusted inputs**, set the limits on your side for the memory you have: `maxInputs` and `maxObjects`
     bound the lists (their product is the most entries) and `maxObjects` the reading of each input. For example,
     `maxInputs: 200` and `maxObjects: 50_000` bound the lists to 10 million entries (about 160 MB) and the reading of
-    one input to about 100 MB. Or limit the inputs you pass in, by count and by size, before calling.
+    one input to about [MEASURE rss, was 100 MB]. Or limit the inputs you pass in, by count and by size, before calling.
 - **Time and size, measured.** On 500 generated three-page letters sharing a 512 KB logo, the whole merge took about
-  1.0 s and a peak RSS of about 200 MB (Node 26, an Apple-silicon machine), for a 7.1 MB result.
+  1.0 s and a peak RSS of about [MEASURE rss, was 200 MB] (Node [MEASURE Node version], an Apple-silicon machine), for a 7.1 MB result.
 - **Not covered**: the result is checked by this library's reader, `qpdf --check` and Poppler's `pdfinfo` in the
   tests, not rendered and compared with its inputs; whether a merged file that claims PDF/A-2b conforms
   (nothing checks it at run time; the tests check it with veraPDF on generated inputs only); whether a content stream,
@@ -222,7 +222,7 @@ The hostile files of `test/support/reproducers.ts`, each inspected under the def
 
 The six rows marked † were measured all six the same way, on an Apple-silicon laptop with nothing else running, under Node 26.15.0: each file read from disk into memory before the call (so their "start" is the memory with the file read), the time and the longest gap the median of 11 runs, the abort of 5. The other rows were measured with other work running on the machine, which gives higher figures than this. The two rows on document metadata use the long-text files of `test/metadata-text.test.ts`; the longest gap of the XMP row is zlib's inflation of its stream, the single step named under "Running out of time or memory" above.
 
-| File | Size | Time | Longest gap | Abort at 200 ms took effect | Peak RSS (start), over two runs | Result |
+| File | Size | Time | Longest gap | Abort at 200 ms took effect | Peak RSS (start), over two runs [MEASURE rss, every row of this column] | Result |
 | --- | --- | --- | --- | --- | --- | --- |
 | many cross-reference streams with large /Index | 0.0 MB | 4 ms | 4 ms | done before | 96 MB (94) | `LIMIT_EXCEEDED` maxObjects |
 | many definitions of one object, referred to many times | 0.7 MB | 108 ms | 12 ms | done before | 218 MB (99) | inspected |
