@@ -323,7 +323,7 @@ export class Reader {
   private readonly defsAt = new Map<number, Definition>();
   /** Every definition of a number: a single one as itself, an array from the second on. */
   private readonly byNum = new Map<number, Definition | Definition[]>();
-  private readonly tried = new Set<number>();
+  private tried = new Set<number>();
   private readonly sections: Section[] = [];
   private readonly sectionAt = new Map<number, Section>();
   private readonly standaloneTrailers: { offset: number; dict: PdfDict }[] = [];
@@ -331,7 +331,6 @@ export class Reader {
   private decidingTrailer: PdfDict | undefined;
   private readonly startxrefs: number[] = [];
   private readonly readXrefStreamDefs = new Set<Definition>();
-  private readonly readObjectStreamDefs = new Set<Definition>();
   /** How far each step has looked at `defs` and `sections`, so every round only looks at what is new. */
   private xrefCursor = 0;
   private sectionCursor = 0;
@@ -349,7 +348,7 @@ export class Reader {
   /** Object numbers whose in-use cross-reference entry led to no definition of them. */
   private readonly claimed = new Set<number>();
   /** Where the `obj` of every definition read with its header is: those are accounted for. */
-  private readonly objOfDefinitions = new Set<number>();
+  private objOfDefinitions = new Set<number>();
   /** The byte ranges the sequence of objects skipped as junk, in order. */
   private readonly junk: [number, number][] = [];
   /** `obj` keywords not accounted for that may begin an object a reader reads (see classifyObjWords). */
@@ -453,6 +452,15 @@ export class Reader {
     if (had === undefined) this.byNum.set(d.num, d);
     else if (Array.isArray(had)) had.push(d);
     else this.byNum.set(d.num, [had, d]);
+  }
+
+  /**
+   * Drops the tables only the reading of the structure uses (offsets tried, the `obj` of every definition): called
+   * once the structure is read, nothing reads them after.
+   */
+  releaseStructureTables(): void {
+    this.tried = new Set<number>();
+    this.objOfDefinitions = new Set<number>();
   }
 
   private addParsed(parsed: ParsedObject, offset: number, hidden: boolean, keyed = true): void {
@@ -1754,6 +1762,8 @@ export class Reader {
     // Every 4,096 entries or definitions looked at, the time limit and an abort are checked and the event loop
     // gets a turn.
     const containers = new Set<number>();
+    // The definitions this call has looked at (only this call needs them).
+    const readObjectStreamDefs = new Set<Definition>();
     let looked = 0;
     for (const section of this.sections) {
       for (const e of section.entries.values()) {
@@ -1771,8 +1781,8 @@ export class Reader {
         yield;
       }
       const d = this.defs[i];
-      if (this.readObjectStreamDefs.has(d)) continue;
-      this.readObjectStreamDefs.add(d);
+      if (readObjectStreamDefs.has(d)) continue;
+      readObjectStreamDefs.add(d);
       const dict = d.value;
       if (!(dict instanceof PdfDict) || !dict.stream) continue;
       // /N and /First as each candidate definition gives them: the one in force first, then the others.
