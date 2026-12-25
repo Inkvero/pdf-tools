@@ -1594,9 +1594,11 @@ export class Reader {
     this.inForceCache.clear();
     this.repairing.clear();
 
-    // Every 4,096 entries copied, the time limit and the abort are checked and the event loop gets a turn.
+    // Every 4,096 entries copied, the time limit and the abort are checked and the event loop gets a turn. With one
+    // section and no hybrid stream, the entries in force are that section's: its table is used as it is.
     let copied = 0;
-    for (const s of chain) {
+    if (chain.length === 1 && !chain[0].hybrid && this.entries.size === 0) this.entries = chain[0].entries;
+    else for (const s of chain) {
       for (const part of s.hybrid ? [s, s.hybrid] : [s]) {
         for (const [num, e] of part.entries) {
           if ((++copied & 4095) === 0) {
