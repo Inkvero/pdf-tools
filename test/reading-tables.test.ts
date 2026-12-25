@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // What the reader keeps of a file while it reads it, which must not change any result: the definitions of an object
-// number (one, or several), the counts of a second reading of an object (only what it adds beyond the first), and the
-// arrays and dictionaries the lexer builds (exactly the items read, in a list of their own, whether read at once or
-// in steps).
+// number (one, or several), the counts of a second reading of an object (only what it adds beyond the first), the
+// shared table of dictionary keys (capped), and the arrays and dictionaries the lexer builds (exactly the items read,
+// in a list of their own, whether read at once or in steps).
 
 import { readStructure } from '../src/document.ts';
 import { inspect } from '../src/index.ts';
@@ -93,6 +93,37 @@ describe('a second reading of an object counts only what it adds', () => {
     }
     const result = await inspect(doc({ catalog: `/OpenAction << /S /JavaScript /JS (y) /Next [${kids.join(' ')}] >>`, objects }));
     expect(result.active.javascript).toBe(41);
+  });
+});
+
+describe('the shared table of dictionary keys', () => {
+  const table = (w: Work): Map<string, string> => (w as unknown as { keyNames: Map<string, string> }).keyNames;
+
+  it('gives every key back as it is', () => {
+    const w = work();
+    for (const k of ['Type', 'Pages', 'Type', '', 'A#20B', 'x'.repeat(32), 'x'.repeat(33)]) expect(w.keyName(k)).toBe(k);
+  });
+
+  it('holds at most 4,096 names, each of at most 32 characters', () => {
+    const w = work();
+    for (let i = 0; i < 5000; i += 1) w.keyName(`K${i}`);
+    expect(table(w).size).toBe(4096);
+    expect(w.keyName('K4999')).toBe('K4999');
+    expect(table(w).has('K4999')).toBe(false);
+    const w2 = work();
+    w2.keyName('y'.repeat(32));
+    w2.keyName('y'.repeat(33));
+    expect([...table(w2).keys()]).toEqual(['y'.repeat(32)]);
+  });
+
+  it('is not kept from one call to the next', () => {
+    expect(table(work()).size).toBe(0);
+  });
+
+  it('a file with more distinct keys than the table holds reads the same as one with few', async () => {
+    const keys = Array.from({ length: 5000 }, (_, i) => `/K${i} ${i}`).join(' ');
+    const result = await inspect(doc({ objects: [{ num: 9, body: `<< ${keys} >>` }] }));
+    expect(result.pages).toBe(1);
   });
 });
 

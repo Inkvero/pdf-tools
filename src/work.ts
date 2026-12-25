@@ -10,6 +10,10 @@ import type { Limits } from './types.ts';
  * abort signal. Every loop over the file calls `checkpoint` (through the counters or directly), so no step
  * runs long unchecked.
  */
+/** How many dictionary keys one call shares, and the longest it shares (see Work.keyName). */
+const KEY_NAMES = 4096;
+const KEY_NAME_LENGTH = 32;
+
 export class Work {
   readonly limits: Limits;
   private readonly signal: AbortSignal | undefined;
@@ -22,6 +26,21 @@ export class Work {
   private readonly sectionWords = { xref: 0, trailer: 0, startxref: 0 };
   private streamEnds = 0;
   private sections = 0;
+  /** The strings of dictionary keys, shared by every dictionary read in this call (see keyName). */
+  private readonly keyNames = new Map<string, string>();
+
+  /**
+   * One string for every occurrence of a dictionary key, so that a key written in many dictionaries is held once: the
+   * first `KEY_NAMES` distinct keys of at most `KEY_NAME_LENGTH` characters are kept for the call; any other key is
+   * given back as it is. Nothing is kept from one call to the next.
+   */
+  keyName(key: string): string {
+    if (key.length > KEY_NAME_LENGTH) return key;
+    const had = this.keyNames.get(key);
+    if (had !== undefined) return had;
+    if (this.keyNames.size < KEY_NAMES) this.keyNames.set(key, key);
+    return key;
+  }
 
   /** `started`: when the time limit started to run (`performance.now()`), for work that goes on from an earlier step; now by default. */
   constructor(limits: Limits, signal: AbortSignal | undefined, started = performance.now()) {

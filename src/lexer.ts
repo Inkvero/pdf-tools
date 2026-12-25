@@ -1652,7 +1652,7 @@ export class Lexer {
       this.shift();
       return null;
     }
-    const key = this.buf1.v;
+    const key = this.work.keyName(this.buf1.v);
     if (this.buf1.wide) d.wideKeys = true;
     this.shift();
     if ((this.buf1 as Token).k === EOF) return null;
