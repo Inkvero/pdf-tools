@@ -184,6 +184,21 @@ describe('the arrays and dictionaries the lexer builds', () => {
     expect(reads.map(plain)).toEqual([[1, 2, 3, 4], [5], { A: [6, 7], B: 8 }, { C: 9 }, [[10, 11, 12], [13]]]);
   });
 
+  it('keeps a reused list only while it is short: a large value read in steps leaves no large list behind', () => {
+    type Lists = { lists: (unknown[] | undefined)[]; entryLists: (unknown[] | undefined)[] };
+    const big = `<< /A [${Array.from({ length: 5000 }, (_, i) => i).join(' ')}] ${Array.from({ length: 5000 }, (_, i) => `/K${i} ${i}`).join(' ')} >>`;
+    const small = '<< /A [1 2 3] /B 4 >>';
+    const lexer = new Lexer(latin1(`${small} ${big} ${small}`), work());
+    const held = (): number[] => [...(lexer as unknown as Lists).lists, ...(lexer as unknown as Lists).entryLists].map((l) => l?.length ?? 0);
+    expect(plain(readAt(lexer, 0, true))).toEqual({ A: [1, 2, 3], B: 4 });
+    expect(Math.max(...held())).toBeGreaterThan(0);
+    const value = readAt(lexer, small.length + 1, true) as PdfDict;
+    expect(value.entries).toHaveLength(5001);
+    expect((value.get('A') as PdfValue[]).length).toBe(5000);
+    expect(Math.max(...held())).toBeLessThanOrEqual(4096);
+    expect(plain(readAt(lexer, small.length + big.length + 2, true))).toEqual({ A: [1, 2, 3], B: 4 });
+  });
+
   it('after a read stopped by a limit, the next read is whole', () => {
     const w = new Work({ ...DEFAULT_LIMITS, maxObjectValues: 5 }, undefined);
     const lexer = new Lexer(latin1('[1 2 3 4 5 6 7 8] [9 10]'), w);
