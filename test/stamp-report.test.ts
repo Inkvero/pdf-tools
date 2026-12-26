@@ -3,6 +3,7 @@
 
 import { stamp } from '../src/index.ts';
 import { pdfaInvoice } from './support/pdfa.ts';
+import { shop } from './support/shop.ts';
 import { stampCase, type StampCaseName } from './support/stamp-cases.ts';
 
 const latin1 = (b: Uint8Array): string => Buffer.from(b.buffer, b.byteOffset, b.byteLength).toString('latin1');
@@ -48,6 +49,17 @@ test('activeContent lists the kinds with a count above 0, in the order of Active
   expect((await stamp(stampCase('javascript-and-uri'), { text: 'x' })).report.activeContent).toEqual(['javascript', 'uri']);
   expect((await stamp(stampCase('missing-endobj'), { text: 'x' })).report.repaired).toBe(true);
   expect((await stamp(stampCase('xref-table'), { text: 'x' })).report.repaired).toBe(false);
+});
+
+test('a link whose address is not an ordinary web or mail link is listed as uri and uriOther, in that order', async () => {
+  const input = shop({
+    page: '/Annots [20 0 R 21 0 R]',
+    objects: [
+      { num: 20, body: '<< /Type /Annot /Subtype /Link /Rect [72 500 200 520] /Border [0 0 0] /A << /S /URI /URI (file:///shared/report.txt) >> >>' },
+      { num: 21, body: '<< /Type /Annot /Subtype /Link /Rect [72 460 200 480] /Border [0 0 0] /A << /S /JavaScript /JS (app.alert\\(1\\);) >> >>' },
+    ],
+  });
+  expect((await stamp(input, { text: 'x' })).report.activeContent).toEqual(['javascript', 'uri', 'uriOther']);
 });
 
 test('the stamp is drawn in the colour space of the PDF/A output intent: gray, RGB, CMYK; RGB without one', async () => {
