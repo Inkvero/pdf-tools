@@ -181,6 +181,11 @@ space would change the stamp's colour). A page tree that readers read differentl
 could serve is refused as `DAMAGED`. Options, limits
 and the exact placement are in [docs/api.md](docs/api.md#stampbytes-options-promisestampresult).
 
+The stamp is a visible note of who received or opened the copy, not a security control: whoever holds the file can
+also crop the page or photograph it. Real files are checked to show it in pdf.js, poppler, MuPDF, and PDFium as
+Chromium's built-in viewer uses it. A file built to make readers disagree may show it differently, or not at all, in
+one of them; [docs/api.md](docs/api.md#stampbytes-options-promisestampresult) lists the kinds known today.
+
 ## An image as a page
 
 `imageToPdf(bytes, options?)` lays a JPEG or PNG image on one page (A4 portrait by default), upright as its EXIF

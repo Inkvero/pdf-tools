@@ -547,6 +547,14 @@ Draws a short text (one to three lines) on every page and returns the file with 
 bytes. The original bytes are kept as they are, so an earlier revision, a signed one included, can still be read
 and checked.
 
+**What the stamp is, and is not.** The stamp is a visible note on every page, for example of who received or opened
+the copy and when. It is not a security control: whoever holds the file can also crop the page or photograph it, and
+the original file can always be taken back from the stamped one, since the stamp only appends. The checks below hold
+every page to forms that PDF readers draw alike, and real files are checked to show the stamp, readable and in place,
+with nothing else on the page changed, in four readers: pdf.js, poppler, MuPDF, and PDFium as Chromium's built-in
+viewer uses it. A file built to make readers disagree may still show the stamp differently in one of them, or not at
+all; the kinds known today are listed under **What is not blocked** below.
+
 ```ts
 import { stamp } from '@inkvero/pdf-tools';
 
@@ -623,7 +631,8 @@ it; beside a usable `/CropBox`, where readers do not agree on its size, the page
     poppler reads the bytes `/Length` gives, and on into what follows).
 - **Forms, patterns and glyphs the page can draw are held to the same rules.** Every form XObject, tiling pattern,
   Type 3 glyph procedure (of a font in `/Font` or set by a graphics state's `/Font`) and soft-mask group reachable
-  from the page's resources, at any depth, by any of the ways a reader can reach it, is read on its own
+  from the page's resources, at any depth, by the ways readers are known to reach it (two more ways that pdf.js has
+  are listed under **What is not blocked**), is read on its own
   and must be of the accepted form above, must never restore more graphics states than it has saved (a reader may
   then undo the page's own save, and the stamp's, at the point where it is drawn), and must not leave a text object
   or a marked-content sequence open; it may leave up to 1,024 saved states open. Otherwise the page is `DAMAGED`
@@ -742,9 +751,9 @@ a page with a `/UserUnit`.
 - **Readers that stop early.** The stamp is drawn after the page's own content. A reader that stops reading a page
   at an error in that content (an image it cannot decode, for example) does not reach the stamp on that page, as it
   does not reach the rest of the page's own content.
-- **Files that readers already show differently.** Such a file is stamped, and each reader shows the stamp on the
-  page as that reader shows the original page, but the readers may then differ from each other as they did before.
-  This is a closed list of kinds:
+- **Files that readers show differently, and files built to make them disagree.** Such a file is stamped. The
+  readers may then differ from each other as they did before, and in one of them the stamp may be misplaced, cut
+  off, drawn more than once or not drawn at all, or the page may take another size. The kinds known today:
   - page content with an operator some readers stop at: an unknown operator (one that every reader reads as one
     word, see **What is written**), an operator with the wrong number of operands. A reader that stops there does
     not reach the stamp, as above. A number written with an exponent and a vertical tab between words are not on
@@ -752,8 +761,21 @@ a page with a `/UserUnit`.
   - a page tree of an irregular shape: a kid that is not a dictionary, a page written directly in `/Kids`, a
     `/Count` larger than the pages found, a root of the tree typed `/Page`, a node typed neither `/Pages` nor
     `/Page`, a second page written inside `/Kids`;
-  - a box that readers take differently: a `/MediaBox` of the wrong form on the page over a usable one above, a
-    `/MediaBox` or `/CropBox` without width, numbers beyond 32 bits;
+  - a box that readers take differently: a `/MediaBox` of the wrong form or `null` on the page over a usable one
+    above, a `/CropBox` that is `null` on the page over one above, a `/MediaBox` or `/CropBox` without width, numbers
+    beyond 32 bits, a `/MediaBox` or `/CropBox` of more than four numbers (MuPDF uses the first four, the others
+    take the box as unusable). The stamp is placed by the box this library reads, and a page without a usable media
+    box is given 612 by 792 points, so a reader that sized or cropped the page otherwise may show the page at another
+    size after stamping, or the stamp outside what it shows of the page;
+  - a Type 0 font whose descendant font is a Type 3 font: pdf.js draws its characters with the glyph procedures and
+    resources of the Type 0 font, the other readers do not, and the checks above do not read them. A glyph there that
+    restores more graphics states than it saves can change the stamp and the rest of the page in pdf.js;
+  - resources on a node above the page: pdf.js adds every entry of the `/Resources` of the nodes above the page to
+    the page's own, the other readers use only the nearest `/Resources`. A form that only a node further up names,
+    and that the page draws, is not checked, and can change the stamp in pdf.js;
+  - a `/Resources` of `null` on a node between the page and a node with resources: pdf.js stops at the `null`, the
+    other readers look past it. The stamped page has the resources in force written on it, so pdf.js then draws
+    what the page names from them, which it did not draw before;
   - page content that restores more graphics states than it saves (a `Q` with no `q` open): pdf.js and poppler
     ignore such a `Q` and go on in the changed state, MuPDF obeys it and goes on in the state the page started
     with. Stamped, the wrapping's extra `q` gives that `Q` a state to restore, so every reader then draws the page
@@ -763,7 +785,9 @@ a page with a `/UserUnit`.
     reader that drew nothing of a page (its contents rejected as a whole, for example) draws nothing of it after,
     the stamp included, because the stamp is added to the same contents.
 
-  A kind found later that is not on this list is treated as a defect.
+  More kinds may be found on files built for the purpose; they are added to this list, not refused. A file as a
+  real producer writes it that loses the stamp, or shows it out of place, in pdf.js, poppler, MuPDF or PDFium is a
+  defect of this library: please report it.
 
 ### The result
 
