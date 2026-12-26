@@ -76,14 +76,14 @@ with just under 250 000 of them at 200 MB (a figure from an earlier measurement,
 A file full of `endstream` keywords is refused the same way, under `maxObjects`, at 112 MB, and one full of
 `startxref` or `trailer` keywords takes 122 MB (also from an earlier measurement, above every run of this release).
 The most a file within the limits costs is then a file of real objects and their values, and its memory follows
-`maxObjects` and `maxValues`: 281 MB of resident memory (157 MB of heap) for the headers of 250 000 objects alone,
-181 MB (86 MB of heap) at 100 000 (each copy of an object-stream member filed under another number counts as one of
+`maxObjects` and `maxValues`: 281 MB of resident memory (157 MB of heap) for the headers of 249 990 objects alone
+(just under the default of 250 000), 181 MB (86 MB of heap) for 99 990 (each copy of an object-stream member filed under another number counts as one of
 these objects). Values add by kind: over an integer, 36 bytes of resident memory for each name, 43.1 for each empty
 array, 92.9 for each empty dictionary and 408.1 for each one-byte string (the largest difference between a run of a
-file of 249 987 objects of seven values of the kind and the run of the same file of seven integers, over 5 pairs of
-fresh processes), so that at the default limits 250 000 objects of seven one-byte strings each take 993 MB of
-resident memory (773 MB of heap), and at `maxObjects` 100 000 with `maxValues` 1 000 000 a file takes 560 MB (413 MB
-of heap). (Resident memory is the high-water mark of the process, heap the highest `heapUsed` sampled every
+file of 249 987 objects of seven values of the kind, 1 999 896 values in all, and the run of the same file of seven
+integers, over 5 pairs of fresh processes), so that at the default limits 249 990 objects of seven one-byte strings
+each take 993 MB of resident memory (773 MB of heap), and at `maxObjects` 100 000 with `maxValues` 1 000 000 a file
+of 99 990 objects of nine one-byte strings takes 560 MB (413 MB of heap). (Resident memory is the high-water mark of the process, heap the highest `heapUsed` sampled every
 millisecond, both absolute; each figure is the largest of 5 fresh processes, or, where a file was measured in more
 than one set of 5, the largest over all of them; one process reading one file with nothing else held, Node 26.13.1
 on an Apple-silicon laptop.) A figure here is the largest of the runs measured, not a guarantee: another run, machine
@@ -91,8 +91,10 @@ or Node version can take more, so a memory bound that ends a process should leav
 
 A server may set `maxObjects` lower than the default; files with fewer objects read exactly as before, and the memory
 the worst file can take falls with the setting. At `maxObjects` 100 000, for example, a page tree of 200 000 nodes
-(19.5 MB) is refused before any object is parsed, in about 0.11 s and at 155 MB of resident memory in all (54 MB
-above the process with the file read; the largest of 5 fresh processes, over every set of 5 measured). The worst
+(19.5 MB) is refused before any object is parsed, in about 0.11 s and at 155 MB of resident memory and 35 MB of heap
+in all (54 MB of resident memory above the process with the file read; resident memory the high-water mark, heap the
+highest `heapUsed` sampled every millisecond, both from the same runs; the largest of 5 fresh processes, over every
+set of 5 measured; one process reading one file with nothing else held, Node 26.13.1 on an Apple-silicon laptop). The worst
 file within each setting, a page tree of one node per object just under it, read by `inspect()` at the other default
 limits, takes the heap and resident memory below, both measured in the same runs (heap: the highest `heapUsed`
 sampled every millisecond; resident: the highest resident memory sampled the same way; both above the process before

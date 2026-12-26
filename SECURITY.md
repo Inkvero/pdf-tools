@@ -189,12 +189,16 @@ narrow; everything else is refused. What it reads, what it refuses and what it w
   process or a worker.
 - **Memory.** Besides the inputs the caller holds, a merge needs:
   - **the input being added**: it is read as `open` reads it, and copied, which adds a few hundred bytes per object.
-    While `open` reads a page tree of 200,000 nodes, its heap peaks at 1.43 KB for each object of the file; a file of
-    fewer objects takes more for each, since part of the peak does not grow with the objects (see the table in
-    [docs/server.md](docs/server.md)). An input of 249,990 small objects (16.4 MB, at the default `maxObjects` of
-    250,000) peaks at 357 MB of resident memory for `open()` alone and 557 MB for one merger `add` (resident memory;
-    the largest of 5 fresh processes, over every set of 5 measured; one process reading one input with nothing else
-    held, Node 26.13.1 on an Apple-silicon machine). This is let go when the add ends; only one input
+    While `open` reads a page tree of 200,000 nodes, its heap peaks at 1.43 KB for each object of the file (the
+    highest `heapUsed` sampled every millisecond, above the process with the file read, divided by the objects; the
+    largest of 5 fresh processes; one process reading one file with nothing else held, Node 26.13.1 on an
+    Apple-silicon machine); a file of fewer objects takes more for each, since part of the peak does not grow with the
+    objects (see the table in [docs/server.md](docs/server.md)). An input of 249,989 small objects (16.1 MB, just under
+    the default `maxObjects` of 250,000) peaks at 357 MB of resident memory and 209 MB of heap for `open()` alone, and
+    at 557 MB of resident memory and 367 MB of heap for one merger `add` (resident memory the high-water mark, heap the
+    highest `heapUsed` sampled every millisecond, both absolute and from the same runs; the largest of 5 fresh
+    processes, over every set of 5 measured; one process reading one input with nothing else held, Node 26.13.1 on an
+    Apple-silicon machine). This is let go when the add ends; only one input
     is read at a time. Lower `maxObjects` to lower it.
   - **the merged file**: the copied objects, and at the end the written file besides them, so about twice the
     output.
@@ -206,13 +210,16 @@ narrow; everything else is refused. What it reads, what it refuses and what it w
     reaches (at most its `maxObjects`): at the defaults, 2,000 copies of one input of 250,000 objects make 500 million
     entries, which at 12 to 16 bytes an entry come to 6 to 8 GB (computed, not measured), for a merged file little
     larger than one input.
-  - **At the default merge limits, measured** (resident memory; one `merge` in a fresh process holding nothing but its
-    inputs; the largest of 5 fresh processes, over every set measured; Node 26.13.1 on an Apple-silicon machine with
-    48 GB):
-    - Ten inputs that make 2,000,000 objects (128 MB in all) peaked at 1,612 MB of resident memory with Node's
-      default heap, and at 1,003 MB with `--max-old-space-size=500`. Most of the difference is what reading the
+  - **At the default merge limits, measured** (resident memory, the high-water mark, and heap, the highest
+    `heapUsed` sampled every millisecond, both absolute and from the same runs; one `merge` in a fresh process holding
+    nothing but its inputs; the largest of 5 fresh processes, over every set measured; Node 26.13.1 on an
+    Apple-silicon machine with 48 GB):
+    - Ten inputs that make 2,000,000 objects (128 MB in all) peaked at 1,612 MB of resident memory and 1,095 MB of
+      heap with Node's default heap, and at 1,003 MB of resident memory and 450 MB of heap with
+      `--max-old-space-size=500`. Most of the difference is what reading the
       inputs leaves to the garbage collector, which a large heap collects late; a smaller heap limit lowers the peak.
-    - Twenty-six inputs that make a file of 500,000,000 bytes peaked at 1,537 MB, about a third of it the inputs
+    - Twenty-six inputs that make a file of 500,000,000 bytes peaked at 1,537 MB of resident memory and 8 MB of
+      heap, about a third of it the inputs
       themselves: `merge` needs all of them at once. `createMerger` takes one input at a time and keeps no
       reference to it, so a caller can let each input go after its `add`.
   - **With untrusted inputs**, set the limits on your side for the memory you have: `maxInputs` and `maxObjects`
@@ -221,8 +228,9 @@ narrow; everything else is refused. What it reads, what it refuses and what it w
     computed) and the reading of one input to 159 MB of resident memory and 67 MB of heap (both measured in the same
     runs, an input of 49,989 small objects; the largest of 5 fresh processes, over every set of 5 measured). Or limit the inputs you pass in, by count and by size, before calling.
 - **Time and size, measured.** On 500 generated three-page letters sharing a 512 KB logo, the whole merge took about
-  1.0 s and a peak RSS of 120 MB (resident memory, the largest of 5 fresh processes, over every set of 5 measured;
-  Node 26.13.1, an Apple-silicon machine), for a 6.9 MB result.
+  1.0 s and a peak RSS of 120 MB, with 20 MB of heap at its highest (resident memory the high-water mark, heap the
+  highest `heapUsed` sampled every millisecond, both from the same runs; the largest of 5 fresh processes, over every
+  set of 5 measured; one process with nothing else held, Node 26.13.1, an Apple-silicon machine), for a 6.9 MB result.
 - **Not covered**: the result is checked by this library's reader, `qpdf --check` and Poppler's `pdfinfo` in the
   tests, not rendered and compared with its inputs; whether a merged file that claims PDF/A-2b conforms
   (nothing checks it at run time; the tests check it with veraPDF on generated inputs only); whether a content stream,
@@ -234,7 +242,7 @@ The hostile files of `test/support/reproducers.ts`, each inspected under the def
 
 The column "Peak RSS (start)" was measured again for this release, under Node 26.13.1, on an Apple-silicon laptop with nothing else running: resident memory only (the heap is not stated), one process reading one file with nothing else held, one inspection, the larger of two fresh processes (where a row was measured in more than one pair, the largest of all of them), with the file made in the measured process as described above, except the six rows marked † and the five rows of a long name, number or string of escapes, whose file was read from disk into memory before the call (their "start" is the memory with the file read). The other columns are from the earlier measurements described here. A memory figure here is the largest of the runs measured, not a guarantee: another run, machine or Node version can take more, so a memory bound that ends a process should leave head room above it.
 
-The six rows marked † were measured all six the same way, on an Apple-silicon laptop with nothing else running, under Node 26.15.0: each file read from disk into memory before the call (so their "start" is the memory with the file read), the time and the longest gap the median of 11 runs, the abort of 5. The other rows were measured with other work running on the machine, which gives higher figures than this. The two rows on document metadata use the long-text files of `test/metadata-text.test.ts`; the longest gap of the XMP row is zlib's inflation of its stream, the single step named under "Running out of time or memory" above.
+The time columns of the six rows marked † (time, longest gap and abort; not the column "Peak RSS (start)", described above) were measured all six the same way, on an Apple-silicon laptop with nothing else running, under Node 26.15.0: each file read from disk into memory before the call (so their "start" is the memory with the file read), the time and the longest gap the median of 11 runs, the abort of 5. The time columns of the other rows were measured with other work running on the machine, which gives higher figures than this. The two rows on document metadata use the long-text files of `test/metadata-text.test.ts`; the longest gap of the XMP row is zlib's inflation of its stream, the single step named under "Running out of time or memory" above.
 
 | File | Size | Time | Longest gap | Abort at 200 ms took effect | Peak RSS (start), over two runs | Result |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -303,31 +311,31 @@ The six rows marked † were measured all six the same way, on an Apple-silicon 
 
 The seven rows of a long name, number, string of escapes and metadata text are files of `test/long-tokens.test.ts` and `test/metadata-text.test.ts`, measured the same way after names and numbers written in more than 4,096 bytes began to be read without their decoded value and metadata text began to be decoded without a string built per character. Before, the first name held the event loop for about a second and took 1.1 GB (2.4 GB over 8.9 s with the ten trailer lines before it), because the name was built one character at a time; the number held it for 164 ms; the string of escapes took 490 MB for the offsets of its escapes; the /Info title held the event loop for 1.2 s and took 892 MB, and the XMP stream 0.8 s and 1.4 GB, each text decoded one character at a time. `readMetadata()` returns that text without copying it, so reading it adds no second copy. The rows of files full of `obj` keywords were measured again after the keywords began to count against `maxObjects`: those files are now refused within 40 to 190 ms, where they took up to a second and up to 571 MB. The two rows that the counts of the section keywords and of the ends of stream data move were measured again as well.
 
-What a file can still cost under the default limits, measured as the resident memory of one inspection in a fresh process, one process reading one file with nothing else held (resident memory only; the largest of 5 fresh processes, or, where a file was measured in more than one set of 5, the largest over all of them; after one inspection of a 19.9 MB file of plain text and two collections, the process still held 168 MB, the largest of 5 fresh processes). Measured again for this release under Node 26.13.1 on an Apple-silicon laptop with nothing else running, except the rows marked *, whose figure is from an earlier measurement: their files were not kept, and each stated figure is above every run of a file rebuilt from the row's description for this release.
+What a file can still cost under the default limits, measured as the resident memory (the high-water mark) and the heap (the highest `heapUsed` sampled every millisecond) of one inspection in a fresh process, both absolute and from the same runs, one process reading one file with nothing else held (the largest of 5 fresh processes, or, where a file was measured in more than one set of 5, the largest over all of them; after one inspection of a 19.9 MB file of plain text and two collections, the process still held 168 MB, the largest of 5 fresh processes). Measured again for this release under Node 26.13.1 on an Apple-silicon laptop with nothing else running, except the peak RSS of the rows marked *, which is from an earlier measurement and above every run of this release on a file of the row's description (for some of these rows the file of the earlier measurement was not kept, and the file measured for this release was rebuilt from the description); their heap is from this release's runs.
 
-| File of 19.9 MB | Peak RSS | Result |
-| --- | --- | --- |
-| ` obj` repeated (5 million keywords) | 157 MB | `LIMIT_EXCEEDED` maxObjects |
-| `1 0 obj ` repeated (2.5 million headers) | 163 MB | `LIMIT_EXCEEDED` maxObjects |
-| object headers written out over several lines, more than 250 000 of them | 176 MB | `LIMIT_EXCEEDED` maxObjects |
-| 240 000 `obj` keywords, the rest padding | 161 MB | inspected |
-| 250 000 `obj` keywords, each under 20 comment lines, the rest padding * | 200 MB | inspected |
-| 250 000 `obj` keywords in stream data, each after a header that reads two ways | 163 MB | `LIMIT_EXCEEDED` maxObjects |
-| 240 000 object headers, the rest padding | 274 MB | inspected |
-| `endstream` repeated (2 million) | 112 MB | `LIMIT_EXCEEDED` maxObjects |
-| `startxref` repeated (2 million) * | 122 MB | `LIMIT_EXCEEDED` maxSections |
-| `trailer` repeated (2.5 million) * | 119 MB | `LIMIT_EXCEEDED` maxSections |
-| `xref` repeated (4 million) * | 118 MB | `LIMIT_EXCEEDED` maxSections |
-| 9 999 each of `xref`, `trailer` and `startxref` and 249 999 `endstream`, the rest padding * | 134 MB | inspected |
-| a small file whose one object stream decompresses to 20 MB of `endstream` after a `stream` keyword * | 212 MB | inspected |
-| 9 999 `%trailer` lines, then comment lines * | 123 MB | `TIMEOUT` at the time limit |
-| 9 999 `%trailer` lines, then comment lines and one trailer dictionary * | 123 MB | `TIMEOUT` at the time limit |
-| 9 999 `%trailer` lines, then lines of spaces and one trailer dictionary * | 123 MB | `TIMEOUT` at the time limit |
-| 9 999 trailer dictionaries in comments, each with a /Prev into the comment lines after them * | 124 MB | `TIMEOUT` at the time limit |
-| 9 999 `%trailer` lines, then one line of SP and HT without a line end and one trailer dictionary * | 123 MB | `TIMEOUT` at the time limit |
-| 9 999 `%trailer` lines, then comment lines up to the end of the file * | 123 MB | `TIMEOUT` at the time limit |
+| File of 19.9 MB | Peak RSS | Heap at the peak | Result |
+| --- | --- | --- | --- |
+| ` obj` repeated (5 million keywords) | 157 MB | 46 MB | `LIMIT_EXCEEDED` maxObjects |
+| `1 0 obj ` repeated (2.5 million headers) | 163 MB | 39 MB | `LIMIT_EXCEEDED` maxObjects |
+| object headers written out over several lines, more than 250 000 of them | 176 MB | 47 MB | `LIMIT_EXCEEDED` maxObjects |
+| 240 000 `obj` keywords, the rest padding | 161 MB | 51 MB | inspected |
+| 250 000 `obj` keywords, each under 20 comment lines, the rest padding * | 200 MB | 43 MB | inspected |
+| 250 000 `obj` keywords in stream data, each after a header that reads two ways | 163 MB | 39 MB | `LIMIT_EXCEEDED` maxObjects |
+| 240 000 object headers, the rest padding | 274 MB | 121 MB | inspected |
+| `endstream` repeated (2 million) | 112 MB | 11 MB | `LIMIT_EXCEEDED` maxObjects |
+| `startxref` repeated (2 million) * | 122 MB | 8 MB | `LIMIT_EXCEEDED` maxSections |
+| `trailer` repeated (2.5 million) * | 119 MB | 8 MB | `LIMIT_EXCEEDED` maxSections |
+| `xref` repeated (4 million) * | 118 MB | 7 MB | `LIMIT_EXCEEDED` maxSections |
+| 9 999 each of `xref`, `trailer` and `startxref` and 249 999 `endstream`, the rest padding * | 134 MB | 12 MB | inspected |
+| a small file whose one object stream decompresses to 20 MB of `endstream` after a `stream` keyword * | 212 MB | 7 MB | inspected |
+| 9 999 `%trailer` lines, then comment lines * | 123 MB | 8 MB | `TIMEOUT` at the time limit |
+| 9 999 `%trailer` lines, then comment lines and one trailer dictionary * | 123 MB | 8 MB | `TIMEOUT` at the time limit |
+| 9 999 `%trailer` lines, then lines of spaces and one trailer dictionary * | 123 MB | 8 MB | `TIMEOUT` at the time limit |
+| 9 999 trailer dictionaries in comments, each with a /Prev into the comment lines after them * | 124 MB | 8 MB | `TIMEOUT` at the time limit |
+| 9 999 `%trailer` lines, then one line of SP and HT without a line end and one trailer dictionary * | 123 MB | 8 MB | `TIMEOUT` at the time limit |
+| 9 999 `%trailer` lines, then comment lines up to the end of the file * | 123 MB | 8 MB | `TIMEOUT` at the time limit |
 
-The six `TIMEOUT` rows read each trailer keyword's dictionary, and every read skips the long run after the keywords again: they spend the whole time limit (10.0 to 10.06 s in every run) and give the event loop its turns while they run (the longest wait between two turns was 35 to 72 ms, one read across the run); an abort ends them at the next turn. Before these keywords were counted, in an earlier release, a file full of `xref`, `startxref`, `trailer` or `endstream` took 266 to 387 MB. The search for the end of stream data inside a decompressed object stream is bounded by `maxStreamBytes`, not by a count, which is the last row. With the keywords bounded, the most a file within the limits costs is a file of real object definitions and their values, and its memory follows `maxObjects` and `maxValues`. Definitions alone take 281 MB of resident memory (157 MB of heap) at the default of 250 000 (object headers only), 181 MB (86 MB of heap) at 100 000. Values add to that by kind: over an integer, each name takes 36 bytes of resident memory more, each empty array 43.1, each empty dictionary 92.9 and each one-byte string 408.1 (measured as 250 000 objects of seven values of one kind, about 2 000 000 values, the default `maxValues`; each the largest difference between a run of that file and the run of the same file of seven integers, over 5 pairs of fresh processes). Together, at the defaults, 250 000 objects of seven one-byte strings each take 993 MB of resident memory (773 MB of heap); at `maxObjects` 100 000 and `maxValues` 1 000 000, 560 MB (413 MB of heap). 250 000 objects that are small dictionaries, and the total for 2 000 000 values of one kind, were not measured for this release. A member of an object stream filed again under the number of a compressed-object entry is one more definition and costs about what one does; the memory of a file of such copies was not measured for this release. These figures were measured in a fresh Node 26.13.1 process on an Apple-silicon laptop, one process reading one file with nothing else held, as resident memory (the high-water mark) and heap (the highest `heapUsed` sampled every millisecond) in the same runs, each the largest of 5 fresh processes, or of every set of 5 where a file was measured more than once. A caller with a memory budget sets `maxObjects` and `maxValues` from it. Each is the largest of the runs measured, not a guarantee: another run, machine or Node version can take more, so a memory bound that ends a process should leave head room above it. A caller who raises `maxObjects` raises the bound on `obj` keywords and on ends of stream data with it; what a file of `obj` keywords takes at such a setting was not measured for this release.
+The six `TIMEOUT` rows read each trailer keyword's dictionary, and every read skips the long run after the keywords again: they spend the whole time limit (10.0 to 10.06 s in every run) and give the event loop its turns while they run (the longest wait between two turns was 35 to 72 ms, one read across the run); an abort ends them at the next turn. Before these keywords were counted, in an earlier release, a file full of `xref`, `startxref`, `trailer` or `endstream` took 266 to 387 MB. The search for the end of stream data inside a decompressed object stream is bounded by `maxStreamBytes`, not by a count, which is the last row. With the keywords bounded, the most a file within the limits costs is a file of real object definitions and their values, and its memory follows `maxObjects` and `maxValues`. Definitions alone take 281 MB of resident memory (157 MB of heap) for 249 990 objects, just under the default of 250 000 (object headers only), and 181 MB (86 MB of heap) for 99 990. Values add to that by kind: over an integer, each name takes 36 bytes of resident memory more, each empty array 43.1, each empty dictionary 92.9 and each one-byte string 408.1 (measured as 249 987 objects of seven values of one kind, 1 749 909 values of the kind and 1 999 896 values in all, just under the default `maxValues` of 2 000 000; each the largest difference between a run of that file and the run of the same file of seven integers, over 5 pairs of fresh processes). Together, at the defaults, 249 990 objects of seven one-byte strings each take 993 MB of resident memory (773 MB of heap); at `maxObjects` 100 000 and `maxValues` 1 000 000, 99 990 objects of nine one-byte strings take 560 MB (413 MB of heap). 250 000 objects that are small dictionaries, and the total for 2 000 000 values of one kind, were not measured for this release. A member of an object stream filed again under the number of a compressed-object entry is one more definition and costs about what one does; the memory of a file of such copies was not measured for this release. These figures were measured in a fresh Node 26.13.1 process on an Apple-silicon laptop, one process reading one file with nothing else held, as resident memory (the high-water mark) and heap (the highest `heapUsed` sampled every millisecond) in the same runs, each the largest of 5 fresh processes, or of every set of 5 where a file was measured more than once. A caller with a memory budget sets `maxObjects` and `maxValues` from it. Each is the largest of the runs measured, not a guarantee: another run, machine or Node version can take more, so a memory bound that ends a process should leave head room above it. A caller who raises `maxObjects` raises the bound on `obj` keywords and on ends of stream data with it; what a file of `obj` keywords takes at such a setting was not measured for this release.
 
 For the time columns each file was inspected twice in one fresh process (once to measure time and the longest event-loop gap, once with an abort fired at 200 ms); inspected twice in one process, the largest growth of resident memory over the start is 508 MB (the largest of 5 fresh processes, one process reading one file with nothing else held, Node 26.13.1 on an Apple-silicon laptop). The longest step among those files is scanning a 19 MB string (131 ms); a name, a number or a metadata text of 19 MB takes at most about 0.9 times that (a name with a vertical tab, which is read two ways), and memory in proportion to the file; the slowest file took 1.27 s, and 1.54 s with embedded files to measure and check (about 95 MB of XML); an abort took effect at most 4 ms after `abort()` ran. The rows of files with many uses of one shared value (a string, a dictionary or an array given by reference thousands of times) show that the description reads each shared value once: each takes 1.0 to 2.1 times as long as 0.1.0 takes to open the same file, in proportion to the file, not to the number of uses. [docs/server.md](docs/server.md) explains why a child process is the setup that contains memory exhaustion. Lower `maxValues` and `maxObjects` to lower these. An XMP packet in which no invoice namespace is written out is not parsed beyond the check of its text for one; on 94 published files without one, `readMetadata()` itself (measured after `open()`) costs what it did in 0.1.0, 0.7 ms for all of them; on 257 with one, reading the declaration adds a few microseconds a file (2.5 to 3.1 ms in 0.1.0, 3.6 to 4.2 ms now, for all of them). Opening a file costs more than in 0.1.0, for the checks behind `complete` and the measuring of the files: typically about 11 to 19 % more for a file without embedded files and about 30 % more for a published e-invoice (see above), against the worst cases above. Every search over the input inside a loop (the end of a comment, the start of stream data, `endstream`, headers, keywords, trailers, hex strings, strings) reads no further than what it consumes or uses a list built once, so the work is linear in the size of the file, apart from the skip over whitespace and comments, which a loop may repeat over one long run (see the threat model above). In an embedded XML file and the XMP packet, every search, slice and pattern test goes through one scanner that names the end of what it may read and charges what it touches to a counter: the counter drives the time limit, the abort and the turns of the event loop, and a document whose check would pass 32 units of work per character (plus a fixed base) is reported as not well-formed, or gives no e-invoice declaration. The budget tests require each of these files to end within 3 s and to settle within 300 ms of an abort fired at 200 ms.
 
