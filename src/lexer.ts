@@ -912,10 +912,10 @@ function gbkHeld(b: Uint8Array, from: number, to: number, held: number): number 
   return held;
 }
 
-/** A parser over one buffer: the file, or the decompressed data of an object stream. */
 /** The most items a reused list of the lexer keeps room for between two values (see Lexer.lists). */
 const KEPT_LIST = 4096;
 
+/** A parser over one buffer: the file, or the decompressed data of an object stream. */
 export class Lexer {
   /** Whether a reference with a generation other than 0 was read (the description compares generations only then). */
   generations = false;
