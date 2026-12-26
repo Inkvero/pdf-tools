@@ -9,7 +9,15 @@
 // under a chain of 200,000 nodes without /Rotate, and a
 // JPEG of 50 MB of fill bytes (the default maxBytes). Each would repeat a walk, a comparison or a scan for every page (or run one long scan) if
 // nothing were kept or counted. Every step is timed on its own; the inputs are made in code.
+//
+// A step's time is its own: its wall time less the pauses of the garbage collector that fall inside it, as Node
+// reports them (performance entries of type 'gc', each a pause of the main thread, on the performance.now() clock).
+// The chains of 200,000 nodes make heaps on which a collection stops the process for tens of milliseconds, and it
+// lands at the same point in both runs. Such a pause is not work of a step. Nothing else is taken off, so a step that
+// itself runs long is still long (the last test checks that).
 
+import { PerformanceObserver } from 'node:perf_hooks';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { analyse } from '../src/document.ts';
 import { readJpeg } from '../src/jpeg.ts';
 import { DEFAULT_IMAGE_LIMITS, DEFAULT_LIMITS, readStampArguments } from '../src/options.ts';
@@ -26,31 +34,65 @@ function stepCount(steps: Generator<void, unknown, void>): number {
   return n;
 }
 
-/** Runs `steps` to the end, each step timed: the longest among the first `first` steps and among the rest, in ms. */
-function timed(steps: Generator<void, unknown, void>, first: number): { longestFirst: number; longestRest: number; error: unknown } {
-  let longestFirst = 0;
-  let longestRest = 0;
-  for (let i = 0; ; i += 1) {
+/** The collector's pauses seen so far, as [start, end] on the performance.now() clock. */
+const pauses: [number, number][] = [];
+const observer = new PerformanceObserver((list) => {
+  for (const e of list.getEntries()) pauses.push([e.startTime, e.startTime + e.duration]);
+});
+beforeAll(() => observer.observe({ entryTypes: ['gc'] }));
+afterAll(() => observer.disconnect());
+
+/** Runs `steps` to the end: when each step started and ended, and the error it ended with, if any. */
+function timed(steps: Generator<void, unknown, void>): { spans: [number, number][]; error: unknown } {
+  const spans: [number, number][] = [];
+  for (;;) {
     const start = performance.now();
     let done: boolean | undefined;
     try {
       done = steps.next().done;
     } catch (error) {
-      return { longestFirst, longestRest, error };
+      spans.push([start, performance.now()]);
+      return { spans, error };
     }
-    const took = performance.now() - start;
-    if (i < first) longestFirst = Math.max(longestFirst, took);
-    else longestRest = Math.max(longestRest, took);
-    if (done) return { longestFirst, longestRest, error: undefined };
+    spans.push([start, performance.now()]);
+    if (done) return { spans, error: undefined };
   }
 }
 
+/**
+ * Each step of `spans` with its wall time, the time of the collector's pauses the runtime reported inside it, and its
+ * own time (the one less the other), in ms. (The observer reports pauses after the fact: the event loop gets a turn
+ * first, and what is still queued is taken.) Only reported pauses are taken off: a step inside which no pause was
+ * reported keeps all of its wall time.
+ */
+async function ownTimes(spans: [number, number][]): Promise<{ wall: number; paused: number; own: number }[]> {
+  await sleep(0);
+  for (const e of observer.takeRecords()) pauses.push([e.startTime, e.startTime + e.duration]);
+  const inRun = spans.length > 0 ? pauses.filter(([, end]) => end >= spans[0][0]).sort((x, y) => x[0] - y[0]) : [];
+  pauses.length = 0;
+  return spans.map(([start, end]) => {
+    let paused = 0;
+    for (const [ps, pe] of inRun) {
+      if (ps >= end) break;
+      paused += Math.max(0, Math.min(end, pe) - Math.max(start, ps));
+    }
+    return { wall: end - start, paused, own: end - start - paused };
+  });
+}
+
+/** The longest own time of the steps in `spans`, in ms (0 when there are none). */
+async function longestOwn(spans: [number, number][]): Promise<number> {
+  return (await ownTimes(spans)).reduce((longest, t) => Math.max(longest, t.own), 0);
+}
+
 /** The longest step of the reading and of the stamp's own work (see stamp-steps-time.test.ts), and how the call ended. */
-function longestSteps(bytes: Uint8Array): { reading: number; stamp: number; error: unknown } {
+async function longestSteps(bytes: Uint8Array): Promise<{ reading: number; stamp: number; error: unknown }> {
   const snapshot = readStampArguments(bytes, { text: 'Received 2026-12-23', missingGlyph: 'replace' });
   const reading = stepCount(analyse({ bytes: snapshot.bytes, limits: snapshot.limits, signal: undefined, password: undefined }, new Work(snapshot.limits, undefined)));
-  const { longestFirst, longestRest, error } = timed(stampSteps(snapshot, new Work(snapshot.limits, undefined)), reading);
-  return { reading: longestFirst, stamp: longestRest, error };
+  const { spans, error } = timed(stampSteps(snapshot, new Work(snapshot.limits, undefined)));
+  const times = await ownTimes(spans);
+  const longest = (from: number, to: number): number => times.slice(from, to).reduce((l, t) => Math.max(l, t.own), 0);
+  return { reading: longest(0, reading), stamp: longest(reading, times.length), error };
 }
 
 const FONT = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>';
@@ -177,7 +219,7 @@ function deepChain(depth: number, outside: boolean): Uint8Array {
 }
 
 describe('the page-tree and contents checks of a stamp', () => {
-  it('keep their steps short on chains, equal resources, deep trees, long /Kids and many empty streams', { timeout: 300_000 }, () => {
+  it('keep their steps short on chains, equal resources, deep trees, long /Kids and many empty streams', { timeout: 300_000 }, async () => {
     const inputs: [string, Uint8Array][] = [
       ['10,000 pages whose /Parent leads into one chain of 255 nodes', parentChains(10_000)],
       ['one page reached 10,000 times through 10 nodes with equal /Resources of 50,000 values', equalResources(10, 1_000, 50_000)],
@@ -191,18 +233,20 @@ describe('the page-tree and contents checks of a stamp', () => {
       ['one page under a chain of 200,000 /Pages nodes without /Rotate, refused past 255 /Parent links', deepChain(200_000, false)],
     ];
     // Each input runs twice after a collection, and the shorter longest step counts: a pause of the garbage collector
-    // (10 to 20 ms on these heaps) falls into whichever step is running, while a step that really grew is long both times.
+    // that the runtime does not report as one still falls into whichever step is running, while a step that really
+    // grew is long both times.
     const gc = (globalThis as { gc?: () => void }).gc;
     const before = sample();
-    const longest = inputs.map(([, input]) => {
-      let best: ReturnType<typeof longestSteps> | undefined;
+    const longest: Awaited<ReturnType<typeof longestSteps>>[] = [];
+    for (const [, input] of inputs) {
+      let best: Awaited<ReturnType<typeof longestSteps>> | undefined;
       for (let run = 0; run < 2; run += 1) {
         gc?.();
-        const got = longestSteps(input);
+        const got = await longestSteps(input);
         best = best ? { reading: Math.min(best.reading, got.reading), stamp: Math.min(best.stamp, got.stamp), error: got.error } : got;
       }
-      return best!;
-    });
+      longest.push(best!);
+    }
     const factor = slowdown([...before, ...sample()]);
     for (let i = 0; i < inputs.length; i += 1) {
       expect.soft(longest[i].stamp, `${inputs[i][0]}: the stamp's own steps`).toBeLessThan(allowance(15, factor, 50));
@@ -224,14 +268,60 @@ describe('the page-tree and contents checks of a stamp', () => {
     });
   });
 
-  it('keeps the steps of reading a JPEG short over a long run of fill bytes', { timeout: 120_000 }, () => {
+  it('keeps the steps of reading a JPEG short over a long run of fill bytes', { timeout: 120_000 }, async () => {
     const bytes = new Uint8Array(50_000_000).fill(0xff);
     bytes[1] = 0xd8;
     const before = sample();
-    const { longestRest, error } = timed(readJpeg(bytes, DEFAULT_IMAGE_LIMITS, new Work({ ...DEFAULT_LIMITS, timeoutMs: DEFAULT_IMAGE_LIMITS.timeoutMs }, undefined)), 0);
+    const { spans, error } = timed(readJpeg(bytes, DEFAULT_IMAGE_LIMITS, new Work({ ...DEFAULT_LIMITS, timeoutMs: DEFAULT_IMAGE_LIMITS.timeoutMs }, undefined)));
+    const longest = await longestOwn(spans);
     const factor = slowdown([...before, ...sample()]);
     // Fill bytes up to the end, with no marker after them.
     expect(error).toMatchObject({ code: 'IMAGE_INVALID', details: { reason: 'jpeg-markers' } });
-    expect(longestRest).toBeLessThan(allowance(15, factor, 50));
+    expect(longest).toBeLessThan(allowance(15, factor, 50));
+  });
+
+  it('count a step that is long by itself as long, and take off only a pause the runtime reports inside a step', async () => {
+    const gc = (globalThis as { gc?: () => void }).gc;
+    // The longest of the steps, by wall time.
+    const longestOf = async (spans: [number, number][]) => (await ownTimes(spans)).reduce((x, y) => (y.wall > x.wall ? y : x));
+
+    // A step that spins for 100 ms on whole numbers, looking at the clock only every 100,000 rounds, so that it
+    // allocates next to nothing, and a step that waits 100 ms without running at all. In neither is a collection
+    // reported, and all of each is its own: well over the 50 ms the stamp's steps are held to at most. (A collection
+    // still under way from the tests before could end inside a step: one is run to its end first.)
+    function* busy(): Generator<void, number, void> {
+      yield;
+      const until = performance.now() + 100;
+      let x = 1;
+      while (performance.now() < until) for (let k = 0; k < 100_000; k += 1) x = (x * 31 + k) | 0;
+      yield;
+      return x;
+    }
+    function* blocked(): Generator<void, number, void> {
+      yield;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+      yield;
+      return 0;
+    }
+    for (const long of [busy, blocked]) {
+      gc?.();
+      const step = await longestOf(timed(long()).spans);
+      expect(step.paused, long.name).toBe(0);
+      expect(step.own, long.name).toBe(step.wall);
+      expect(step.own, long.name).toBeGreaterThanOrEqual(95);
+    }
+
+    // A step that only collects a heap that holds much: the runtime reports the pause, and it is not the step's own.
+    if (!gc) return;
+    const held = Array.from({ length: 1_000_000 }, (_, i) => ({ i, name: `row ${i}` }));
+    function* collect(): Generator<void, number, void> {
+      yield;
+      gc!();
+      yield;
+      return held.length;
+    }
+    const collected = await longestOf(timed(collect()).spans);
+    expect(collected.paused).toBeGreaterThan(0);
+    expect(collected.own).toBeLessThan(collected.wall);
   });
 });
