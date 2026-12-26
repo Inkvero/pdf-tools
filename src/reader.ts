@@ -321,8 +321,9 @@ export class Reader {
   readonly lexer: Lexer;
   readonly defs: Definition[] = [];
   private readonly defsAt = new Map<number, Definition>();
-  private readonly byNum = new Map<number, Definition[]>();
-  private readonly tried = new Set<number>();
+  /** Every definition of a number: a single one as itself, an array from the second on. */
+  private readonly byNum = new Map<number, Definition | Definition[]>();
+  private tried = new Set<number>();
   private readonly sections: Section[] = [];
   private readonly sectionAt = new Map<number, Section>();
   private readonly standaloneTrailers: { offset: number; dict: PdfDict }[] = [];
@@ -330,7 +331,8 @@ export class Reader {
   private decidingTrailer: PdfDict | undefined;
   private readonly startxrefs: number[] = [];
   private readonly readXrefStreamDefs = new Set<Definition>();
-  private readonly readObjectStreamDefs = new Set<Definition>();
+  /** The definitions readObjectStreams has looked at, while it runs (let go when it ends). */
+  private readObjectStreamDefs = new Set<Definition>();
   /** How far each step has looked at `defs` and `sections`, so every round only looks at what is new. */
   private xrefCursor = 0;
   private sectionCursor = 0;
@@ -348,7 +350,7 @@ export class Reader {
   /** Object numbers whose in-use cross-reference entry led to no definition of them. */
   private readonly claimed = new Set<number>();
   /** Where the `obj` of every definition read with its header is: those are accounted for. */
-  private readonly objOfDefinitions = new Set<number>();
+  private objOfDefinitions = new Set<number>();
   /** The byte ranges the sequence of objects skipped as junk, in order. */
   private readonly junk: [number, number][] = [];
   /** `obj` keywords not accounted for that may begin an object a reader reads (see classifyObjWords). */
@@ -448,9 +450,19 @@ export class Reader {
     this.defs.push(d);
     this.inForceCache.delete(d.num);
     this.repairing.delete(d.num);
-    let list = this.byNum.get(d.num);
-    if (!list) this.byNum.set(d.num, (list = []));
-    list.push(d);
+    const had = this.byNum.get(d.num);
+    if (had === undefined) this.byNum.set(d.num, d);
+    else if (Array.isArray(had)) had.push(d);
+    else this.byNum.set(d.num, [had, d]);
+  }
+
+  /**
+   * Drops the tables only the reading of the structure uses (offsets tried, the `obj` of every definition): called
+   * once the structure is read, nothing reads them after.
+   */
+  releaseStructureTables(): void {
+    this.tried = new Set<number>();
+    this.objOfDefinitions = new Set<number>();
   }
 
   private addParsed(parsed: ParsedObject, offset: number, hidden: boolean, keyed = true): void {
@@ -1238,7 +1250,13 @@ export class Reader {
 
   /** Every definition of object `num`, in every revision, hidden ones and those in object streams too. */
   definitionsOf(num: number): Definition[] {
-    return this.byNum.get(num) ?? [];
+    return this.listOf(num);
+  }
+
+  /** As definitionsOf, for the reader's own lookups. */
+  private listOf(num: number): Definition[] {
+    const v = this.byNum.get(num);
+    return v === undefined ? [] : Array.isArray(v) ? v : [v];
   }
 
   /**
@@ -1583,9 +1601,11 @@ export class Reader {
     this.inForceCache.clear();
     this.repairing.clear();
 
-    // Every 4,096 entries copied, the time limit and the abort are checked and the event loop gets a turn.
+    // Every 4,096 entries copied, the time limit and the abort are checked and the event loop gets a turn. With one
+    // section and no hybrid stream, the entries in force are that section's: its table is used as it is.
     let copied = 0;
-    for (const s of chain) {
+    if (chain.length === 1 && !chain[0].hybrid && this.entries.size === 0) this.entries = chain[0].entries;
+    else for (const s of chain) {
       for (const part of s.hybrid ? [s, s.hybrid] : [s]) {
         for (const [num, e] of part.entries) {
           if ((++copied & 4095) === 0) {
@@ -1895,6 +1915,7 @@ export class Reader {
     // Lookups made before the objects in object streams were known are dropped.
     this.inForceCache.clear();
     this.repairing.clear();
+    this.readObjectStreamDefs = new Set<Definition>();
   }
 
   /**
@@ -1924,7 +1945,7 @@ export class Reader {
       }
       if (!container) return false;
       const held = container;
-      if (!(this.byNum.get(num) ?? []).some((m) => m.container === held && m.index === e.index)) return false;
+      if (!this.listOf(num).some((m) => m.container === held && m.index === e.index)) return false;
     }
     return true;
   }
@@ -2024,7 +2045,7 @@ export class Reader {
   }
 
   private findInForce(num: number): Definition | undefined {
-    const list = this.byNum.get(num) ?? [];
+    const list = this.listOf(num);
     const e = this.entries.get(num);
     if (e) {
       if (e.type === 0) return undefined;
@@ -2118,7 +2139,7 @@ export class Reader {
         this.work.checkpoint();
         yield;
       }
-      const visible = list.filter((d) => !d.hidden).length;
+      const visible = Array.isArray(list) ? list.filter((d) => !d.hidden).length : list.hidden ? 0 : 1;
       if (visible > 1) n += visible - 1;
     }
     return n;

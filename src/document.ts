@@ -336,6 +336,7 @@ export function* readStructure(bytes: Uint8Array, work: Work): Generator<void, {
   yield* reader.classifyObjWords();
   yield* reader.buildChain();
   yield* reader.checkTrailers();
+  reader.releaseStructureTables();
   return { reader, version: header.version };
 }
 

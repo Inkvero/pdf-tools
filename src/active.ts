@@ -333,7 +333,10 @@ export function* countActive(reader: Reader, files = new Set<string>(), visit?: 
   }
 
   // Each definition is counted on its own; a second reading of the same object (qpdf's, where it reads the
-  // syntax differently from pdf.js) adds only what it has beyond the first reading.
+  // syntax differently from pdf.js) adds only what it has beyond the first reading. Only the counts of a definition
+  // that some second reading points to are read back, so only those are kept.
+  const firstReadings = new Set<Definition>();
+  for (const def of reader.defs) if (def.alternateOf) firstReadings.add(def.alternateOf);
   const byDefinition = new Map<Definition, ActiveCounts>();
   let nodes = 0;
   for (const def of reader.defs) {
@@ -354,7 +357,7 @@ export function* countActive(reader: Reader, files = new Set<string>(), visit?: 
     }
     const first = def.alternateOf ? byDefinition.get(def.alternateOf) : undefined;
     for (const k of Object.keys(c) as (keyof ActiveCounts)[]) counts[k] += first ? Math.max(0, c[k] - first[k]) : c[k];
-    if (!def.alternateOf) byDefinition.set(def, c);
+    if (!def.alternateOf && firstReadings.has(def)) byDefinition.set(def, c);
   }
   counts.embeddedFile = files.size;
   return counts;

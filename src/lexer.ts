@@ -386,7 +386,11 @@ const isPlainSpace = (c: number): boolean => c === 0x20 || c === 0x09 || c === 0
 
 /** A dictionary being read: its entries so far, whether a key is written with bytes above ASCII, and the keys of numbers not written as whole numbers. */
 interface OpenDict {
+  /** The entries so far: the first `n` of `entries`, which is `list` while the dictionary is open and a list of exactly its entries from its close on (see closeEntries). */
   entries: [string, PdfValue][];
+  n: number;
+  /** The reused list of the dictionary's nesting level (see Lexer.entryLists). */
+  list: [string, PdfValue][];
   wideKeys: boolean;
   reals: string[] | undefined;
 }
@@ -395,10 +399,10 @@ interface OpenDict {
  * A dictionary's items as qpdf pairs them, in order: a key that is not a name takes its value along; a key without a
  * value before `>>` is null. (A name written in more than MAX_NAME bytes is never a key: the pair is left out.)
  */
-function pairItems(items: PdfValue[], entries: [string, PdfValue][]): void {
+function pairItems(items: PdfValue[], d: OpenDict): void {
   for (let i = 0; i < items.length; i += 2) {
     const k = items[i];
-    if (k instanceof PdfName && !isLongName(k.name)) entries.push([k.name, i + 1 < items.length ? items[i + 1] : null]);
+    if (k instanceof PdfName && !isLongName(k.name)) d.entries[d.n++] = [k.name, i + 1 < items.length ? items[i + 1] : null];
   }
 }
 
@@ -908,6 +912,9 @@ function gbkHeld(b: Uint8Array, from: number, to: number, held: number): number 
   return held;
 }
 
+/** The most items a reused list of the lexer keeps room for between two values (see Lexer.lists). */
+const KEPT_LIST = 4096;
+
 /** A parser over one buffer: the file, or the decompressed data of an object stream. */
 export class Lexer {
   /** Whether a reference with a generation other than 0 was read (the description compares generations only then). */
@@ -922,6 +929,15 @@ export class Lexer {
   private buf1!: Token;
   private buf2!: Token;
   private depth = 0;
+  /**
+   * One reused list per nesting level for the items of an array read in steps, and one for the entries of an open
+   * dictionary: a value is read into its level's list and copied at its close into a list of exactly its items, so
+   * that no array the reader keeps has room to spare. A list is taken from its level while in use (another value at
+   * that level, meanwhile, gets a new one). A list that grew past KEPT_LIST items is not kept, so that what the
+   * lexer holds between values stays small. (An array read at once is grown on its own and copied the same way.)
+   */
+  private readonly lists: (PdfValue[] | undefined)[] = [];
+  private readonly entryLists: ([string, PdfValue][] | undefined)[] = [];
   private objectValues = 0;
   private odd = false;
   /** Whether the value holds syntax pdf.js and qpdf read differently, so that it is read the qpdf way too. */
@@ -1576,12 +1592,21 @@ export class Lexer {
   private array(): PdfValue[] {
     this.enter();
     try {
+      // (Read at once, also past depth 64: a list grown here and copied at the close, so that the frame of this
+      // recursion stays as small as it was and as deep a value is read.)
       const out: PdfValue[] = [];
       while (!isCmd(this.buf1, ']') && this.buf1.k !== EOF) out.push(this.getObj());
-      return this.arrayEnd(out);
+      return this.arrayEnd(out.slice());
     } finally {
       this.depth -= 1;
     }
+  }
+
+  /** The reused list of the current nesting level for the items of an array read in steps (see lists). */
+  private takeList(): PdfValue[] {
+    const list = this.lists[this.depth] ?? [];
+    this.lists[this.depth] = undefined;
+    return list;
   }
 
   /** An array whose elements are read: its `]` used up. */
@@ -1597,12 +1622,12 @@ export class Lexer {
 
   private dict(): PdfDict {
     this.enter();
+    const d = this.openDict();
     try {
-      const d: OpenDict = { entries: [], wideKeys: false, reals: undefined };
       if (this.qpdf) {
         const items: PdfValue[] = [];
         while (!isCmd(this.buf1, '>>') && this.buf1.k !== EOF) items.push(this.getObj());
-        pairItems(items, d.entries);
+        pairItems(items, d);
       }
       while (!this.qpdf && !isCmd(this.buf1, '>>') && this.buf1.k !== EOF) {
         const key = this.dictKey(d);
@@ -1610,8 +1635,10 @@ export class Lexer {
         const written = this.buf1;
         this.dictEntry(d, key, written, this.getObj());
       }
+      this.closeEntries(d);
       return this.dictEnd(d);
     } finally {
+      this.releaseEntries(d);
       this.depth -= 1;
     }
   }
@@ -1629,7 +1656,7 @@ export class Lexer {
       this.shift();
       return null;
     }
-    const key = this.buf1.v;
+    const key = this.work.keyName(this.buf1.v);
     if (this.buf1.wide) d.wideKeys = true;
     this.shift();
     if ((this.buf1 as Token).k === EOF) return null;
@@ -1641,10 +1668,27 @@ export class Lexer {
   /** A dictionary's entry, its value read from the token `written` on. */
   private dictEntry(d: OpenDict, key: string, written: Token, value: PdfValue): void {
     // A name written in more than MAX_NAME bytes is never a key (its object is odd): the entry is left out.
-    if (!isLongName(key)) d.entries.push([key, value]);
+    if (!isLongName(key)) d.entries[d.n++] = [key, value];
     // A number not written as a whole number is noted with its key (see PdfDict.reals). (One longer than
     // MAX_NUMBER bytes is not walked: no whole number a reader holds exactly is that long.)
     if (typeof value === 'number' && written.k === NUM && (written.end - written.start > MAX_NUMBER || !wholeNumber(this.bytes, written.start, written.end))) (d.reals ??= []).push(key);
+  }
+
+  /** A dictionary being opened at the current nesting level, read into that level's reused list (see lists). */
+  private openDict(): OpenDict {
+    const list = this.entryLists[this.depth] ?? [];
+    this.entryLists[this.depth] = undefined;
+    return { entries: list, n: 0, list, wideKeys: false, reals: undefined };
+  }
+
+  /** At the close of a dictionary: its entries as a list of exactly their number. */
+  private closeEntries(d: OpenDict): void {
+    d.entries = d.list.slice(0, d.n);
+  }
+
+  /** The reused list given back to its level, once the dictionary is read or its reading stopped. */
+  private releaseEntries(d: OpenDict): void {
+    if (d.list.length <= KEPT_LIST) this.entryLists[this.depth] = d.list;
   }
 
   /** A dictionary whose entries are read, at its `>>` (or the end of the data): the dictionary, with its stream data if a stream follows. */
@@ -1744,10 +1788,11 @@ export class Lexer {
 
   private *arraySteps(): Generator<void, PdfValue[], void> {
     this.enter();
+    const list = this.takeList();
     try {
-      const out: PdfValue[] = [];
+      let n = 0;
       while (!isCmd(this.buf1, ']') && this.buf1.k !== EOF) {
-        out.push(this.opens() ? yield* this.getObjSteps() : this.getObj());
+        list[n++] = this.opens() ? yield* this.getObjSteps() : this.getObj();
         // The value's last token read may have stopped in a keyword: it ends first (see wordSteps).
         if (this.word !== undefined) yield* this.wordSteps();
         else if (this.paced()) {
@@ -1755,16 +1800,17 @@ export class Lexer {
           yield;
         }
       }
-      return this.arrayEnd(out);
+      return this.arrayEnd(list.slice(0, n));
     } finally {
+      if (list.length <= KEPT_LIST) this.lists[this.depth] = list;
       this.depth -= 1;
     }
   }
 
   private *dictSteps(): Generator<void, PdfDict, void> {
     this.enter();
+    const d = this.openDict();
     try {
-      const d: OpenDict = { entries: [], wideKeys: false, reals: undefined };
       if (this.qpdf) {
         const items: PdfValue[] = [];
         while (!isCmd(this.buf1, '>>') && this.buf1.k !== EOF) {
@@ -1775,7 +1821,7 @@ export class Lexer {
             yield;
           }
         }
-        pairItems(items, d.entries);
+        pairItems(items, d);
       }
       while (!this.qpdf && !isCmd(this.buf1, '>>') && this.buf1.k !== EOF) {
         const key = this.dictKey(d);
@@ -1791,12 +1837,14 @@ export class Lexer {
           yield;
         }
       }
+      this.closeEntries(d);
       // (Keys above ASCII are compared in steps: see pypdfRepeatsSteps.)
       const repeats = d.entries.length > 1 && (d.wideKeys ? yield* pypdfRepeatsSteps(d.entries, () => this.work.checkpoint()) : repeatsKey(d.entries));
       const made = this.dictMade(d, repeats);
       if (this.streamFollows()) yield* this.streamSteps(made);
       return made;
     } finally {
+      this.releaseEntries(d);
       this.depth -= 1;
     }
   }

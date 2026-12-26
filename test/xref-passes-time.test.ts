@@ -15,12 +15,18 @@ import { PdfToolsError } from '../src/index.ts';
 import { DEFAULT_LIMITS } from '../src/options.ts';
 import { Reader } from '../src/reader.ts';
 import { Work } from '../src/work.ts';
-import { doc, lastStartxref, latin1 } from './support/build.ts';
+import { appendUpdate, doc, lastStartxref, latin1 } from './support/build.ts';
 import { readerBeforeObjectStreams, run } from './support/filing.ts';
 import { allowance, sample, slowdown } from './support/pace.ts';
 
 /** 20 000 objects and a cross-reference table of as many entries: each pass runs over nearly five times the steps between two checks. */
 const bytes = doc({ objects: Array.from({ length: 20_000 }, (_, i) => ({ num: 10 + i, body: 'null' })) });
+
+/**
+ * `bytes` with an update: the entries in force are settled from two sections. (With one section and no hybrid stream,
+ * its entries are the entries in force as they are, without a pass over them.)
+ */
+const updated = appendUpdate(bytes, { objects: [{ num: 10, body: '1' }] });
 
 /** A table of 20 000 empty subsection headers (`0 0`), then one subsection of the three objects of a small file. */
 const empty = ((): Uint8Array => {
@@ -48,7 +54,7 @@ function readerFor(name: string, work: Work): Reader {
   if (name === 'reading a cross-reference table') return new Reader(bytes, work, 0);
   if (name === 'reading a table of empty subsections') return new Reader(empty, work, 0);
   if (name === 'settling the entries in force') {
-    const reader = new Reader(bytes, work, 0);
+    const reader = new Reader(updated, work, 0);
     run(reader.scan());
     run(reader.walk());
     run(reader.readXrefStreams());

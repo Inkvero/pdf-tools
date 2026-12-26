@@ -1,9 +1,15 @@
 # Running inspections on a server
 
-`inspect` bounds its own work (see the limits in the [README](../README.md#limits)), but it runs on the thread
-that calls it. Between its steps it gives the event loop a turn; with the default limits no single step took longer
-than about 130 ms on the hostile test files (see [SECURITY.md](../SECURITY.md#measured-worst-cases)). A crafted file
-can still make an inspection use a few hundred megabytes before a limit stops it.
+`inspect` bounds its own work (see the limits in the [README](../README.md#limits)), but it runs on the thread that
+calls it. Between its steps it gives the event loop a turn; with the default limits no single step took longer than
+about 130 ms on the hostile test files (see [SECURITY.md](../SECURITY.md#measured-worst-cases)). These step times are
+of the library's own work. A garbage collection of the JavaScript runtime can hold the event loop longer: during the
+copy of a large merge (an array of 975,000 small dictionaries) we measured, on Node 24.24.0 (Linux x64), collection
+pauses of up to 151 ms with the process pinned to 2 cores, and steps of 60 to 92 ms with the process limited to 2
+CPUs by a quota (natively on an Apple-silicon machine, up to 106 ms); these step times are wall times, with the
+collections that fell inside them included. Where the event loop matters, run large reads
+and merges off the request path, in a child process or a worker. A crafted file can still make an inspection use a
+few hundred megabytes before a limit stops it.
 
 On a server that inspects uploads, run `inspect` outside the main thread. Which way depends on what must be
 contained.
@@ -65,18 +71,47 @@ export function inspectInChild(bytes, options = {}) {
 `ArrayBuffer` memory outside that heap; the library's own limits bound it (`maxBytes`, `maxStreamBytes`,
 `maxInflateBytes`), and on Linux a cgroup or `prlimit --as` on the child bounds it absolutely. A file full of `obj`
 keywords, which could take far more memory than its size while under every other limit, is refused under
-`maxObjects`: at the default limits such a file usually peaks at 130 to 170 MB of resident memory in a fresh process (183 MB
-at most seen), and a file with just under 250 000 of them at 140 to 205 MB. A file full of `xref`, `trailer`,
-`startxref` or `endstream` keywords is refused the same way, under `maxSections` or `maxObjects`, at 118 to 128 MB.
+`maxObjects`: at the default limits such a file peaks at 176 MB of resident memory in a fresh process, and a file
+with just under 250 000 of them at 200 MB (a figure from an earlier measurement, above every run of this release).
+A file full of `endstream` keywords is refused the same way, under `maxObjects`, at 112 MB, and one full of
+`startxref` or `trailer` keywords takes 122 MB (also from an earlier measurement, above every run of this release).
 The most a file within the limits costs is then a file of real objects and their values, and its memory follows
-`maxObjects` and `maxValues`: about 365 MB for the headers of 250 000 objects alone, about 270 MB at 100 000 (each
-copy of an object-stream member filed under another number counts as one of these objects). Values add by kind: over
-an integer, about 50 bytes for each name or empty array, about 90 for each empty dictionary and about 410 for each
-one-byte string, so that at the default limits 250 000 objects of seven one-byte strings each take about 1 250 MB,
-and at `maxObjects` 100 000 with `maxValues` 1 000 000 a file takes up to about 630 MB. (Measured in a fresh Node 26
-process on an Apple-silicon laptop; most runs within 20 MB of each other, a rare run up to 90 MB higher.) Size the
-memory limit of the child from these figures (see [Measured worst cases](../SECURITY.md#measured-worst-cases)), and from your own value
-of `maxObjects` if you raise it. A file within the limits can still cost the whole time limit: many streams whose `/N`
+`maxObjects` and `maxValues`: 281 MB of resident memory (157 MB of heap) for the headers of 249 990 objects alone
+(just under the default of 250 000), 181 MB (86 MB of heap) for 99 990 (each copy of an object-stream member filed under another number counts as one of
+these objects). Values add by kind: over an integer, 36 bytes of resident memory for each name, 43.1 for each empty
+array, 92.9 for each empty dictionary and 408.1 for each one-byte string (the largest difference between a run of a
+file of 249 987 objects of seven values of the kind, 1 999 896 values in all, and the run of the same file of seven
+integers, over 5 pairs of fresh processes), so that at the default limits 249 990 objects of seven one-byte strings
+each take 993 MB of resident memory (773 MB of heap), and at `maxObjects` 100 000 with `maxValues` 1 000 000 a file
+of 99 990 objects of nine one-byte strings takes 560 MB (413 MB of heap). (Resident memory is the high-water mark of the process, heap the highest `heapUsed` sampled every
+millisecond, both absolute; each figure is the largest of 5 fresh processes, or, where a file was measured in more
+than one set of 5, the largest over all of them; one process reading one file with nothing else held, Node 26.13.1
+on an Apple-silicon laptop.) A figure here is the largest of the runs measured, not a guarantee: another run, machine
+or Node version can take more, so a memory bound that ends a process should leave head room above it.
+
+A server may set `maxObjects` lower than the default; files with fewer objects read exactly as before, and the memory
+the worst file can take falls with the setting. At `maxObjects` 100 000, for example, a page tree of 200 000 nodes
+(19.5 MB) is refused before any object is parsed, in about 0.11 s and at 155 MB of resident memory and 35 MB of heap
+in all (54 MB of resident memory above the process with the file read; resident memory the high-water mark, heap the
+highest `heapUsed` sampled every millisecond, both from the same runs; the largest of 5 fresh processes, over every
+set of 5 measured; one process reading one file with nothing else held, Node 26.13.1 on an Apple-silicon laptop). The worst
+file within each setting, a page tree of one node per object just under it, read by `inspect()` at the other default
+limits, takes the heap and resident memory below, both measured in the same runs (heap: the highest `heapUsed`
+sampled every millisecond; resident: the highest resident memory sampled the same way; both above the process before
+the call, with the file read; the largest of 5 fresh processes, or of every set of 5 where a row was measured more
+than once; one process reading one file with nothing else held, Node 26.13.1 on an Apple-silicon laptop):
+
+| `maxObjects` | Heap at the peak | Resident memory at the peak |
+| --- | --- | --- |
+| 150 000 | 244 MB | 300 MB |
+| 100 000 | 161 MB | 214 MB |
+| 50 000 | 96 MB | 146 MB |
+
+At the default of 250 000, such a page tree does not fit in the default `maxBytes` (20 000 000 bytes): the longest
+that does, 205 000 nodes (19.96 MB), takes 286 MB of heap and 341 MB of resident memory, measured the same way.
+
+Size the memory limit of the child from these figures (see [Measured worst cases](../SECURITY.md#measured-worst-cases)), and from your own value
+of `maxObjects` if you change it. A file within the limits can still cost the whole time limit: many streams whose `/N`
 and `/First` refer to objects with many definitions end with `TIMEOUT` at `timeoutMs`, giving the event loop its turns
 until then. Starting a process costs some tens of milliseconds; a pool of children that each handle one file at a
 time avoids that cost.
