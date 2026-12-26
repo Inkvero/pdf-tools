@@ -14,7 +14,7 @@
 
 import { eachOffset, endsToken, firstAtLeast, intAt, isDelimiter, isDigit, isWhite, keywordAt, skipSpace, skipSpaceBounded, WINDOW } from './bytes.ts';
 import { decryptStream, openSecurity, revisionOf, type SecurityHandler } from './crypt.ts';
-import { damaged, PdfToolsError } from './errors.ts';
+import { damaged, limitError, PdfToolsError } from './errors.ts';
 import { MAX_COMMENTS, plainObjectStreamHeader } from './canonical.ts';
 import { decode, filtersOf, flateIsWhole } from './filters.ts';
 import { digitsOnly, Lexer, LONG, pdfNumber, plainGap, spaceOnly, streamEnds, type Header, type ParsedObject, type ReadOptions } from './lexer.ts';
@@ -42,6 +42,8 @@ export interface Definition {
   syntax?: boolean;
   /** Syntax in it that readers read differently (see ValueReading in lexer.ts). */
   irregular?: boolean;
+  /** Read with its header, and no `endobj` followed its value. */
+  unended?: boolean;
   /** For a member of an object stream: its value is a whole number written in digits only. */
   digits?: boolean;
   /** Whether the object after its header (for a member, its slot) is in the canonical form (see canonical.ts). */
@@ -56,6 +58,9 @@ type Entry = { type: 0 } | { type: 1; offset: number; gen: number; odd?: boolean
 /** White space or a delimiter: where a name or number token ends. */
 const tokenEnds = (c: number | undefined): boolean =>
   c === undefined || c === 0x00 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d || c === 0x20 || c === 0x2f || c === 0x3c || c === 0x3e || c === 0x5b || c === 0x5d || c === 0x28 || c === 0x29 || c === 0x25;
+/** The spacing of the marks `Reader.spaceEnd` keeps in a run of white space, and the bytes it scans between two time checks. */
+const SPACE_MARK = 64;
+const SPACE_STEP = 64 * 1024;
 const isSpace = (c: number | undefined): boolean => c === 0x00 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d || c === 0x20;
 
 /** Places (and array elements) plainIntegers looks at between two yields; a power of two. */
@@ -394,6 +399,20 @@ export class Reader {
   pagesRepaired = false;
   /** Whether a cross-reference stream's data is not exactly as long as its entries declare. */
   xrefStreamSizes = false;
+  /**
+   * Whether the trailers needed repair: trailers that disagree on /Encrypt or /ID. Damage to one section is noted by
+   * its offset in `damagedSections`, so that a damaged section the chain does not use (an older, replaced one) does not
+   * count against the chain; a target that leads to no section breaks the chain where the chain uses it.
+   */
+  sectionDamage = false;
+  /** Offsets of sections that needed repair: a table subsection shorter than it says, a table whose trailer could not be read, a cross-reference stream without /W or with fewer rows than its entries. */
+  private damagedSections = new Set<number>();
+  /**
+   * Whether the table being read has a subsection header with spaces before its end of line (`0 437 \n`, as some
+   * producers write it): readers read it alike. Counted in `xrefTableForm` for the description, but not damage to the
+   * chain for an ordinary update.
+   */
+  private tableSpaced = false;
   /** Whether a trailer's syntax is read differently by pdf.js and qpdf. */
   trailerSyntax = false;
   /** Whether a cross-reference table entry is not written as 10 digits, 5 digits and n or f, then an end of line. */
@@ -425,6 +444,12 @@ export class Reader {
   }
   /** Whether startxref, a /Prev or an /XRefStm gives an offset that is not exactly that of its section. */
   chainOffsets = false;
+  /**
+   * Whether the `xref` keyword of a table of the chain, at the offset startxref or a /Prev gives, follows white space
+   * other than an end of line (`endobj xref`, as some producers write it). Not counted in `chainOffsets`; the
+   * description counts it as such, an ordinary update does not.
+   */
+  xrefAfterSpace = false;
   /**
    * Whether an object stream holds an object of its own number, an entry gives an object as held by itself, an
    * object stream lacks `/Type /ObjStm` (pypdf does not read it then), or its header gives another number than the
@@ -468,7 +493,7 @@ export class Reader {
   private addParsed(parsed: ParsedObject, offset: number, hidden: boolean, keyed = true): void {
     this.objOfDefinitions.add(parsed.objAt);
     if (this.readingObjs.has(parsed.objAt)) this.readKeys.add(`${parsed.objAt}:${parsed.num}:${parsed.gen}`);
-    const d: Definition = { num: parsed.num, gen: parsed.gen, value: parsed.value, offset, order: offset, hidden, ...(parsed.irregular ? { irregular: true } : {}), ...(parsed.plain ? { plain: true } : {}) };
+    const d: Definition = { num: parsed.num, gen: parsed.gen, value: parsed.value, offset, order: offset, hidden, ...(parsed.irregular ? { irregular: true } : {}), ...(parsed.plain ? { plain: true } : {}), ...(parsed.endobj ? {} : { unended: true }) };
     if (parsed.odd) {
       // pdf.js would give up on this object; what could be read is kept, and the object counts as unresolved.
       d.undecodable = true;
@@ -861,8 +886,22 @@ export class Reader {
     }
   }
 
-  /** A cross-reference table at `at` (the `xref` keyword); returns the offset after it. */
+  /** A cross-reference table at `at` (the `xref` keyword); returns the offset after it. Its own damage, of form or
+   * of length, is noted by its offset in `damagedSections` (the file-wide flags are kept for the description). */
   private *readTable(at: number): Generator<void, number, void> {
+    const was = this.xrefTableForm;
+    this.xrefTableForm = false;
+    this.tableSpaced = false;
+    try {
+      return yield* this.readTableOnly(at);
+    } finally {
+      if (this.xrefTableForm) this.damagedSections.add(at);
+      if (this.tableSpaced) this.xrefTableForm = true;
+      this.xrefTableForm ||= was;
+    }
+  }
+
+  private *readTableOnly(at: number): Generator<void, number, void> {
     const { bytes } = this;
     const entries = new Map<number, Entry>();
     // The one form every reader reads alike: `xref`, an end of line; each subsection `first count` with one
@@ -887,7 +926,11 @@ export class Reader {
       if (n.value === 0 && first.value !== 0) this.xrefTableForm = true;
       // `first count` and the end of line right after (MuPDF reports a subsection with spaces before it broken).
       const eol = bytes[n.end] === 0x0d ? (bytes[n.end + 1] === 0x0a ? n.end + 2 : n.end + 1) : bytes[n.end] === 0x0a ? n.end + 1 : -1;
-      if (skipSpace(bytes, first.end) !== first.end + 1 || bytes[first.end] !== 0x20 || eol !== skipSpace(bytes, n.end)) this.xrefTableForm = true;
+      const single = skipSpace(bytes, first.end) === first.end + 1 && bytes[first.end] === 0x20;
+      const next = skipSpace(bytes, n.end);
+      // Spaces before that end of line (`0 437 \n`) are the one departure readers read alike: noted apart.
+      if (single && eol === -1 && bytes[n.end] === 0x20 && lineEndAt(bytes, n.end) === next) this.tableSpaced = true;
+      else if (!single || eol !== next) this.xrefTableForm = true;
       let j = skipSpace(bytes, n.end);
       let k = 0;
       for (; k < n.value; k += 1) {
@@ -925,6 +968,7 @@ export class Reader {
       }
       if (k < n.value) {
         this.repaired = true;
+        this.damagedSections.add(at);
         i = j;
         break;
       }
@@ -950,7 +994,11 @@ export class Reader {
       const start = skipSpace(this.bytes, at + 7);
       const { value, end, alternate, odd, irregular, valueEnd } = yield* this.lexer.valueAtSteps(start);
       // Syntax readers read differently, or that pdf.js gives up on: noted for the description.
-      if (alternate !== undefined || odd || irregular || !plainGap(this.bytes, at + 7, start)) this.trailerSyntax = true;
+      if (alternate !== undefined || odd || irregular || !plainGap(this.bytes, at + 7, start)) {
+        this.trailerSyntax = true;
+        const table = this.sections.at(-1);
+        if (!standalone && table && table.kind === 'table' && !table.trailer && table.offset < at) this.damagedSections.add(table.offset);
+      }
       if (value instanceof PdfDict && (!value.has('Size') || !(yield* plainIntegers(value, this.bytes.subarray(at, valueEnd), ['Size', 'Prev', 'XRefStm'])))) this.trailerSize = true;
       if (value instanceof PdfDict) {
         const table = this.sections.at(-1);
@@ -966,6 +1014,8 @@ export class Reader {
       if (error instanceof PdfToolsError) throw error;
     }
     this.repaired = true;
+    const table = this.sections.at(-1);
+    if (!standalone && table && table.kind === 'table' && !table.trailer && table.offset < at) this.damagedSections.add(table.offset);
     return at + 7;
   }
 
@@ -1343,7 +1393,8 @@ export class Reader {
         return;
       }
     }
-    // Nothing readable there: the file is read from what the scan and the sequence of objects found.
+    // Nothing readable there: the file is read from what the scan and the sequence of objects found. (Where the chain
+    // uses this offset, the chain is broken: see buildChain.)
     this.repaired = true;
   }
 
@@ -1383,7 +1434,22 @@ export class Reader {
     }
   }
 
+  /** A cross-reference stream's entries; its own damage of form is noted by its offset in `damagedSections`. */
   private *readXrefStream(d: Definition, dict: PdfDict, raw: Uint8Array): Generator<void, void, void> {
+    const sizes = this.xrefStreamSizes;
+    const types = this.xrefEntryType;
+    this.xrefStreamSizes = false;
+    this.xrefEntryType = false;
+    try {
+      yield* this.readXrefStreamOnly(d, dict, raw);
+    } finally {
+      if (this.xrefStreamSizes || this.xrefEntryType) this.damagedSections.add(d.offset);
+      this.xrefStreamSizes ||= sizes;
+      this.xrefEntryType ||= types;
+    }
+  }
+
+  private *readXrefStreamOnly(d: Definition, dict: PdfDict, raw: Uint8Array): Generator<void, void, void> {
     const int = (v: PdfValue | undefined): number | undefined => {
       const x = this.resolve(v);
       return typeof x === 'number' && Number.isSafeInteger(x) && x >= 0 ? x : undefined;
@@ -1393,6 +1459,7 @@ export class Reader {
     if (w === null || w === undefined) {
       // Without /W it holds no entries (it may be an object stream typed /XRef, read as one elsewhere).
       this.repaired = true;
+      this.damagedSections.add(d.offset);
       return;
     }
     if (!Array.isArray(w) || w.length < 3) throw damaged('a cross-reference stream has no field widths', d.offset);
@@ -1422,7 +1489,10 @@ export class Reader {
     const flated = names[0] === 'FlateDecode' || names[0] === 'Fl';
     if (flated && !flateIsWhole(raw, 2 * data.length + 1024)) this.xrefStreamSizes = true;
     const rows = Math.floor(data.length / rowWidth);
-    if (rows < total) this.repaired = true;
+    if (rows < total) {
+      this.repaired = true;
+      this.damagedSections.add(d.offset);
+    }
     // More data than /Index or /Size declares: readers that check the size refuse the section.
     if (data.length !== total * rowWidth) this.xrefStreamSizes = true;
     // Entries are charged for what the data holds, not for what /Index or /Size declares.
@@ -1568,6 +1638,176 @@ export class Reader {
     return this.startxrefs.at(-1);
   }
 
+  /** The kind of the section `chainStart()` leads to (a hybrid file's table: `table`); undefined when it leads to none. */
+  newestSectionKind(): 'table' | 'stream' | undefined {
+    return this.chainSections[0]?.kind;
+  }
+
+  /**
+   * Whether the last cross-reference section is sound, so that an update with /Prev attaches to a structure every
+   * reader reads as it is: the last `startxref` and every /Prev (and /XRefStm) lead exactly to a section read, without
+   * a break or a loop; no section's syntax is read differently; every in-use entry of the chain leads to the header
+   * of its object under its generation, every compressed entry to its member through the object stream in force;
+   * the newest trailer's /Root is `catalog`; and no lookup found an object the chain does not lead to. Four forms
+   * some producers write, which every reader reads alike, are passed and no other: spaces before the end of line of
+   * a subsection header (tableSpaced), `xref` after white space on its line (xrefAfterSpace), an in-use entry that
+   * leads to one end of line before its object's header (endOfLineBefore), and an in-use entry that leads to no
+   * object header for a number with no definition and no reference (unusedEntry).
+   */
+  *chainSound(catalog: PdfRef): Generator<void, boolean, void> {
+    if (this.chainSections.length === 0 || this.chainBroken || this.chainOffsets) return false;
+    // Damage to the sections the chain uses, each noted by its offset; damage to a section no longer used does not count.
+    if (this.sectionDamage || this.chainSections.some((section) => this.damagedSections.has(section.offset))) return false;
+    const root = this.newestTrailer?.get('Root');
+    if (!(root instanceof PdfRef) || root.num !== catalog.num || root.gen !== catalog.gen) return false;
+    // Entries passed by the producer forms: one end of line before the object's own header, and entries that lead
+    // to no object header for numbers that have no definition and that nothing references.
+    const passed = new Set<number>();
+    let steps = 0;
+    for (const section of this.chainSections) {
+      for (const [num, e] of section.entries) {
+        if ((++steps & 4095) === 0) {
+          this.work.checkpoint();
+          yield;
+        }
+        if (e.type !== 1) continue;
+        const d = this.defsAt.get(e.offset) ?? (this.headerOffset > 0 ? this.defsAt.get(e.offset + this.headerOffset) : undefined);
+        if (d && d.num === num && d.gen === e.gen) continue;
+        if (d && d.num === num) return false;
+        if (this.endOfLineBefore(num, e)) {
+          passed.add(num);
+          continue;
+        }
+        if (!(yield* this.unusedEntry(num, e.offset))) return false;
+        passed.add(num);
+      }
+    }
+    for (const num of this.repairing) if (!passed.has(num)) return false;
+    return yield* this.compressedEntriesHeld();
+  }
+
+  /**
+   * Whether an in-use entry of `num` leads to one end of line (CR, LF or CR LF, nothing more) directly followed by
+   * the header of its own object under its generation, as some producers write every entry: each reader's lexer
+   * skips that end of line and finds the object. The definition there must be the one in force for `num` (so that a
+   * number also defined elsewhere is not passed on this), and `%PDF-` must stand at byte 0. One look, no loop.
+   */
+  private endOfLineBefore(num: number, e: { offset: number; gen: number }): boolean {
+    if (this.headerOffset > 0) return false;
+    const b = this.bytes;
+    const eol = b[e.offset] === 0x0d ? (b[e.offset + 1] === 0x0a ? 2 : 1) : b[e.offset] === 0x0a ? 1 : 0;
+    if (eol === 0) return false;
+    const d = this.defsAt.get(e.offset + eol);
+    return d !== undefined && d.num === num && d.gen === e.gen && this.inForce(num) === d;
+  }
+
+  /**
+   * Whether an in-use entry of `num` at `offset` that does not lead to its object is one readers all pass over: the
+   * offset holds no object header (only white space may stand before one), `num` has no definition of its own (at a
+   * header of its number; copies filed under it from the header of another object do not count), and no reference
+   * read anywhere in the file names it. The reading parses every object and trailer of the file, and the lexer
+   * records the number of every reference it reads, so the set is complete for a file read within the limits (a
+   * file beyond them is refused before this). A file with an object stream is not passed: its members' references
+   * are recorded only as far as the streams were decoded.
+   */
+  private *unusedEntry(num: number, offset: number): Generator<void, boolean, void> {
+    if (this.headerOffset > 0 || this.objectStreams || this.isReferenced(num)) return false;
+    for (const d of this.listOf(num)) if (!d.alternateOf && this.defsAt.get(d.offset)?.num === num) return false;
+    if (offset < 0 || offset >= this.bytes.length) return true;
+    const end = Math.min(this.bytes.length, offset + WINDOW);
+    const at = Math.min(end, yield* this.spaceEnd(offset));
+    // White space beyond one window is not passed (fail closed).
+    if (at === end && at < this.bytes.length) return false;
+    let h = this.lexer.headerQuick(at);
+    if (h === LONG) h = yield* this.lexer.headerSteps(at);
+    return !h || h.start !== at;
+  }
+
+
+  /**
+   * For each offset that is a multiple of `SPACE_MARK` inside a run of white space `spaceEnd` has scanned: where the
+   * run ends. Many entries may lead into one long run; each run is scanned once, and an entry inside a known run
+   * scans at most `SPACE_MARK` bytes before it reaches a mark.
+   */
+  private readonly spaceRuns = new Map<number, number>();
+
+  /** The end of the run of white space from `offset` (the first byte that is not white space, or the file's end). */
+  private *spaceEnd(offset: number): Generator<void, number, void> {
+    const b = this.bytes;
+    const marks: number[] = [];
+    let at = offset;
+    while (at < b.length) {
+      if (at % SPACE_MARK === 0) {
+        const known = this.spaceRuns.get(at);
+        if (known !== undefined) {
+          at = known;
+          break;
+        }
+        if (isSpace(b[at])) marks.push(at);
+      }
+      if (!isSpace(b[at])) break;
+      at += 1;
+      if ((at - offset) % SPACE_STEP === 0) {
+        this.work.checkpoint();
+        yield;
+      }
+    }
+    for (const m of marks) this.spaceRuns.set(m, at);
+    return at;
+  }
+
+  /** Whether a reference read, in the file or in an object stream, names object number `num`. */
+  isReferenced(num: number): boolean {
+    return this.lexer.references.has(num) || (this.streamLexer?.references.has(num) ?? false);
+  }
+
+  /**
+   * The first `count` numbers above `above` that no reference in the file names, ascending; `LIMIT_EXCEEDED`
+   * (`maxObjects`) when they would pass `above + maxGap` or `largest`. The search takes at most `count` steps more than
+   * the references above `above` (each a value counted against maxValues), with the time check every 4,096.
+   */
+  freeNumbersAbove(above: number, count: number, maxGap: number, largest: number): number[] {
+    const out: number[] = [];
+    for (let n = above + 1; out.length < count; n += 1) {
+      if (n > above + maxGap || n > largest) throw limitError('maxObjects', maxGap, "the stamp's objects would take numbers too far above those the file defines");
+      if (!this.isReferenced(n)) out.push(n);
+      if (((n - above) & 4095) === 0) this.work.checkpoint();
+    }
+    return out;
+  }
+
+  /**
+   * The highest object number the file defines: of every definition read under its own number (in an object stream,
+   * or at a header that names it), a copy filed under an entry's number from another object's header aside. The
+   * trailer's /Size does not count: a producer may write it far above the objects. A step after every 4,096
+   * definitions looked at.
+   */
+  *highestObjectNumber(): Generator<void, number, void> {
+    let n = 0;
+    for (let i = 0; i < this.defs.length; i += 1) {
+      if ((i & 4095) === 4095) yield;
+      const d = this.defs[i];
+      if (d.num > n && (d.container !== undefined || this.defsAt.get(d.offset)?.num === d.num)) n = d.num;
+    }
+    return n;
+  }
+
+  /** The trailer's /Size when it is a whole number, else 0. */
+  declaredSize(): number {
+    const size = this.resolve(this.trailer.Size);
+    return typeof size === 'number' && Number.isSafeInteger(size) && size > 0 ? size : 0;
+  }
+
+  /**
+   * Every object number with a definition read or a cross-reference entry, ascending: the numbers `inForce` can give
+   * a definition for. Bounded by the file, unlike the trailer's /Size.
+   */
+  definedNumbers(): number[] {
+    const nums = new Set<number>(this.byNum.keys());
+    for (const num of this.entries.keys()) nums.add(num);
+    return [...nums].sort((a, b) => a - b);
+  }
+
   /** Follows the last `startxref` and every /Prev, and settles the trailer and the entries in force. */
   *buildChain(): Generator<void, void, void> {
     const chain: Section[] = [];
@@ -1582,11 +1822,18 @@ export class Reader {
       visited.add(s);
       chain.push(s);
       // The offset must be that of the section itself, at the start of a line: `xref`, or the header of the stream.
-      if (this.sectionAt.get(at) !== s || (at > 0 && this.bytes[at - 1] !== 0x0a && this.bytes[at - 1] !== 0x0d)) this.chainOffsets = true;
+      if (this.sectionAt.get(at) !== s) this.chainOffsets = true;
+      else if (at > 0 && this.bytes[at - 1] !== 0x0a && this.bytes[at - 1] !== 0x0d) {
+        // `xref` after white space on the line (`endobj xref`): noted apart; anything else before it is an offset that drifts.
+        if (s.kind === 'table' && isSpace(this.bytes[at - 1])) this.xrefAfterSpace = true;
+        else this.chainOffsets = true;
+      }
       if (s.kind === 'table') {
         const x = this.resolve(s.trailer?.get('XRefStm'));
         const hybrid = typeof x === 'number' ? this.findSection(x) : undefined;
         if (hybrid && (this.sectionAt.get(x as number) !== hybrid || (this.bytes[(x as number) - 1] !== 0x0a && this.bytes[(x as number) - 1] !== 0x0d))) this.chainOffsets = true;
+        // An /XRefStm that leads to no cross-reference stream: readers differ on what the section then holds.
+        if (typeof x === 'number' && hybrid?.kind !== 'stream') this.chainOffsets = true;
         if (hybrid && hybrid.kind === 'stream' && !visited.has(hybrid)) {
           s.hybrid = hybrid;
           visited.add(hybrid);
@@ -1678,6 +1925,7 @@ export class Reader {
         id = first ? prepare(first, 0, { values: 0, stringBytes: 0 }) : undefined;
         if (encrypt === undefined || id === undefined) {
           this.repaired = true;
+          this.sectionDamage = true;
           return;
         }
         i = -1;
@@ -1687,6 +1935,7 @@ export class Reader {
       const first = firstId(t);
       if ((e !== undefined && !alike(e, encrypt!, { values: 0, stringBytes: 0 })) || (own !== undefined && own !== null && (!first || !alike(first, id!, { values: 0, stringBytes: 0 })))) {
         this.repaired = true;
+        this.sectionDamage = true;
         return;
       }
     }

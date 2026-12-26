@@ -5,6 +5,11 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
 It has no runtime dependencies.
 
+It bundles a subset of the Inter typeface, version 4.1, for the text that stamp()
+draws: Copyright (c) 2016 The Inter Project Authors
+(https://github.com/rsms/inter), licensed under the SIL Open Font License,
+Version 1.1. The license text is in licenses/Inter-OFL.txt.
+
 The tokenizing and parsing rules of src/lexer.ts follow those of pdf.js
 (Copyright Mozilla Foundation, Apache License 2.0), so that odd syntax is read
 the way that widely used reader reads it.

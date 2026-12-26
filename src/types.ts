@@ -574,3 +574,91 @@ export type PageImage =
       /** Present only where the reason has more to say. */
       detail?: PageImageDetail;
     };
+
+/** Where a stamp sits on the visible page, as the viewer sees it. */
+export type StampPosition = 'bottom-left' | 'bottom-center' | 'bottom-right' | 'top-left' | 'top-center' | 'top-right';
+
+/** The limit of `stamp` besides those of reading. */
+export interface StampLimits {
+  /**
+   * Bytes the stamp may add to the file, beyond 1,024 per page. Default 5 000 000.
+   */
+  maxAddedBytes: number;
+  /**
+   * The most distinct content streams (form XObjects, tiling patterns, Type 3 glyph procedures, soft-mask groups) one
+   * page may reach through its resources, at any depth; each is read to check it. Default 10 000.
+   */
+  maxReachedStreams: number;
+  /** The most levels of resources nested inside a page's own (a form's resources inside the page's, and so on). Default 32. */
+  maxResourceDepth: number;
+}
+
+export interface StampOptions {
+  /**
+   * The text: 1 to 500 characters after NFC with soft hyphens (U+00AD) removed, not only white space; DŽ (U+01C4)
+   * counts as two (it is drawn as D and Ž). Broken at spaces only; a control character (tab, line break) has no glyph.
+   */
+  text: string;
+  position?: StampPosition;
+  /** Points, 4 to 24. Default 7. */
+  size?: number;
+  /** RGB, each 0 to 1. Default [0.35, 0.35, 0.35]. */
+  color?: [number, number, number];
+  /** Points from the edges of the visible page, 0 to 144. Default 12 from the top or bottom edge, 24 from the sides. */
+  margin?: number;
+  /** A character the font has no glyph for: refuse (`MISSING_GLYPH`, the default) or draw "?" and report it. */
+  missingGlyph?: 'refuse' | 'replace';
+  /** The limits of reading, `maxPages` (default 10 000 for `stamp`), `maxAddedBytes`, `maxReachedStreams` and `maxResourceDepth`. */
+  limits?: Partial<Limits & StampLimits>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export interface StampReport {
+  /** The pages, as `open()` counts them (`pageCount`); a page object reached through two `/Kids` counts twice, and a stream listed among `/Kids` (no page, not stamped) counts too. */
+  pages: number;
+  /** The lines the text was broken into (at most 3). */
+  lines: number;
+  /** Whether the text was cut with "…" to fit. */
+  truncated: boolean;
+  /** The characters drawn as "?", each once. */
+  replaced: string[];
+  /** Whether the file needed repair to be read (its last cross-reference section was sound: it took an ordinary update). */
+  repaired: boolean;
+  encrypted: boolean;
+  signed: boolean;
+  certifiedNoChanges: boolean;
+  activeContent: ActiveKind[];
+  pdfaClaim: boolean;
+}
+
+export interface StampResult {
+  bytes: Uint8Array;
+  report: StampReport;
+}
+
+/** The limits of `imageToPdf`. */
+export interface ImageLimits {
+  /** The input's length in bytes. Default 50 000 000. */
+  maxBytes: number;
+  /** Width times height in pixels. Default 100 000 000. */
+  maxPixels: number;
+  /** Width in pixels. Default 20 000. */
+  maxWidth: number;
+  /** Height in pixels. Default 20 000. */
+  maxHeight: number;
+  /** Bytes a PNG decodes to (its filtered rows), checked before any is decoded. Default 400 000 000. */
+  maxDecodedBytes: number;
+  /** Time for the whole call, in milliseconds. Default 30 000. */
+  timeoutMs: number;
+}
+
+export interface ImageToPdfOptions {
+  /** The page: `'A4'` (595.28 by 841.89 points, portrait), or `[width, height]` in points, each 72 to 14 400. Default `'A4'`. */
+  page?: 'A4' | [number, number];
+  /** Points left free at each edge of the page, 0 to 144; twice it must be less than the page's width and height. Default 36. */
+  margin?: number;
+  limits?: Partial<ImageLimits>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}

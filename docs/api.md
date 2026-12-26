@@ -1,13 +1,17 @@
 # API reference
 
 ```ts
-import { open, inspect, readPageImage, merge, createMerger, defaultLimits, defaultMergeLimits, PdfToolsError } from '@inkvero/pdf-tools';
+import {
+  open, inspect, readPageImage, merge, createMerger, stamp, imageToPdf, defaultLimits, defaultMergeLimits, defaultStampLimits,
+  defaultImageLimits, PdfToolsError,
+} from '@inkvero/pdf-tools';
 import type {
   PdfDoc, Inspection, Metadata, EInvoiceClaim, EmbeddedFiles, EmbeddedFile, XmlCheck, OpenOptions, Limits,
   ActiveKind, ActiveCounts, PageSize, InfoField, PdfToolsErrorCode, PdfToolsErrorDetails,
   PageImage, PageImageOptions, PageImageRefusal, PageImageDetail, PageImageMaskFilter,
   MergeOptions, MergeResult, MergeReport, MergeInputReport, MergeDrop, MergeDropKind, MergeDropReason, MergeClaim,
-  MergePdfaReason, MergeLimits, Merger,
+  MergePdfaReason, MergeLimits, Merger, StampOptions, StampResult, StampReport, StampLimits, StampPosition, ImageLimits,
+  ImageToPdfOptions,
 } from '@inkvero/pdf-tools';
 ```
 
@@ -536,6 +540,447 @@ interface Merger {
 
 `merge(inputs, options)` with two inputs or more gives the bytes, the claim and the report of a merger given the same
 inputs in order and finished.
+
+## `stamp(bytes, options): Promise<StampResult>`
+
+Draws a short text (one to three lines) on every page and returns the file with an incremental update after its own
+bytes. The original bytes are kept as they are, so an earlier revision, a signed one included, can still be read
+and checked.
+
+**What the stamp is, and is not.** The stamp is a visible note on every page, for example of who received or opened
+the copy and when. It is not a security control: whoever holds the file can also crop the page or photograph it, and
+the original file can always be taken back from the stamped one, since the stamp only appends. The checks below hold
+every page to forms that PDF readers draw alike, and real files are checked to show the stamp, readable and in place,
+with nothing else on the page changed, in four readers: pdf.js, poppler, MuPDF, and PDFium as Chromium's built-in
+viewer uses it. A file built to make readers disagree may still show the stamp differently in one of them, or not at
+all; the kinds known today are listed under **What is not blocked** below.
+
+```ts
+import { stamp } from '@inkvero/pdf-tools';
+
+const { bytes, report } = await stamp(pdf, { text: 'Received 2026-12-22 · No. 4711', position: 'bottom-right' });
+if (report.signed) console.warn('the file was signed: readers will say it was changed after signing');
+```
+
+- `bytes`: as for `open`. It is copied first.
+- `options` (`StampOptions`, a plain object; an unknown key is `INVALID_ARGUMENT` with `details.path` naming it):
+  - `text: string`: 1 to 500 characters after it is put in NFC and soft hyphens (U+00AD) are removed, and not only
+    white space; DŽ (U+01C4) counts as two characters, since it is drawn as D and Ž. Otherwise `INVALID_ARGUMENT`
+    with `details.path` `'options.text'`. The text is one line as given: the stamp breaks it at spaces only, and a
+    tab, a line break or any other control character has no glyph (`MISSING_GLYPH`, or `?` with `'replace'`).
+  - `position?: StampPosition`: `'bottom-left'` (the default), `'bottom-center'`, `'bottom-right'`, `'top-left'`,
+    `'top-center'` or `'top-right'`, on the page as a viewer shows it.
+  - `size?: number`: the font size in points, 4 to 24; default 7.
+  - `color?: [number, number, number]`: RGB, each 0 to 1; default `[0.35, 0.35, 0.35]`.
+  - `margin?: number`: points from the edges of the visible page, 0 to 144. Without it the stamp keeps 12 points
+    from the top or bottom edge and 24 from the sides; with it, the given margin at every edge.
+  - `missingGlyph?: 'refuse' | 'replace'`: what happens to a character the stamp's font has no glyph for.
+    `'refuse'` (the default) rejects with `MISSING_GLYPH` and `details.codePoint`; `'replace'` draws `?` in its place
+    and lists the character in `report.replaced`.
+  - `limits?: Partial<Limits & StampLimits>`, `signal?: AbortSignal`, `timeoutMs?: number`: as for `open`, with the
+    defaults of [`defaultStampLimits`](#stamplimits-and-defaultstamplimits).
+
+A value out of range or of the wrong type is `INVALID_ARGUMENT` with `details.path` naming the option, for example
+`'options.size'` or `'options.color'`.
+
+**Which files.** The file is read as `open` reads it, under the stamp's limits: repaired files included where an
+update can be written that every reader reads alike (see **What is written**), and encrypted files that open without
+a password (an owner password only). An encrypted file that needs a password is
+`ENCRYPTED`; there is no password option. Every page the page tree holds is stamped, also a page written directly in
+its parent's `/Kids` (it is stamped through a new version of that parent, which must itself be an object: otherwise
+`DAMAGED`, see below) and a page without a usable media box (it is given the 612 by 792 point box readers use for
+it; beside a usable `/CropBox`, where readers do not agree on its size, the page is `DAMAGED`, see below).
+
+**What is written.** For each page, a new version of the page object, with every key it has or inherits kept, except:
+
+- `/Contents` becomes the page's own contents, wrapped in `q` and `Q`, followed by the stamp. A page without
+  `/Contents` (absent, or `null`) gets the stamp alone; a page whose `/Contents` is an empty array keeps it and is
+  wrapped as any other. A page whose `/Contents`, or an entry of its array, leads to no stream is `DAMAGED` (see the
+  reasons below). The wrapping keeps the stamp independent of the state the page's own
+  content leaves behind: a page whose content ends with more `Q` than it has `q` before them gets that many more `q`
+  before it, and a page whose content leaves `q` open gets that many more `Q` after it, up to 1,024 either way. A
+  text object or a marked-content sequence (`BMC`, `BDC`) the content leaves open is ended after it (`ET`, `EMC`), so
+  that no optional content group the page left open can hide the stamp. A page that needs more, and a page whose
+  content ends inside a string, an array or a dictionary, is `DAMAGED`.
+- **A page whose own content streams hold an inline image is `DAMAGED`**, with the reason `'page contents with an
+  inline image'` and `details.page`. Readers end an inline image's data by rules of their own (the length its width
+  and height give, the filter's end mark, the first `EI` with or without white space after it, a look ahead at what
+  follows), so the `q` and `Q` after it can be counted differently and no wrapping is right for all of them. A
+  reader starts an inline image only at the word `BI`, and pdf.js reads one inside an array or a dictionary too and
+  splits longer words such as `qBI`, so the page is refused wherever its content streams hold the bytes `BI` in a
+  word or a name, at any depth of arrays and dictionaries, outside strings, hex strings and comments (a `B` at the end
+  of one stream and an `I` at the start of the next count too). `BI` inside a string, a hex string or a comment is
+  stamped. An inline image inside a form, a pattern or a Type 3 glyph is refused by the next rule; inside an
+  annotation appearance it is stamped.
+- **Only contents that every reader reads alike are wrapped.** The wrapping counts the page's `q` and `Q` as readers
+  count them, and readers split some contents into operators differently (pdf.js, poppler and MuPDF each have their
+  own rules), so a page is stamped only when its contents are of a form they all read alike; any other page is
+  `DAMAGED`, with the reason `'page contents that readers read differently'`. The accepted form:
+  - each word outside arrays and dictionaries is one word to every reader: a number of the plain form (digits with
+    at most one point, after at most one sign; not one with an exponent, such as `1e5`), or a word of at most 128
+    bytes that pdf.js does not split. Words are separated by white space as PDF defines it (space, tab, line feed,
+    form feed, carriage return, NUL) or by a delimiter; a vertical tab is none of these, so a word with one in it,
+    such as `q` vertical tab `Q`, is a word readers split differently. pdf.js
+    ends a word where the text so far is an operator and the next byte would make none, so `qq` is `q` and `q` to
+    it and one unknown word to the others; a number written against letters (`1q`) is split by pdf.js and poppler
+    and not by MuPDF;
+  - no `)` outside a string (pdf.js stops reading the page there);
+  - no comment, string, hex string or word left open at the end of a content stream that is not the
+    last (readers that join the streams read on into the next, readers that put an end of line between them do not);
+  - each content stream's `/Length` is the length of its data (pdf.js and MuPDF end the data at `endstream`,
+    poppler reads the bytes `/Length` gives, and on into what follows).
+- **Forms, patterns and glyphs the page can draw are held to the same rules.** Every form XObject, tiling pattern,
+  Type 3 glyph procedure (of a font in `/Font` or set by a graphics state's `/Font`) and soft-mask group reachable
+  from the page's resources, at any depth, by the ways readers are known to reach it (two more ways that pdf.js has
+  are listed under **What is not blocked**), is read on its own
+  and must be of the accepted form above, must never restore more graphics states than it has saved (a reader may
+  then undo the page's own save, and the stamp's, at the point where it is drawn), and must not leave a text object
+  or a marked-content sequence open; it may leave up to 1,024 saved states open. Otherwise the page is `DAMAGED`
+  (`'a form, pattern or glyph that readers draw differently'`). Each such stream is read once in the call, however
+  many pages reach it. A page that reaches more than 10,000 of them, or resources nested deeper than 32, is refused
+  with `LIMIT_EXCEEDED` (`maxReachedStreams`, `maxResourceDepth`; see
+  [`StampLimits`](#stamplimits-and-defaultstamplimits)). Annotation appearances are not read: a reader draws each in
+  a state of its own after the page. The readers meant here, and the ones real files are checked in, are four: pdf.js,
+  poppler, MuPDF, and PDFium as Chromium's built-in viewer uses it. A real file that loses the stamp in one of them,
+  or shows it out of place, is treated as a bug of this library: please report it.
+- `/Resources` becomes a new dictionary: the resources in force, copied, with the stamp's font added to `/Font` under
+  a name the page does not use (`/IvStamp`, or `/IvStamp1`, `/IvStamp2` … when that is taken); for the stamp's own
+  colour space (see **Colour** below) it is added to `/ColorSpace` the same way. Resources, or their `/Font`, that
+  readers read differently are `DAMAGED`, with the reason `'page resources that readers read differently'`: a stream
+  where a dictionary belongs (for example an object whose dictionary is not closed and runs on into the next object,
+  which this reading then takes as a stream), or an object whose syntax readers read differently (a key that is not
+  a name, a stray byte). Copied as this reading reads them, such resources would show the page as some readers never
+  showed it.
+- An inherited `/MediaBox`, `/CropBox` or `/Rotate` is written on the page itself.
+- A number that the copied values held written as a real is written as a real again, a whole one with `.0`
+  (`/F 2.0` in a direct annotation, `/LC 1.0` in a direct graphics state, the high value of an `/Indexed` colour
+  space, a box such as `[0 0 595.0 842]`): some readers read a key that wants an integer as absent when its value is
+  a real, and writing `2` for `2.0` would change how they show the page. A `/Rotate` written as a real is refused
+  (see the errors below).
+- A stream listed among a node's `/Kids` (an image, say) is not a page to any reader: it is left as it is, and gets
+  no stamp. `open()` counts it as a page, so it is counted in `report.pages`, in `details.page` and against
+  `maxPages` all the same.
+
+Nothing else in the file is changed. The update's cross-reference section is of the kind of the file's last one
+(table or stream). The new objects take the first numbers above the highest number the file defines that no object
+or trailer of the file refers to, so that a reference to an object the file lacks still leads to none, and the numbers stay near the
+file's own (some readers ignore object numbers far above a file's length). The trailer's `/Size` does not move them,
+as some producers write it far above the objects; a number that has only a cross-reference entry, with no object and
+no reference, may be taken, since the update's entry is the later one. The update's `/Size` is the larger of the old
+one and one past the last new number. When the numbers left free would lie more than `maxObjects` above that highest
+number, or past 8,388,607, the largest object number readers accept, or when the old `/Size` is above 8,388,608, the
+stamp is `LIMIT_EXCEEDED` (`maxObjects`).
+
+Which update a file takes:
+
+- **After a sound last cross-reference section, an ordinary update** with `/Prev`: the last `startxref` and every
+  `/Prev` lead exactly to sections that are read as they are written (a section they do not lead to, such as that of a version written over, does not count), every in-use entry leads to the header of its
+  object under its generation (and every compressed one to its object stream), and the newest trailer names the
+  catalog. This holds also when reading the file repaired something else, such as a stream whose `/Length` is not
+  the length of its data, an object that cannot be parsed, or bytes between objects: those are left where they are,
+  and each reader reads them as it read the original. Four forms some producers write are read alike by every
+  reader and count as sound here, and only these: spaces before the end of line of a table's subsection header
+  (`0 437 `); the `xref` keyword after white space on its line (`endobj xref`) where `startxref` or `/Prev` leads to
+  it; an in-use entry that leads to one end of line (CR, LF or CR LF, nothing more) directly before the header of its
+  own object under its generation, the object the file gives for that number; and an in-use entry that leads to no object header, when its object number has no object in the file and
+  nothing in the file refers to it (in a file without object streams, whose every reference the reading has read).
+- **Every other file is `DAMAGED`**, `'a file that readers repair differently'`: a file without a sound last section
+  (no `startxref`, a section cut off or unreadable, a `/Prev` loop, a broken `/Root`, entries that lead elsewhere or
+  give their object another generation, and so on). The file is never written again whole.
+  Readers repair such a file each in its own way, and no update would show each of them the page as it showed the
+  original.
+
+`report.repaired` says whether reading the file needed repair (its last section was sound all the same). In an encrypted file the new strings and streams are encrypted
+with the file's own key and method, and the permissions stay as the file states them. The same input and options give
+the same bytes with the same version of the library: no date, producer or random identifier is written.
+
+**The font.** The text is drawn with a subset of Inter Regular (SIL Open Font License 1.1, see `NOTICE`) that ships
+with the package and covers these code points: U+0020 to U+007E (Basic Latin without the controls), U+00A0 to U+00FF
+except U+00AD (Latin-1; a soft hyphen is removed before drawing), U+0100 to U+017F except U+0149 `ŉ` (Latin
+Extended-A), U+01C5 to U+01CC (the digraphs Dž to nj), U+1E9E `ẞ`, and `– — ‘ ’ ‚ “ ” „ … €`. That covers German,
+English, Turkish and Bosnian, among others; any other character is `MISSING_GLYPH` (or `?`). Each file gets a subset with the glyphs it uses, embedded with a `ToUnicode` map, so the stamp's text can be
+selected, searched and extracted. The text is put in NFC first; DŽ (U+01C4) is drawn as D and Ž. No font is ever read
+from the file or from the system.
+
+**Placing the text.** The stamp is placed in the visible area of the page (the crop box, clipped to the media box)
+and turned so that it reads upright for every `/Rotate`. Sizes and margins are points as the page is shown, also on
+a page with a `/UserUnit`.
+
+- **Lines.** The text is broken at spaces into at most 3 lines, each no wider than the page between the side
+  margins. The baselines of two lines are exactly 1.2 × the font size apart. Lines grow away from the edge: at the
+  bottom the last line's baseline sits on the margin and further lines go up the page; at the top the first line's
+  ascent touches the margin and further lines go down. (With a bottom margin smaller than the descent, under about
+  1.7 points at 7 points, the baseline sits at the descent instead, so that nothing reaches below the page.) So a stamp of `n` lines at size `s` takes
+  `s × (A + D) + 1.2 × s × (n − 1)` points, where `A` and `D` are the font's ascent and descent per point of size
+  (A = 0.969, D = 0.241): a two-line stamp at the default 7 points takes 16.87
+  points. At the bottom the last line's descent may reach below the margin, but never below the page.
+- **Shrinking.** When the text does not fit in 3 lines at `size`, the size is lowered in steps of 0.25 point from
+  `size`, and last to 4 points, to the largest size at which the whole text fits broken at spaces. When it does not
+  fit even at 4 points, words are broken too at 4 points. If the text then fits, it is drawn whole: a broken word is
+  not a cut, and `report.truncated` stays `false`. Only when even that needs more lines than there is room for is the
+  text cut, the last line that fits ending with `…`, and `report.truncated` is then `true`. The size used is not
+  reported.
+- **Small pages.** A page narrower than its two side margins is used to its full width; a page too short for one
+  line at 4 points between its top and bottom margins is used to its full height.
+- **Colour.** The colour is given as RGB. When the file has a PDF/A output intent (the first entry of
+  `/OutputIntents` whose `/S` is `/GTS_PDFA1`, whether or not the file claims PDF/A) whose profile is grey or CMYK
+  (`/N` 1 or 4), the stamp is drawn in that space instead, so that a claim stays true: grey as
+  `0.299 R + 0.587 G + 0.114 B`, CMYK with `K = 1 − max(R, G, B)`. The default grey is then `0.35` grey or
+  `0 0 0 0.65` CMYK. With an RGB profile (`/N` 3), or a profile whose `/N` is missing or another number, the colour
+  is `/DeviceRGB`. A file that claims PDF/A but has no PDF/A output intent may use no device colour, so there the
+  stamp is drawn in its own colour space, with the values as given: `/ICCBased` with a grey profile when R, G and B are equal,
+  as for the default grey, and with an RGB profile otherwise. The same holds on a page whose resources give a default
+  colour space (`/DefaultGray`, `/DefaultRGB` or `/DefaultCMYK`) for the device space the stamp would use, so that
+  the page's default does not change the stamp's colour; pages without one keep the device colour. Every other file
+  gets the colour in `/DeviceRGB`.
+- **The own colour space.** The profiles are written by the library itself, not taken from a file: ICC version 2.1
+  display profiles standing for sRGB (D50 white, sRGB's curve sampled at 256 points; the RGB one with sRGB's
+  primaries), 860 bytes for grey and 976 bytes for RGB. A file gets one of them at most, as one stream that every
+  page drawing in it shares, named on each such page in `/ColorSpace` under a name the page does not use.
+
+**What is not blocked, and is reported or documented instead:**
+
+- **Signed files.** The signed revision is not touched, so its signature still covers what it covered. Readers will
+  say that the document was changed after signing. `report.signed` says that the file had a signature.
+- **Certified files.** A file certified with "no changes allowed" (`/DocMDP` with `/P 1`) is stamped too;
+  `report.certifiedNoChanges` says so. Readers may then say that the certification no longer holds.
+- **Active content.** Scripts, forms, links and layers are kept as they are. `report.activeContent` lists the kinds
+  found, as `inspect` counts them.
+- **No background.** The stamp is drawn without a box behind it, over whatever is at that place on the page, and an
+  annotation drawn over that place (a form field, for example) can cover it. Where the page's own text lies under the stamp (a page
+  number near the edge, for example), a reader that orders the extracted text by position may interleave the two
+  or set part of the stamp on another line.
+- **Readers that stop early.** The stamp is drawn after the page's own content. A reader that stops reading a page
+  at an error in that content (an image it cannot decode, for example) does not reach the stamp on that page, as it
+  does not reach the rest of the page's own content.
+- **Files that readers show differently, and files built to make them disagree.** Such a file is stamped. The
+  readers may then differ from each other as they did before, and in one of them the stamp may be misplaced, cut
+  off, drawn more than once or not drawn at all, or the page may take another size. The kinds known today:
+  - page content with an operator some readers stop at: an unknown operator (one that every reader reads as one
+    word, see **What is written**), an operator with the wrong number of operands. A reader that stops there does
+    not reach the stamp, as above. A number written with an exponent and a vertical tab between words are not on
+    this list: they are of a form readers read differently, and refused as such (`DAMAGED`);
+  - a page tree of an irregular shape: a kid that is not a dictionary, a page written directly in `/Kids`, a
+    `/Count` larger than the pages found, a root of the tree typed `/Page`, a node typed neither `/Pages` nor
+    `/Page`, a second page written inside `/Kids`;
+  - a box that readers take differently: a `/MediaBox` of the wrong form or `null` on the page over a usable one
+    above, a `/CropBox` that is `null` on the page over one above, a `/MediaBox` or `/CropBox` without width, numbers
+    beyond 32 bits, a `/MediaBox` or `/CropBox` of more than four numbers (MuPDF uses the first four, the others
+    take the box as unusable). The stamp is placed by the box this library reads, and a page without a usable media
+    box is given 612 by 792 points, so a reader that sized or cropped the page otherwise may show the page at another
+    size after stamping, or the stamp outside what it shows of the page;
+  - a Type 0 font whose descendant font is a Type 3 font: pdf.js draws its characters with the glyph procedures and
+    resources of the Type 0 font, the other readers do not, and the checks above do not read them. A glyph there that
+    restores more graphics states than it saves can change the stamp and the rest of the page in pdf.js;
+  - resources on a node above the page: pdf.js adds every entry of the `/Resources` of the nodes above the page to
+    the page's own, the other readers use only the nearest `/Resources`. A form that only a node further up names,
+    and that the page draws, is not checked, and can change the stamp in pdf.js;
+  - a `/Resources` of `null` on a node between the page and a node with resources: pdf.js stops at the `null`, the
+    other readers look past it. The stamped page has the resources in force written on it, so pdf.js then draws
+    what the page names from them, which it did not draw before;
+  - page content that restores more graphics states than it saves (a `Q` with no `q` open): pdf.js and poppler
+    ignore such a `Q` and go on in the changed state, MuPDF obeys it and goes on in the state the page started
+    with. Stamped, the wrapping's extra `q` gives that `Q` a state to restore, so every reader then draws the page
+    as MuPDF does;
+  - a file that a reader cannot open, or a page it cannot draw: the stamp does not make it readable. A reader that
+    could not open the original cannot open the stamped file either, or opens it and still cannot draw the page; a
+    reader that drew nothing of a page (its contents rejected as a whole, for example) draws nothing of it after,
+    the stamp included, because the stamp is added to the same contents.
+
+  More kinds may be found on files built for the purpose; they are added to this list, not refused. A file as a
+  real producer writes it that loses the stamp, or shows it out of place, in pdf.js, poppler, MuPDF or PDFium is a
+  defect of this library: please report it.
+
+### The result
+
+`StampResult` is `{ bytes, report }`. `report` (`StampReport`):
+
+| Field | |
+| --- | --- |
+| `pages` | the pages, as `open()` counts them (`pageCount`): every page carries the stamp; a page object that the page tree reaches through two `/Kids` counts twice and is stamped once, so it shows the stamp once wherever it is shown; a stream listed among `/Kids` is counted too but is not a page and gets no stamp |
+| `lines` | the lines of the stamp, 1 to 3 (the most on any page, when pages of different sizes needed different breaks) |
+| `truncated` | whether the text was cut with `…` on some page |
+| `replaced` | the characters drawn as `?` (with `missingGlyph: 'replace'`), each once, in the order they first appear |
+| `repaired` | whether the file needed repair to be read (which update was written depends on what was repaired: see **What is written**) |
+| `encrypted` | whether the file is encrypted (it opened without a password) |
+| `signed` | whether the file has a signature: `/Perms`, or a signature field with a value reached from `/AcroForm /Fields` through `/Kids` (within `maxDepth`); a signature dictionary outside the field tree is not looked for |
+| `certifiedNoChanges` | whether the file is certified with no changes allowed (`/DocMDP`, `/P 1`) |
+| `activeContent` | the kinds of [`ActiveKind`](#inspection) the file holds, in the order of that type |
+| `pdfaClaim` | whether the file claims PDF/A. The stamp uses an embedded font and no transparency, and draws its colour as **Colour** above says: in the space of a grey or CMYK PDF/A output intent, or its own space where the file has no PDF/A output intent. A PDF/A output intent whose profile `/N` is missing or not 1, 3 or 4 gets `/DeviceRGB` |
+
+### `StampLimits` and `defaultStampLimits`
+
+`options.limits` of `stamp` takes the keys of [`Limits`](#limits-and-defaultlimits) (with `maxPages` 10 000 by default
+instead of 2 000), `maxAddedBytes`, `maxReachedStreams` and `maxResourceDepth`:
+
+| Limit | Default | What it bounds |
+| --- | --- | --- |
+| `maxAddedBytes` | 5 000 000 | The output is at most the input's length plus 1,024 bytes per page object stamped (a page object reached twice counts once) plus `maxAddedBytes`. Beyond that: `LIMIT_EXCEEDED` with `limit: 'maxAddedBytes'`, as soon as the writing passes it. |
+| `maxReachedStreams` | 10 000 | The distinct content streams (form XObjects, tiling patterns, Type 3 glyph procedures, soft-mask groups) one page may reach through its resources, at any depth; each is read to check it (see **What is written**). A stream shared by many pages counts on each page that reaches it, but is read once in the call. Beyond that: `LIMIT_EXCEEDED` with `limit: 'maxReachedStreams'`. |
+| `maxResourceDepth` | 32 | The levels of resources nested inside a page's own (a form's resources inside the page's are at level 1, a form inside that form's at level 2, and so on). Beyond that: `LIMIT_EXCEEDED` with `limit: 'maxResourceDepth'`. |
+
+`defaultStampLimits` is a frozen object with the defaults of both. The work runs in short steps, as for the other
+calls, and `timeoutMs` and `signal` bound the whole call. `timeoutMs` is 10,000 ms by default, as for `open`, also
+for a file of up to 10,000 pages: give a larger `timeoutMs` for files that large.
+
+### Errors of `stamp`
+
+Those of `open` (`NOT_PDF`, `DAMAGED`, `ENCRYPTED`, `UNSUPPORTED_SECURITY`, `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED`,
+`INVALID_ARGUMENT`), and:
+
+- `MISSING_GLYPH` with `details.codePoint`, for a character without a glyph when `missingGlyph` is `'refuse'`;
+- `DAMAGED`, beyond the reasons of reading the file that `open` gives, with `details.reason` from this closed list:
+  - **The page tree:**
+    - `'the page tree is missing'` (as for `open`) and `'a page tree without pages'`: there is nothing to stamp;
+    - `'a page that is neither an object nor in the /Kids of one'`: a page written directly in the `/Kids` of a node
+      that is itself not an object, or one that cannot be found in its parent's `/Kids`;
+    - the six reasons of a page tree that readers read differently, below, each with `details.page`.
+  - **The catalog:** `'the catalog is not an indirect object'`, for a catalog written directly in the trailer (the
+    update must write the catalog's object number).
+  - **Writing:**
+    - `'page contents that cannot be ended'`, `'page contents that leave more graphics states unbalanced than
+      can be wrapped'` and `'page contents that readers read differently'`, for a page the wrapping cannot hold (see
+      **What is written**);
+    - `'page contents with an inline image'`, with `details.page`, for a page whose own content streams hold an
+      inline image (`BI`); one inside an annotation appearance is stamped (see **What is written**);
+    - `'a form, pattern or glyph that readers draw differently'`, with `details.page`, for a page that reaches,
+      through its resources, a form, tiling pattern, Type 3 glyph or soft-mask group not of the accepted form, that
+      restores more graphics states than it saves, or that leaves a text object or marked content open (see **What
+      is written**);
+    - `'page resources that readers read differently'`, for a page whose resources or `/Font` would be copied as
+      only this reading reads them (see **What is written**);
+    - `'a file that readers repair differently'`, for a file that cannot take an ordinary update (see **What is
+      written**);
+    - `'a number that cannot be written'`, `'a stream inside another object'` and `'a word that is not a value'`,
+      for a value copied into the update (a page's keys and resources) that cannot be written as PDF.
+
+  These reasons are a closed list of fixed strings: a caller may compare `details.reason` with them for equality, and
+  changing one of them is a breaking change.
+- `DAMAGED` for a page tree that readers read differently, where no one new version of the page would be right for
+  all of them. `details.page` is the page at fault, counted from 1 as `open()` counts the pages (for the first
+  reason, the second place the page object is reached), and `details.reason` is one of this closed list:
+  - `'a page reached through two paths that give it different inherited attributes'`: one page object listed in
+    the `/Kids` of two nodes whose inherited `/MediaBox`, `/CropBox`, `/Rotate` or `/Resources` differ. With the
+    same inherited values along both paths, the page is stamped (and counts twice in `report.pages`).
+  - `'a page whose /Parent leads to other inherited attributes than the nodes that list it'`: following the
+    `/Parent` links up from the page finds a `/MediaBox`, `/CropBox`, `/Rotate` or `/Resources` that differs from
+    the one inherited through the nodes whose `/Kids` reach the page (a `/Parent` that names another node, one
+    written as a dictionary, a root of the tree with a `/Parent`). Readers that inherit through `/Parent` and
+    readers that inherit through `/Kids` show such a page differently. A key found along one path and absent along
+    the other counts as a different value: a page without `/Parent`, or whose `/Parent` leads to none of the values
+    the listing nodes give, is refused when they give one. A `/Parent` that is not the listing node but leads to the
+    same values, a key absent along both paths counting as the same, is not refused. A `/Parent` chain longer than
+    255 links is not followed further and the page is refused, when one of the four keys is not found within those
+    255 links: it is the length that refuses, not a difference, so equal values further up are refused too.
+  - `'a page whose /Resources is not a dictionary while a node above it has one'`: `/Resources` null, a number or
+    another value that is not a dictionary on the page, with a dictionary on a node above. Some readers take the
+    node's resources and some take none.
+  - `'a page that readers read differently'`: the page object, or a node above it that is an object of its own (for a
+    page written directly in `/Kids`, the node holding it), is of syntax readers read differently (a key that is not
+    a name, a stray byte), or sits in an object stream of such syntax. Written again as this reading reads it, the
+    page would show as some readers never showed it (MuPDF, for example, drops the whole dictionary). The same
+    reason is given for a page whose `/Contents`, or an entry of its `/Contents` array, is a reference to an object
+    the file does not define, a reference to `null`, or another value that is not a stream: readers differ on whether
+    they draw such a page (poppler draws none of it once a stream is added beside the entry).
+  - `'a page with a /CropBox but no usable /MediaBox'`: no `/MediaBox` of four numbers with an area on the page or
+    above it, and a usable `/CropBox` in force. Some readers draw such a page at the crop box and some at the default
+    612 by 792 points, and the default box written on the new version would bring in a crop box the others ignored.
+    Without a usable `/CropBox` the page is stamped at the default size.
+  - `'a page or page tree node without the /Type its place in the tree requires'`: a page listed in `/Kids` whose
+    `/Type` is not `/Page`, or a node between the root and a page whose `/Type` is not `/Pages` (a missing `/Type`
+    counts). Readers that go by `/Type` take such an entry for something else or skip it, so the pages they show
+    differ. The root of the page tree is not looked at.
+  - `'a page whose /Rotate is not an integer multiple of 90'`: the `/Rotate` in force (the page's own key, or else
+    the nearest node's above it) is not an integer written in digits that is a multiple of 90 within the signed
+    32-bit range (-2147483648 to 2147483647), directly or as an object of its own that holds only that integer:
+    `90.0`, `45`, `/R90`, `2147483700` are refused, and so are `null` and a reference to nothing, since a `/Rotate`
+    key that is present must say a rotation. Readers turn such a page each in its own way (poppler reads `90.0` as
+    no rotation where pdf.js and MuPDF turn the page; a value that is not a multiple of 90 is taken as 0 or rounded),
+    and the stamp, placed for one rotation, would land on another side of the page for some of them. A page with
+    no `/Rotate` key on it or on any node above it has no rotation, and a usable `/Rotate` on the page is in force
+    whatever a node above it holds. A number with an exponent or too long to
+    read alike is refused as syntax readers read differently (`'a page that readers read differently'`).
+- `LIMIT_EXCEEDED` with `details.limit` `'maxAddedBytes'`, `'maxReachedStreams'` or `'maxResourceDepth'`;
+- `LIMIT_EXCEEDED` with `details.limit` `'maxObjectValues'` for a page whose merged resources would pass
+  `maxObjectValues`: the new version of a page holds its resources and `/Font` copied into one object, so resources
+  spread over several objects, each within the limit, can pass it together. The stamp refuses such a page rather
+  than write an object that `open` would refuse to read under the same limits.
+
+## `imageToPdf(bytes, options?): Promise<Uint8Array>`
+
+Lays a JPEG or PNG image on one page and returns the PDF file.
+
+```ts
+import { imageToPdf, stamp } from '@inkvero/pdf-tools';
+
+const pdf = await imageToPdf(photo); // A4 portrait, 36-point margins
+const { bytes } = await stamp(pdf, { text: 'Received 2026-12-22', missingGlyph: 'replace' });
+```
+
+- `bytes`: a `Uint8Array` (a `Buffer` is one) holding the image. It is copied first.
+- `options` (`ImageToPdfOptions`, optional, a plain object; an unknown key is `INVALID_ARGUMENT`):
+  - `page?: 'A4' | [number, number]`: `'A4'` (595.28 by 841.89 points, portrait; the default), or width and height
+    in points, each 72 to 14 400.
+  - `margin?: number`: points left free at each edge of the page, 0 to 144; default 36. Twice the margin must be less
+    than the page's width and its height; otherwise `INVALID_ARGUMENT` with `details.path` `'options.margin'` (for
+    example a page of 72 by 72 points with the default margin).
+  - `limits?: Partial<ImageLimits>`, `signal?: AbortSignal`, `timeoutMs?: number`: see
+    [`ImageLimits`](#imagelimits-and-defaultimagelimits).
+
+**Layout.** The image is shown upright, as its EXIF orientation (1 to 8) says, at one point per pixel. When it is
+larger than the room inside the margins it is scaled down to fit, keeping its proportions; it is never scaled up. It
+is centred across the page, and its top edge is `margin` points below the top of the page.
+
+**The file.** `%PDF-1.7`, one page, the image as an XObject, a classic cross-reference table, no metadata, no date and
+no identifier: the same input and options give the same bytes with the same version of the library and of Node (an
+image that is decoded and written again is compressed with Node's `zlib`, whose output can differ between versions).
+
+**Accepted images.** The form is fixed; everything else is `IMAGE_INVALID`:
+
+- **JPEG**: baseline or progressive Huffman coding, 8 bits, 1, 3 or 4 components, one frame. Its markers are
+  checked and its coded data scanned to the end, then it is stored as it is (`/DCTDecode`), without being decoded, up
+  to its first end-of-image marker: anything after it (a second image of a multi-picture file, say) is left out.
+  An Adobe marker's colour transform and the inverted CMYK of Adobe files are honoured. The EXIF orientation is
+  read from the first image's tags only; a missing or unreadable EXIF block means orientation 1.
+- **PNG**: every colour type and bit depth PNG defines, interlaced or not, with a palette, a colour key (`tRNS`) or an
+  alpha channel. Every chunk's checksum is checked, an unknown critical chunk is refused, other ancillary chunks are
+  skipped, and anything after `IEND` is ignored. A grey, RGB or palette image without transparency and not
+  interlaced is stored with its data as it is (Flate with the PNG predictors), after the data was inflated once and
+  checked; a colour key becomes a `/Mask`. An image with alpha, a palette with `tRNS`, or an interlaced image is
+  decoded and written again with Flate, the alpha as a soft mask. The orientation is read from an `eXIf` chunk. An
+  animated PNG is drawn as its default image. Colour chunks (`gAMA`, `cHRM`, `iCCP`, `sRGB`) and `pHYs` are skipped
+  with the other ancillary chunks: the samples are drawn as device grey or RGB, so an image that relies on its gamma or
+  its ICC profile can look different from how an image viewer shows it.
+
+### `ImageLimits` and `defaultImageLimits`
+
+| Limit | Default | What it bounds |
+| --- | --- | --- |
+| `maxBytes` | 50 000 000 | the input's length, checked before anything is read |
+| `maxPixels` | 100 000 000 | width × height |
+| `maxWidth` | 20 000 | width in pixels |
+| `maxHeight` | 20 000 | height in pixels |
+| `maxDecodedBytes` | 400 000 000 | the bytes a PNG's data decodes to (its filtered rows, all passes of an interlaced image), checked before any of it is decoded; inflating stops as soon as it runs past |
+| `timeoutMs` | 30 000 | time for the whole call, in milliseconds |
+
+The sizes are checked as soon as the image's header is read. Past a limit: `LIMIT_EXCEEDED` with `details.limit`
+naming it. `defaultImageLimits` is a frozen object with these values.
+
+### Errors of `imageToPdf`
+
+`IMAGE_INVALID` with `details.reason`:
+
+| `reason` | |
+| --- | --- |
+| `format` | neither a JPEG nor a PNG |
+| `jpeg-markers` | the JPEG's structure is broken, or it has a second frame header, or a frame header after a scan |
+| `jpeg-kind` | a JPEG outside the accepted kinds (extended sequential, arithmetic coding, 12 bits, lossless, hierarchical, 2 components) |
+| `png-chunks` | the PNG's chunks are broken or out of order, or one is unknown and critical |
+| `png-crc` | a chunk's checksum is wrong |
+| `png-kind` | a colour type and bit depth PNG does not define, or an unknown method |
+| `png-data` | the image data does not decode to the rows the header announces |
+
+and `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED` and `INVALID_ARGUMENT` as for the other calls.
 
 ## `PdfDoc`
 
@@ -1086,7 +1531,7 @@ not compared; they see what `inspect().active.embeddedFile` counts, which `compl
 | --- | --- | --- |
 | `maxBytes` | 20 000 000 | size of the input, checked before anything is parsed |
 | `maxPages` | 2 000 | pages |
-| `maxObjects` | 250 000 | object definitions read (every revision, every object stream, hidden ones, and each copy of an object-stream member filed under another number); separately, cross-reference entries in all sections together, nodes of the page tree, `obj` keywords looked at while scanning for object headers, and ends of stream data the scan keeps (every `endstream`, and `endsteam` or `endstrea` before SP, HT, CR or LF, the three in one count), each anywhere in the file, also in comments, strings and stream data, so that what the scan does and keeps for them is bounded. The keywords and ends are counted first: a file with more of them than the limit is refused with `LIMIT_EXCEEDED` whatever else is wrong with it (an encrypted file is not `ENCRYPTED` then, a damaged one not `DAMAGED`) |
+| `maxObjects` | 250 000 | object definitions read (every revision, every object stream, hidden ones, and each copy of an object-stream member filed under another number); separately, cross-reference entries in all sections together, nodes of the page tree, `obj` keywords looked at while scanning for object headers, and ends of stream data the scan keeps (every `endstream`, and `endsteam` or `endstrea` before SP, HT, CR or LF, the three in one count), each anywhere in the file, also in comments, strings and stream data, so that what the scan does and keeps for them is bounded. For `stamp()`, also how far above the file's own highest object number the stamp's new objects may be numbered (see **What is written**). The keywords and ends are counted first: a file with more of them than the limit is refused with `LIMIT_EXCEEDED` whatever else is wrong with it (an encrypted file is not `ENCRYPTED` then, a damaged one not `DAMAGED`) |
 | `maxValues` | 2 000 000 | values parsed, all objects together |
 | `maxObjectValues` | 100 000 | values in one object (each object of an object stream counts on its own) |
 | `maxSections` | 10 000 | cross-reference sections (tables and streams, also those found only through an offset); separately, each of the keywords `xref`, `trailer` and `startxref` the scan keeps (after the start of data, whitespace or a delimiter, and before the end of data, whitespace or a delimiter; anywhere in the file, also in comments, strings, names and stream data), each in a count of its own. These are counted before the sections, after the `obj` keywords and the ends of stream data: a file with more of one of them than the limit is refused with `LIMIT_EXCEEDED` whatever else is wrong with it. When several counts are over, the first in that order names the limit |
@@ -1109,15 +1554,17 @@ class PdfToolsError extends Error {
 | `code` | `details` |
 | --- | --- |
 | `NOT_PDF` | |
-| `DAMAGED` | `reason` (fixed words), sometimes `offset`; from `open` and `inspect`, `truncated: true` when the file does not end where a PDF ends (as `structure.truncated`): it was likely cut off. A hint, not a proof. The key is absent otherwise, never `false` |
+| `DAMAGED` | `reason` (fixed words), sometimes `offset`; from `open` and `inspect`, `truncated: true` when the file does not end where a PDF ends (as `structure.truncated`): it was likely cut off. A hint, not a proof. The key is absent otherwise, never `false`; from `stamp`, for a page tree readers read differently, a page whose contents hold an inline image, or a form, pattern or glyph that readers draw differently, `page` |
 | `ENCRYPTED` | `revision` |
 | `WRONG_PASSWORD` | `revision` |
 | `UNSUPPORTED_SECURITY` | `reason`: `'certificate'`, `'handler'`, `'revision'` or `'method'`; `revision` when known |
-| `LIMIT_EXCEEDED` | `limit` (the name of the limit), `value` (the limit in force) |
+| `LIMIT_EXCEEDED` | `limit` (the name of the limit: a key of `Limits`, `MergeLimits`, `StampLimits` or `ImageLimits`, for example `'maxAddedBytes'` or `'maxPixels'`), `value` (the limit in force) |
 | `TIMEOUT` | `limit: 'timeoutMs'`, `value` |
 | `ABORTED` | |
 | `INVALID_ARGUMENT` | `path`, for example `'options.limits.maxPages'` |
 | `NOT_MERGEABLE` | `reason` (fixed words, see [`merge`](#errors-of-merge)), `input`, sometimes `key` |
+| `MISSING_GLYPH` | `codePoint`: the first character of the stamp text that the stamp's font has no glyph for. The text is first put in NFC, soft hyphens (U+00AD) are removed, and DŽ (U+01C4) is drawn as D and Ž, so text extracted from the stamp gives those two letters. |
+| `IMAGE_INVALID` | `reason`: `'format'`, `'jpeg-markers'`, `'jpeg-kind'`, `'png-chunks'`, `'png-crc'`, `'png-kind'` or `'png-data'` (see [`imageToPdf`](#errors-of-imagetopdf)) |
 | `INTERNAL` | `reason`: the class name of the error that was caught |
 
 Errors of `merge` about one input also have `input`, the input counted from 0.

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { limitError, PdfToolsError } from './errors.ts';
-import type { Limits, MergeLimits } from './types.ts';
+import { stampText } from './font/font.ts';
+import type { ImageLimits, Limits, MergeLimits, StampLimits, StampPosition } from './types.ts';
 
 export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({
   maxBytes: 20_000_000,
@@ -298,4 +299,126 @@ export function readMergeArguments(inputs: unknown, options: unknown): MergeSnap
     if (kind !== 'Uint8Array') throw invalid(`inputs[${i}]`, 'must be a Uint8Array');
   });
   return { inputs: list as Uint8Array[], limits, merge, padToEven, pdfa, signal, timeoutMs };
+}
+
+// ---- stamp ----
+
+export const DEFAULT_STAMP_LIMITS: Readonly<Limits & StampLimits> = Object.freeze({ ...DEFAULT_LIMITS, maxPages: 10_000, maxAddedBytes: 5_000_000, maxReachedStreams: 10_000, maxResourceDepth: 32 });
+
+const STAMP_KEYS = ['text', 'position', 'size', 'color', 'margin', 'missingGlyph', 'limits', 'signal', 'timeoutMs'];
+const POSITIONS: readonly StampPosition[] = ['bottom-left', 'bottom-center', 'bottom-right', 'top-left', 'top-center', 'top-right'];
+/** The most characters (code points) a stamp text may have, after `stampText`. */
+export const MAX_STAMP_TEXT = 500;
+
+/** Everything `stamp` takes from its arguments, each read once. */
+export interface StampSnapshot {
+  bytes: Uint8Array;
+  limits: Limits & StampLimits;
+  signal: AbortSignal | undefined;
+  /** The text after `stampText` (NFC, soft hyphens removed). */
+  text: string;
+  position: StampPosition;
+  size: number;
+  color: readonly [number, number, number];
+  margin: number | undefined;
+  missingGlyph: 'refuse' | 'replace';
+}
+
+const numberIn = (path: string, v: unknown, least: number, most: number): number => {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < least || v > most) throw invalid(path, `must be a number from ${least} to ${most}`);
+  return v;
+};
+
+/** Reads and checks the arguments of `stamp`: the options first, then the input (copied). */
+export function readStampArguments(bytes: unknown, options: unknown): StampSnapshot {
+  const o = read('options', () => (isPlain(options) ? options : undefined));
+  if (o === undefined) throw invalid('options', 'must be a plain object with a text');
+  readOptions(o, STAMP_KEYS);
+  const raw = read('options.text', () => o.text);
+  if (typeof raw !== 'string') throw invalid('options.text', 'must be a string');
+  const text = stampText(raw);
+  // Code points, counted without iterating more than the cap allows.
+  let count = 0;
+  for (let i = 0; i < text.length && count <= MAX_STAMP_TEXT; i += text.codePointAt(i)! > 0xffff ? 2 : 1) count += 1;
+  if (count === 0 || count > MAX_STAMP_TEXT) throw invalid('options.text', `must have 1 to ${MAX_STAMP_TEXT} characters`);
+  if (text.trim() === '') throw invalid('options.text', 'must not be only white space');
+  const position = read('options.position', () => o.position) ?? 'bottom-left';
+  if (!POSITIONS.includes(position as StampPosition)) throw invalid('options.position', `must be one of ${POSITIONS.join(', ')}`);
+  const sizeIn = read('options.size', () => o.size);
+  const size = sizeIn === undefined ? 7 : numberIn('options.size', sizeIn, 4, 24);
+  const colorIn = read('options.color', () => {
+    const v = o.color;
+    return Array.isArray(v) ? Array.from(v as unknown[]) : v;
+  });
+  let color: readonly [number, number, number] = [0.35, 0.35, 0.35];
+  if (colorIn !== undefined) {
+    if (!Array.isArray(colorIn) || colorIn.length !== 3) throw invalid('options.color', 'must be an array of three numbers from 0 to 1');
+    color = Object.freeze(colorIn.map((c) => numberIn('options.color', c, 0, 1))) as unknown as readonly [number, number, number];
+  }
+  const marginIn = read('options.margin', () => o.margin);
+  const margin = marginIn === undefined ? undefined : numberIn('options.margin', marginIn, 0, 144);
+  const missing = read('options.missingGlyph', () => o.missingGlyph) ?? 'refuse';
+  if (missing !== 'refuse' && missing !== 'replace') throw invalid('options.missingGlyph', "must be 'refuse' or 'replace'");
+  const limits: Limits & StampLimits = { ...DEFAULT_STAMP_LIMITS };
+  readLimitValues(read('options.limits', () => o.limits), [DEFAULT_STAMP_LIMITS], (key, limit) => {
+    limits[key as keyof (Limits & StampLimits)] = limit;
+  });
+  const t = read('options.timeoutMs', () => o.timeoutMs);
+  if (t !== undefined && (typeof t !== 'number' || !Number.isSafeInteger(t) || t < 1)) throw invalid('options.timeoutMs', 'must be a whole number of at least 1');
+  if (t !== undefined) limits.timeoutMs = t;
+  const signal = readSignal(read('options.signal', () => o.signal));
+  return { bytes: copyBytes(bytes, limits.maxBytes), limits, signal, text, position: position as StampPosition, size, color, margin, missingGlyph: missing as 'refuse' | 'replace' };
+}
+
+// ---- imageToPdf ----
+
+export const DEFAULT_IMAGE_LIMITS: Readonly<ImageLimits> = Object.freeze({
+  maxBytes: 50_000_000,
+  maxPixels: 100_000_000,
+  maxWidth: 20_000,
+  maxHeight: 20_000,
+  maxDecodedBytes: 400_000_000,
+  timeoutMs: 30_000,
+});
+
+const IMAGE_KEYS = ['page', 'margin', 'limits', 'signal', 'timeoutMs'];
+/** A4 portrait in points, as other tools write it. */
+export const A4: readonly [number, number] = Object.freeze([595.28, 841.89]) as unknown as readonly [number, number];
+/** The margin of `imageToPdf` when none is given, in points. */
+export const DEFAULT_IMAGE_MARGIN = 36;
+
+/** Everything `imageToPdf` takes from its arguments, each read once. */
+export interface ImageSnapshot {
+  bytes: Uint8Array;
+  limits: ImageLimits;
+  signal: AbortSignal | undefined;
+  page: readonly [number, number];
+  margin: number;
+}
+
+/** Reads and checks the arguments of `imageToPdf`: the options first, then the input (copied). */
+export function readImageArguments(bytes: unknown, options: unknown): ImageSnapshot {
+  const o = readOptions(options, IMAGE_KEYS) ?? {};
+  const pageIn = read('options.page', () => {
+    const v = o.page;
+    return Array.isArray(v) ? Array.from(v as unknown[]) : v;
+  });
+  let page: readonly [number, number] = A4;
+  if (pageIn !== undefined && pageIn !== 'A4') {
+    if (!Array.isArray(pageIn) || pageIn.length !== 2) throw invalid('options.page', "must be 'A4' or [width, height] in points");
+    page = Object.freeze([numberIn('options.page[0]', pageIn[0], 72, 14_400), numberIn('options.page[1]', pageIn[1], 72, 14_400)]) as unknown as readonly [number, number];
+  }
+  const marginIn = read('options.margin', () => o.margin);
+  const margin = marginIn === undefined ? DEFAULT_IMAGE_MARGIN : numberIn('options.margin', marginIn, 0, 144);
+  // The margins must leave room on the page: twice the margin below both the width and the height.
+  if (2 * margin >= Math.min(page[0], page[1])) throw invalid('options.margin', 'must leave room on the page: twice the margin must be less than its width and its height');
+  const limits: ImageLimits = { ...DEFAULT_IMAGE_LIMITS };
+  readLimitValues(read('options.limits', () => o.limits), [DEFAULT_IMAGE_LIMITS], (key, limit) => {
+    limits[key as keyof ImageLimits] = limit;
+  });
+  const t = read('options.timeoutMs', () => o.timeoutMs);
+  if (t !== undefined && (typeof t !== 'number' || !Number.isSafeInteger(t) || t < 1)) throw invalid('options.timeoutMs', 'must be a whole number of at least 1');
+  if (t !== undefined) limits.timeoutMs = t;
+  const signal = readSignal(read('options.signal', () => o.signal));
+  return { bytes: copyBytes(bytes, limits.maxBytes), limits, signal, page, margin };
 }
