@@ -640,7 +640,9 @@ it; beside a usable `/CropBox`, where readers do not agree on its size, the page
   many pages reach it. A page that reaches more than 10,000 of them, or resources nested deeper than 32, is refused
   with `LIMIT_EXCEEDED` (`maxReachedStreams`, `maxResourceDepth`; see
   [`StampLimits`](#stamplimits-and-defaultstamplimits)). Annotation appearances are not read: a reader draws each in
-  a state of its own after the page.
+  a state of its own after the page. The readers meant here, and the ones real files are checked in, are four: pdf.js,
+  poppler, MuPDF, and PDFium as Chromium's built-in viewer uses it. A real file that loses the stamp in one of them,
+  or shows it out of place, is treated as a bug of this library: please report it.
 - `/Resources` becomes a new dictionary: the resources in force, copied, with the stamp's font added to `/Font` under
   a name the page does not use (`/IvStamp`, or `/IvStamp1`, `/IvStamp2` … when that is taken); for the stamp's own
   colour space (see **Colour** below) it is added to `/ColorSpace` the same way. Resources, or their `/Font`, that
