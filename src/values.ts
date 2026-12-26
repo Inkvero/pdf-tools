@@ -99,4 +99,31 @@ export class PdfDict {
 
 export type PdfValue = null | boolean | number | PdfName | PdfString | PdfRef | PdfKeyword | PdfValue[] | PdfDict;
 
+/**
+ * For an array read from a file: the indexes of its members that are numbers written in any form but a whole number
+ * in digits (as `PdfDict.reals` for a dictionary's keys). Kept beside the array, which is a plain one.
+ */
+const arrayReals = new WeakMap<readonly PdfValue[], number[]>();
+
+/** The indexes of `a`'s members written as reals (see `arrayReals`); undefined when there is none. */
+export const realsOf = (a: readonly PdfValue[]): readonly number[] | undefined => arrayReals.get(a);
+
+/** Notes that `a[index]` is a number written as a real. */
+export function markReal(a: readonly PdfValue[], index: number): void {
+  const r = arrayReals.get(a);
+  if (r) r.push(index);
+  else arrayReals.set(a, [index]);
+}
+
+/** `to`, a copy of `from` member for member or entry for entry, given `from`'s notes of numbers written as reals. */
+export function withReals<T extends PdfValue[] | PdfDict>(from: T, to: T): T {
+  if (from instanceof PdfDict) {
+    if (from.reals) (to as PdfDict).reals = from.reals;
+  } else {
+    const r = arrayReals.get(from);
+    if (r) arrayReals.set(to as PdfValue[], r);
+  }
+  return to;
+}
+
 export const isName = (v: PdfValue | undefined, name?: string): v is PdfName => v instanceof PdfName && (name === undefined || v.name === name);

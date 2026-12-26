@@ -345,7 +345,7 @@ function* checkContainer(w: Walk, unresolved: number): Generator<void, void, voi
   // An object held by an object stream that an update redefined or freed: readers no longer find it.
   if (!(yield* reader.objectStreamsInForce())) incomplete('object-stream-in-force');
   // An offset of the chain that points near its section, not at it: pypdf and others look elsewhere.
-  if (reader.chainOffsets) incomplete('xref-offset');
+  if (reader.chainOffsets || reader.xrefAfterSpace) incomplete('xref-offset');
   for (const t of reader.trailerDicts()) {
     // (A cross-reference stream's dictionary is a definition: checked with every other one below.)
     if (!t.stream) {

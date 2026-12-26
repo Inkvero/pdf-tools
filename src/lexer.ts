@@ -29,7 +29,7 @@
 import { commentEnd, firstAtLeast, isDigit, keywordAt, latin1, skipSpace, skipSpaceBounded, skipSpaceSteps, WINDOW } from './bytes.ts';
 import { gapForm, MAX_COMMENT, MAX_COMMENTS, MAX_GENERATION_DIGITS, MAX_NUMBER, MAX_OBJECT_DIGITS, MAX_SPACE, plainDigits, plainNumber } from './canonical.ts';
 import { limitError } from './errors.ts';
-import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
+import { markReal, PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue, withReals } from './values.ts';
 import type { Work } from './work.ts';
 
 /** The longest number token read in an object header. */
@@ -912,6 +912,12 @@ function gbkHeld(b: Uint8Array, from: number, to: number, held: number): number 
   return held;
 }
 
+/** `a` with the members at `reals` noted as numbers written as reals (see `markReal`): on the array the reader keeps, not on a reused list. */
+function withArrayReals(a: PdfValue[], reals: number[] | undefined): PdfValue[] {
+  if (reals) for (const i of reals) markReal(a, i);
+  return a;
+}
+
 /** The most items a reused list of the lexer keeps room for between two values (see Lexer.lists). */
 const KEPT_LIST = 4096;
 
@@ -919,6 +925,11 @@ const KEPT_LIST = 4096;
 export class Lexer {
   /** Whether a reference with a generation other than 0 was read (the description compares generations only then). */
   generations = false;
+  /**
+   * The object numbers of every reference read (the stamp numbers its objects around them). Each reference is a value
+   * counted against maxValues, so the set is bounded by that limit and filled within its time checks.
+   */
+  readonly references = new Set<number>();
   private bytes: Uint8Array;
   private readonly work: Work;
   private pos = 0;
@@ -938,6 +949,10 @@ export class Lexer {
    */
   private readonly lists: (PdfValue[] | undefined)[] = [];
   private readonly entryLists: ([string, PdfValue][] | undefined)[] = [];
+  /** The token of the number getObj returned last (see numberIsReal). */
+  private numberToken: Token | undefined;
+  /** The list of the array read at once whose member getObj is reading, set just before each member (see array). */
+  private atOnce: PdfValue[] | undefined;
   private objectValues = 0;
   private odd = false;
   /** Whether the value holds syntax pdf.js and qpdf read differently, so that it is read the qpdf way too. */
@@ -1563,8 +1578,10 @@ export class Lexer {
             return null;
           }
           if (gen !== 0) this.generations = true;
-          return new PdfRef(t.v, gen);
+          return this.reference(t.v, gen);
         }
+        // (Every number a value gets is returned here; see numberRead.)
+        this.numberRead(t);
         return t.v;
       case NAME:
         return new PdfName(t.v);
@@ -1580,7 +1597,11 @@ export class Lexer {
         return t.v;
       case CMD:
         if (t.v === '[') return this.array();
-        if (t.v === '<<') return this.dict();
+        if (t.v === '<<') {
+          // A dictionary's values are not members of the array that may be being read at once around it.
+          this.atOnce = undefined;
+          return this.dict();
+        }
         // A word where a value should be: readers skip it, take it as null, or give up on the object.
         this.irregular = true;
         // An R without its two numbers: outside the canonical form.
@@ -1594,9 +1615,15 @@ export class Lexer {
     try {
       // (Read at once, also past depth 64: a list grown here and copied at the close, so that the frame of this
       // recursion stays as small as it was and as deep a value is read.)
+      // (Nothing more in this frame, which every level of nesting stacks: the list is handed to getObj through
+      // `atOnce` before each member, numberRead notes on it a number written as a real, and closeAtOnce gives the
+      // copy with the notes.)
       const out: PdfValue[] = [];
-      while (!isCmd(this.buf1, ']') && this.buf1.k !== EOF) out.push(this.getObj());
-      return this.arrayEnd(out.slice());
+      while (!isCmd(this.buf1, ']') && this.buf1.k !== EOF) {
+        this.atOnce = out;
+        out.push(this.getObj());
+      }
+      return this.arrayEnd(this.closeAtOnce(out));
     } finally {
       this.depth -= 1;
     }
@@ -1607,6 +1634,35 @@ export class Lexer {
     const list = this.lists[this.depth] ?? [];
     this.lists[this.depth] = undefined;
     return list;
+  }
+
+  /** A reference getObj read, its object number noted in `references`. (A call of its own: see numberRead.) */
+  private reference(num: number, gen: number): PdfRef {
+    this.references.add(num);
+    return new PdfRef(num, gen);
+  }
+
+  /**
+   * Notes the token of a number getObj returns, from which an array notes its member as a real (see numberIsReal). An
+   * array read at once has handed its list over in `atOnce` just before this member, and nothing has read since: the
+   * note goes on it here. (A call of its own, so that getObj's frame, which every level of nesting read at once
+   * stacks, stays as it was.)
+   */
+  private numberRead(t: Token): void {
+    this.numberToken = t;
+    if (this.atOnce !== undefined && this.numberIsReal()) markReal(this.atOnce, this.atOnce.length);
+  }
+
+  /** The copy of an array read at once, with its notes of reals; `atOnce` let go. */
+  private closeAtOnce(out: PdfValue[]): PdfValue[] {
+    this.atOnce = undefined;
+    return withReals(out, out.slice());
+  }
+
+  /** Whether the number getObj gave last was not written as a whole number (see `markReal`). */
+  private numberIsReal(): boolean {
+    const t = this.numberToken;
+    return t !== undefined && (t.end - t.start > MAX_NUMBER || !wholeNumber(this.bytes, t.start, t.end));
   }
 
   /** An array whose elements are read: its `]` used up. */
@@ -1791,8 +1847,11 @@ export class Lexer {
     const list = this.takeList();
     try {
       let n = 0;
+      let reals: number[] | undefined;
       while (!isCmd(this.buf1, ']') && this.buf1.k !== EOF) {
-        list[n++] = this.opens() ? yield* this.getObjSteps() : this.getObj();
+        const value = this.opens() ? yield* this.getObjSteps() : this.getObj();
+        if (typeof value === 'number' && this.numberIsReal()) (reals ??= []).push(n);
+        list[n++] = value;
         // The value's last token read may have stopped in a keyword: it ends first (see wordSteps).
         if (this.word !== undefined) yield* this.wordSteps();
         else if (this.paced()) {
@@ -1800,7 +1859,7 @@ export class Lexer {
           yield;
         }
       }
-      return this.arrayEnd(list.slice(0, n));
+      return this.arrayEnd(withArrayReals(list.slice(0, n), reals));
     } finally {
       if (list.length <= KEPT_LIST) this.lists[this.depth] = list;
       this.depth -= 1;
@@ -2004,6 +2063,8 @@ export class Lexer {
     this.quick = quick;
     this.word = undefined;
     this.depth = 0;
+    // (An array read at once that a limit ended leaves its list here: not one of this value's.)
+    this.atOnce = undefined;
     this.objectValues = 0;
     this.odd = false;
     this.ambiguous = false;

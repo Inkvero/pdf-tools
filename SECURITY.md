@@ -54,7 +54,7 @@ the file it makes in memory, and changes none of its inputs.
 
 **Known limits.**
 
-- *It is not a renderer and not a validator.* It reads page contents only in `readPageImage`, within fixed caps, and never decodes images or fonts, so a malformed image or font made to attack a viewer's decoder is not found. It does not validate PDF/A or signatures.
+- *It is not a renderer and not a validator.* It reads page contents only in `readPageImage` and in `stamp()` (a page's own contents and the forms, patterns, Type 3 glyphs and soft masks they reach), within caps, and decodes no image or font in a document it reads (only the PNG images given to `imageToPdf` are decoded), so a malformed image or font made to attack a viewer's decoder is not found. It does not validate PDF/A or signatures.
 - *Embedded files are counted and described; only XML is looked into.* Their data is decoded to measure its size, and an XML file (declared `text/xml`, `application/xml` or `+xml`) is checked for well-formedness. Nothing else inside an embedded file is inspected: a PDF inside a PDF is not.
 - *The XML check promises well-formedness only.* It is a strict XML 1.0 check without a DTD, written for this library without dependencies, in one forward pass without recursion, linear in the size of the data in every loop (a search per attribute once made a tag with many attributes quadratic: the budget files now include it), and it yields and checks the time limit as it goes. A document with a DOCTYPE is never well-formed, so no entity is expanded (no XXE, no entity expansion bombs) and nothing is fetched. It does not validate against a schema, and it is this library's own reading of a stated subset of XML 1.0 (UTF-8 only, names in ASCII, namespaces checked on every element, limits on sizes and nesting), so a document outside it is not well-formed though parsers may read it, and a parser with limits of its own or a stricter grammar may refuse a document it accepts; whether the content is a valid invoice, or what it says, is not checked. It is never more lenient than saxes (without namespaces), against which a seeded differential test compares it, and the root name and namespace it reports are those saxes reports with namespaces; it is stricter by design for a DOCTYPE, XML 1.1, encodings other than UTF-8, names outside ASCII, namespace errors on any element, and namespace names outside printable ASCII, with a space, any of `<` `>` `"` `{` `}` `|` `\` `^`, a backquote or a bracket, a `%` not followed by two hex digits, a leading colon, a reference, or more than 2 048 bytes (no other address grammar is checked). On generated documents, none it called well-formed was refused by both lxml and expat; one of them alone may refuse such a document, for limits or grammars of its own.
 - *`complete` promises one reading, not a harmless file.* It says that the file is written in one form and that no reader shows an embedded file, a name or bytes the report lacks or reports differently; it says nothing about what the files contain, and nothing about pages, forms, the outline, other name trees, annotations other than file attachments, actions, fonts, page content, unrelated stream data or linearization data, which a reader may still warn about in a complete file. It is conservative: **encrypted files, files with bytes before `%PDF-`, attachments stored with filters other than Flate, files that embed an uncompressed PDF (its objects are found in the stream data), repaired files, and signed or incrementally updated files whose update rewrites anything the description reads (the `/Names` dictionary, the name tree, `/AF`, a file specification or a stream, or the catalog other than as below) report `complete: false`.** Some invoice toolkits write incremental updates as a matter of course: they save the document, then add the invoice with an update that rewrites only the catalog. That one form is allowed, and the report can be complete: at most 8 definitions of the catalog, the one in force listed by the cross-reference chain and last in the file, every older one a plain dictionary listed at its exact offset by an earlier section, under the same generation, without any `/Names` or `/AF` key, and with the same keys and equal values as the one in force apart from `/Names`, `/AF` and `/Metadata` (at most 4 096 values and 65 536 bytes of strings compared), in a file whose every cross-reference section is a table and whose trailer dictionaries have no `/XRefStm`. A reader that falls back to an older catalog finds no file there and the same `/Pages`, so it shows fewer files, never others. An update that adds, removes or changes any other key of the catalog (as a signature that adds `/AcroForm` does), an older catalog with `/Names` or `/AF`, and an update that rewrites any other object the description reads keep the report not complete. Readers that ignore the cross-reference chain and the name tree (for example a tool that lists every embedded file stream in the file) see what `inspect().active.embeddedFile` counts, which `complete` requires to match. The e-invoice declaration (`readMetadata().eInvoice`) is read from the XMP packet of the document in force, from its own bytes, only when the packet is in the subset of XML the check reads (UTF-8, names in ASCII, namespaces checked on every element, within its limits), and a claim is read only from packets of the usual XMP form; any other packet gives `null` (the form is described in `docs/api.md`, "The PDF/A claim"); it is what RDF gives the document (the properties of a top-level `rdf:Description` with `rdf:about=""`, in any of the packet's `rdf:RDF` elements; prefixes in scope, namespaces compared exactly); it is `null` when the packet does not say one thing for sure, and it is not part of `complete`. Checking embedded XML adds work to `open`, bounded by `maxInflateBytes` of decompressed data plus the uncompressed data in the file: up to about 95 MB of XML from a file of a few hundred kB (five XML files in 369 kB took about 2 s here, and 2.8 to 3.5 s with other heavy work running); a caller with a time limit tighter than that may see `TIMEOUT` on such a file where 0.1 did not.
@@ -235,6 +235,75 @@ narrow; everything else is refused. What it reads, what it refuses and what it w
   tests, not rendered and compared with its inputs; whether a merged file that claims PDF/A-2b conforms
   (nothing checks it at run time; the tests check it with veraPDF on generated inputs only); whether a content stream,
   font or image of an input is itself well formed.
+
+## `stamp`
+
+`stamp()` reads an untrusted file and writes an update to it. What it reads, what it writes and what it leaves to the
+caller:
+
+- **It reads the file as `open` reads it**, under the same `Limits` (with `maxPages` 10 000 by default), and walks
+  each page's content streams token by token, decoded as the reading decodes them and under its limits, only to
+  find where they end, how far their `q` and `Q` are out of balance, and which text object and marked-content
+  sequences they leave open (ended before the stamp, so that an optional content group cannot hide it). Content
+  that cannot be ended cleanly (inside a string, an array or a dictionary), that is out of balance by more than
+  1,024, that is not of a form every reader splits into the same operators (a word pdf.js splits, a number written
+  against letters, a `)` outside a string, a comment, string or word across a stream boundary), or that holds an
+  inline image (the bytes `BI` in a word or a name at any depth, outside strings, hex strings and comments: readers
+  end an inline image's data in different places, so where it ends is never decided), is `DAMAGED`: the stamp is
+  never placed where the page's own content could undo or hide its graphics state. Every form XObject, tiling
+  pattern, Type 3 glyph procedure (of a font in `/Font` or set by a graphics state) and soft-mask group the page's
+  resources reach, at any depth and in every role an object plays on the way (each object once a page in each role,
+  so a cycle ends and a mark in one role never hides another), is read on its own and held to the same form; it must also never restore more graphics
+  states than it saves (pdf.js lets such a stream undo the page's save and the stamp's) and not leave a text object
+  or marked content open. Otherwise the page is `DAMAGED`. Each such stream is read once in the call, under
+  `maxStreamBytes`, `maxInflateBytes` and the time limit, with a step at least every 64 KiB walked, 64 streams reached
+  and 1,024 resource entries looked at; more than `maxReachedStreams` (10,000) on a page, or resources nested deeper
+  than `maxResourceDepth` (32), is `LIMIT_EXCEEDED`. Inline images inside annotation appearances are stamped.
+  The page's resources are copied into its new version only when every reader reads them alike: resources or a
+  `/Font` that are a stream, or of syntax readers read differently, are `DAMAGED` too.
+- **The font is read only from the package.** The text is drawn with a subset of Inter made when the package is
+  built; a font of the file or of the system is never read, so no font parser sees hostile input. The text is the
+  caller's, at most 500 characters, put in NFC; a character outside the font is refused or drawn as `?`.
+- **It writes only new versions of the pages** (and of a page's parent, for a page written directly in `/Kids`), the
+  stamp's streams and its font: every other object, and every byte of the original, stays as it was. The update is
+  bounded before it is written: at most 1,024 bytes a page plus `maxAddedBytes` (default 5 MB). The writing stops with `LIMIT_EXCEEDED` as soon as it passes
+  that. Its new objects take the first numbers above the file's own that no object or trailer of the file refers to, so a
+  reference to a missing object never comes to lead to the stamp's, and a reference to a very high number neither
+  moves them nor makes the update grow.
+- **A damaged file is attached to, not rewritten, where that is safe.** A file whose last cross-reference section is
+  sound takes an ordinary update even if other parts needed repair, so each reader reads those parts as it read the
+  original. Four producer forms that every reader reads alike count as sound, and no other: spaces before the end
+  of line of a subsection header, `xref` after white space on its line, an in-use entry leading to one end of line
+  directly before its own object's header, and an in-use entry leading to no object
+  header for a number that has no object and no reference. A file is never written again whole: every other file
+  that readers repair each in its own way is `DAMAGED`.
+- **It does not take anything away.** Scripts, forms, links, layers and annotations are kept as they are, and
+  `report.activeContent` names the kinds of active content the file holds. A stamped file is no safer to open than
+  the original: check it with `inspect` as you would the original.
+- **Signatures are kept, not re-made.** The signed revision is not touched, so a signature still verifies for what
+  it covers; readers will say that the document was changed after signing. A certification with "no changes allowed"
+  is reported (`report.certifiedNoChanges`), not enforced: deciding whether to stamp such a file is the caller's.
+- **Encrypted files** that open without a password are stamped with their own key and method; their permissions are
+  kept as the file states them, and are not asked (`report.encrypted`).
+
+## `imageToPdf`
+
+`imageToPdf()` reads an untrusted JPEG or PNG and writes a new one-page file. The accepted form was fixed before any
+code, and everything outside it is `IMAGE_INVALID` with a fixed reason:
+
+- **JPEG** is never decoded. Its markers are walked by their lengths and its coded data scanned to the end of the
+  image; only baseline or progressive Huffman coding, 8 bits, 1, 3 or 4 components and one frame are accepted, and
+  the bytes are stored as they are. The EXIF block is read only for the orientation, from the first image's tags,
+  at most 256 entries; anything unreadable there means "upright".
+- **PNG** is read by PNG's own rules: the chunk order, every checksum, the colour type and bit depth pairs PNG
+  defines, no unknown critical chunk. The size the data decodes to is computed from the header and checked against
+  `maxDecodedBytes` before anything is inflated, and inflating stops as soon as it runs past. Image data passed
+  through is inflated and checked once first, so the file never holds data a PDF reader would decode otherwise than
+  PNG says. Only an interlaced image is held whole while it is decoded; every other path keeps two rows.
+- **Limits** (`ImageLimits`): 50 MB of input, 100 megapixels, 20 000 pixels a side, 400 MB of decoded PNG data and
+  30 s by default, the sizes checked as soon as the image header is read. The work runs in short steps, with the time
+  limit and the abort signal checked in every loop over rows and chunks.
+- **The output** holds the image, the page and nothing else: no metadata, no text from the input.
 
 ## Measured worst cases
 

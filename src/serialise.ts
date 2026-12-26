@@ -12,12 +12,17 @@
 // A reference is not written here: the caller is given it and writes it (or notes where it goes).
 
 import { damaged, PdfToolsError } from './errors.ts';
-import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, type PdfValue } from './values.ts';
+import { PdfDict, PdfKeyword, PdfName, PdfRef, PdfString, realsOf, type PdfValue } from './values.ts';
 
 /** Bytes written one after another into a buffer that grows as needed. */
 export class ByteWriter {
   bytes: Uint8Array;
   length = 0;
+  /**
+   * Whether the stepped writers write a number noted as written as a real (`PdfDict.reals`, `realsOf`) as one
+   * (`realText`). Kept here, not passed along, so that the writers' frames stay as small as they are for deep values.
+   */
+  reals = false;
 
   constructor(capacity = 4096) {
     this.bytes = new Uint8Array(capacity);
@@ -78,6 +83,47 @@ export function numberText(n: number): string {
   // From 1e21 up (always a whole number): the digits, then zeros. Below 1e-6: a point, zeros, then the digits.
   if (exponent > 0) return `${sign}${digits}${'0'.repeat(exponent + 1 - digits.length)}`;
   return `${sign}0.${'0'.repeat(-exponent - 1)}${digits}`;
+}
+
+/**
+ * The text of a number that was written as a real in the file it was read from: as `numberText`, with `.0` after a
+ * whole number. Some readers read a key that wants an integer as absent when its value is written as a real (`/F 2.0`,
+ * `/LC 1.0`), so a copy keeps the form.
+ */
+export function realText(n: number): string {
+  const s = numberText(n);
+  return s.includes('.') ? s : `${s}.0`;
+}
+
+/** Whether `a[i]` is noted as written as a real (`realsOf`, whose indexes ascend). */
+function realAt(a: readonly PdfValue[], i: number): boolean {
+  const marked = realsOf(a);
+  if (marked === undefined) return false;
+  let lo = 0;
+  let hi = marked.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (marked[mid] === i) return true;
+    if (marked[mid] < i) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return false;
+}
+
+/** For dictionaries with many keys written as reals: those keys, as a set. */
+const realKeySets = new WeakMap<PdfDict, Set<string>>();
+
+/** Whether the value of `key` in `d` is noted as written as a real (`PdfDict.reals`). */
+function realKey(d: PdfDict, key: string): boolean {
+  const reals = d.reals;
+  if (reals === undefined) return false;
+  if (reals.length <= 8) return reals.includes(key);
+  let set = realKeySets.get(d);
+  if (!set) {
+    set = new Set(reals);
+    realKeySets.set(d, set);
+  }
+  return set.has(key);
 }
 
 const HEX = '0123456789ABCDEF';
@@ -241,6 +287,7 @@ export function* writeValueSteps(w: ByteWriter, v: PdfValue, ref: RefSteps, due:
       if (i > 0) w.byte(0x20);
       const x = v[i];
       if (isContainer(x)) yield* writeValueSteps(w, x, ref, due);
+      else if (w.reals && typeof x === 'number' && realAt(v, i)) w.text(realText(x));
       else if (x instanceof PdfRef) {
         // (Its steps, if any, run here; none are made for a reference written at once.)
         const steps = ref(w, x);
@@ -253,7 +300,10 @@ export function* writeValueSteps(w: ByteWriter, v: PdfValue, ref: RefSteps, due:
   } else if (v instanceof PdfDict && !v.stream) {
     w.byte(0x3c);
     w.byte(0x3c);
-    for (const [key, value] of v.entries) yield* writeEntrySteps(w, key, value, ref, due);
+    for (const [key, value] of v.entries) {
+      if (w.reals && typeof value === 'number' && realKey(v, key)) realEntry(w, key, value);
+      else yield* writeEntrySteps(w, key, value, ref, due);
+    }
     w.byte(0x3e);
     w.byte(0x3e);
   } else if (v instanceof PdfRef) {
@@ -264,6 +314,13 @@ export function* writeValueSteps(w: ByteWriter, v: PdfValue, ref: RefSteps, due:
   } else {
     writeValue(w, v, noRef);
   }
+}
+
+/** An entry whose number was written as a real (see `ByteWriter.reals`). */
+function realEntry(w: ByteWriter, key: string, value: number): void {
+  writeName(w, key);
+  w.byte(0x20);
+  w.text(realText(value));
 }
 
 /** As `writeEntry`, in steps. */
@@ -283,6 +340,10 @@ export function* writeEntrySteps(w: ByteWriter, key: string, value: PdfValue, re
 export function* writeStreamDictSteps(w: ByteWriter, dict: PdfDict, length: number, ref: RefSteps, due: Due): Generator<void, void, void> {
   w.byte(0x3c);
   w.byte(0x3c);
-  for (const [key, value] of dict.entries) if (key !== 'Length') yield* writeEntrySteps(w, key, value, ref, due);
+  for (const [key, value] of dict.entries) {
+    if (key === 'Length') continue;
+    if (w.reals && typeof value === 'number' && realKey(dict, key)) realEntry(w, key, value);
+    else yield* writeEntrySteps(w, key, value, ref, due);
+  }
   w.text(`/Length ${length}>>`);
 }

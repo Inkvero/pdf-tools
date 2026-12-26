@@ -36,7 +36,8 @@
   "files": [
     "dist",
     "LICENSE",
-    "NOTICE"
+    "NOTICE",
+    "licenses"
   ],
   "engines": {
     "node": ">=22"
@@ -61,6 +62,7 @@
     "pdf-lib": "1.17.1",
     "pdfjs-dist": "6.5.438",
     "saxes": "6.0.0",
+    "sharp": "0.35.6",
     "tsdown": "0.23.7",
     "typescript": "7.0.2",
     "vitest": "5.1.2"

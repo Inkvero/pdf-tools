@@ -74,6 +74,95 @@ export function rgbProfile(variant = 0): Uint8Array {
   return out;
 }
 
+/**
+ * An ICC version 2.1 profile of class `cls` for `space` with connection space `pcs`: the header, a tag table and the
+ * tags as given (each laid out on a 4-byte boundary).
+ */
+function iccProfile(cls: string, space: string, pcs: string, tags: [string, number[]][]): Uint8Array {
+  const ascii = (s: string): number[] => [...s].map((c) => c.charCodeAt(0));
+  const u32 = (n: number): number[] => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+  const zeros = (n: number): number[] => new Array<number>(n).fill(0);
+  const table: number[] = [];
+  const data: number[] = [];
+  let at = 128 + 4 + 12 * tags.length;
+  for (const [sig, bytes] of tags) {
+    table.push(...ascii(sig), ...u32(at), ...u32(bytes.length));
+    const padded = [...bytes, ...zeros((4 - (bytes.length % 4)) % 4)];
+    data.push(...padded);
+    at += padded.length;
+  }
+  const size = 128 + 4 + table.length + data.length;
+  const header = [
+    ...u32(size), ...u32(0), 0x02, 0x10, 0, 0, ...ascii(cls), ...ascii(space), ...ascii(pcs),
+    0x07, 0xea, 0, 1, 0, 1, ...zeros(6), ...ascii('acsp'), ...zeros(4 + 4 + 4 + 4 + 8 + 4),
+    ...u32(s15(0.9642)), ...u32(s15(1)), ...u32(s15(0.8249)), ...zeros(4 + 16 + 28),
+  ];
+  if (header.length !== 128) throw new Error(`ICC header of ${header.length} bytes`);
+  return new Uint8Array([...header, ...u32(tags.length), ...table, ...data]);
+}
+
+const iccAscii = (s: string): number[] => [...s].map((c) => c.charCodeAt(0));
+const iccU32 = (n: number): number[] => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+const iccDesc = (name: string): number[] => [...iccAscii('desc'), 0, 0, 0, 0, ...iccU32(name.length + 1), ...iccAscii(name), 0, ...iccU32(0), ...iccU32(0), ...new Array<number>(3 + 67).fill(0)];
+const iccText = (s: string): number[] => [...iccAscii('text'), 0, 0, 0, 0, ...iccAscii(s), 0];
+const iccWhite = (): number[] => [...iccAscii('XYZ '), 0, 0, 0, 0, ...iccU32(s15(0.9642)), ...iccU32(s15(1)), ...iccU32(s15(0.8249))];
+
+/**
+ * A `lut8Type` with 2 grid points per input: identity matrix, input and output tables, and the grid's entries from
+ * `at` (given the corner's inputs, each 0 or 1, the first varying slowest), each output 0 to 255.
+ */
+function lut8(inputs: number, outputs: number, at: (corner: number[]) => number[]): number[] {
+  const ramp = Array.from({ length: 256 }, (_, i) => i);
+  const identity = [1, 0, 0, 0, 1, 0, 0, 0, 1].flatMap((x) => iccU32(s15(x)));
+  const grid: number[] = [];
+  for (let i = 0; i < 1 << inputs; i += 1) {
+    const corner = Array.from({ length: inputs }, (_, c) => (i >> (inputs - 1 - c)) & 1);
+    const out = at(corner);
+    if (out.length !== outputs) throw new Error('lut8 grid entry');
+    grid.push(...out.map((v) => Math.max(0, Math.min(255, Math.round(v)))));
+  }
+  return [
+    ...iccAscii('mft1'), 0, 0, 0, 0, inputs, outputs, 2, 0, ...identity,
+    ...Array.from({ length: inputs }, () => ramp).flat(), ...grid, ...Array.from({ length: outputs }, () => ramp).flat(),
+  ];
+}
+
+/** An ICC version 2.1 display profile for gray (`mntr`, `GRAY`, PCS `XYZ `) with a gamma of 2.2. */
+export function grayProfile(): Uint8Array {
+  return iccProfile('mntr', 'GRAY', 'XYZ ', [
+    ['desc', iccDesc('Example Shop Gray')],
+    ['cprt', iccText('No copyright, use freely')],
+    ['wtpt', iccWhite()],
+    ['kTRC', [...iccAscii('curv'), 0, 0, 0, 0, ...iccU32(1), 0x02, 0x33]],
+  ]);
+}
+
+/**
+ * An ICC version 2.1 output profile for CMYK (`prtr`, `CMYK`, PCS `Lab `) with the tags such a profile needs (`desc`,
+ * `cprt`, `wtpt`, `A2B0`, `B2A0`, `gamt`): a coarse model (lightness from the inks, no hue), enough for a valid output
+ * intent, not for faithful colour.
+ */
+export function cmykProfile(): Uint8Array {
+  const lightness = ([c, m, y, k]: number[]): number => (1 - k) * (0.3 * (1 - c) + 0.59 * (1 - m) + 0.11 * (1 - y));
+  return iccProfile('prtr', 'CMYK', 'Lab ', [
+    ['desc', iccDesc('Example Shop CMYK')],
+    ['cprt', iccText('No copyright, use freely')],
+    ['wtpt', iccWhite()],
+    ['A2B0', lut8(4, 3, (corner) => [255 * lightness(corner), 128, 128])],
+    ['B2A0', lut8(3, 4, ([l]) => [0, 0, 0, 255 * (1 - l)])],
+    ['gamt', lut8(3, 1, () => [0])],
+  ]);
+}
+
+/** An operator setting a colour given in RGB, written in `space` (`rg`/`RG`, `g`/`G`, `k`/`K`, or CalGray `/CalG`). */
+function colourOp(space: 'rgb' | 'gray' | 'cmyk' | 'calibrated', r: number, g: number, b: number, stroke: boolean): string {
+  const n = (x: number): string => String(Math.round(x * 1000) / 1000);
+  if (space === 'calibrated') return `/CalG ${stroke ? 'CS' : 'cs'} ${n(0.299 * r + 0.587 * g + 0.114 * b)} ${stroke ? 'SC' : 'sc'}`;
+  if (space === 'gray') return `${n(0.299 * r + 0.587 * g + 0.114 * b)} ${stroke ? 'G' : 'g'}`;
+  if (space === 'cmyk') return `${n(1 - r)} ${n(1 - g)} ${n(1 - b)} 0 ${stroke ? 'K' : 'k'}`;
+  return `${r} ${g} ${b} ${stroke ? 'RG' : 'rg'}`;
+}
+
 // ---- the block-letter font ----
 
 /** Glyphs of 5 by 7 cells, top row first: `#` is filled. */
@@ -180,6 +269,14 @@ export interface PdfaInvoiceOptions {
   catalog?: string;
   /** Extra entries of the first page's resources. */
   resources?: string;
+  /**
+   * The colour space the page draws in and its output intent's profile is for (`/N`). Default `'rgb'`. `'calibrated'`:
+   * the page draws in a CalGray space of its resources (`/CalG`) and the catalog has no `/OutputIntents` unless
+   * `outputIntents` says (a PDF/A file may use no device colour without an output intent, the initial black included).
+   */
+  space?: 'rgb' | 'gray' | 'cmyk' | 'calibrated';
+  /** Further entries of the first page's `/ColorSpace` (with `space: 'calibrated'`, after `/CalG`). */
+  colourSpaces?: string;
   /** Further objects (numbers 50 to 99: 10 to 47 are the glyphs). */
   objects?: PdfObject[];
 }
@@ -260,31 +357,38 @@ export function pdfaInvoice(o: PdfaInvoiceOptions = {}): Uint8Array {
 
   const xmp = o.xmp === undefined ? invoiceXmpPdfa(o.part === undefined ? '2' : o.part, o.conformance === undefined ? 'B' : o.conformance, o.pdfua) : o.xmp;
   if (xmp !== null) objects.push({ num: 5, dict: '/Type /Metadata /Subtype /XML', stream: utf8(xmp) });
-  const condition = o.condition === undefined ? 'sRGB IEC61966-2.1' : o.condition;
+  const space = o.space ?? 'rgb';
+  // The intent object, written for 'calibrated' too (unused unless `outputIntents` names it), is an RGB one then.
+  const intentSpace = space === 'calibrated' ? 'rgb' : space;
+  const condition = o.condition === undefined ? (intentSpace === 'rgb' ? 'sRGB IEC61966-2.1' : intentSpace === 'gray' ? 'Example Shop Gray' : 'Example Shop CMYK') : o.condition;
   objects.push({ num: 6, body: `<< /Type /OutputIntent /S /${o.subtype ?? 'GTS_PDFA1'}${condition === null ? '' : ` /OutputConditionIdentifier (${condition}) /Info (${condition})`} /DestOutputProfile ${o.destOutputProfile ?? '7 0 R'} >>` });
-  const profile = o.profile ?? rgbProfile();
-  objects.push(o.profileObject ? { num: 7, ...o.profileObject } : o.plainProfile ? { num: 7, dict: '/N 3', stream: profile } : { num: 7, dict: '/N 3 /Filter /FlateDecode', stream: flate(profile) });
+  const profile = o.profile ?? (intentSpace === 'rgb' ? rgbProfile() : intentSpace === 'gray' ? grayProfile() : cmykProfile());
+  const n = intentSpace === 'rgb' ? 3 : intentSpace === 'gray' ? 1 : 4;
+  objects.push(o.profileObject ? { num: 7, ...o.profileObject } : o.plainProfile ? { num: 7, dict: `/N ${n}`, stream: profile } : { num: 7, dict: `/N ${n} /Filter /FlateDecode`, stream: flate(profile) });
 
-  const intents = o.outputIntents === undefined ? '/OutputIntents [6 0 R]' : o.outputIntents === '' ? '' : `/OutputIntents ${o.outputIntents}`;
+  const intents = o.outputIntents === undefined ? (space === 'calibrated' ? '' : '/OutputIntents [6 0 R]') : o.outputIntents === '' ? '' : `/OutputIntents ${o.outputIntents}`;
   objects.push({ num: 1, body: `<< /Type /Catalog /Pages 2 0 R ${xmp === null ? '' : '/Metadata 5 0 R'} ${intents} ${o.catalog ?? ''} >>` });
   const kids = Array.from({ length: pages }, (_, i) => `${100 + 2 * i} 0 R`);
   objects.push({ num: 2, body: `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${pages} >>` });
+  const calG = space === 'calibrated' ? '/CalG [/CalGray << /WhitePoint [0.9505 1 1.089] /Gamma 2.2 >>]' : '';
   for (let i = 0; i < pages; i += 1) {
+    const more = i === 0 ? (o.colourSpaces ?? '') : '';
+    const spaces = calG || more ? `/ColorSpace << ${calG} ${more} >>` : '';
     const content = [
-      '0.16 0.32 0.55 rg',
+      colourOp(space, 0.16, 0.32, 0.55, false),
       '40 770 515 40 re f',
-      '0.92 0.93 0.95 rg',
+      colourOp(space, 0.92, 0.93, 0.95, false),
       '40 560 515 150 re f',
-      '0.2 0.2 0.2 RG 1.5 w',
+      `${colourOp(space, 0.2, 0.2, 0.2, true)} 1.5 w`,
       '40 540 m 555 540 l S',
-      '1 1 1 rg',
+      colourOp(space, 1, 1, 1, false),
       `BT /F1 16 Tf 56 782 Td (${title}) Tj ET`,
-      '0.1 0.1 0.1 rg',
+      colourOp(space, 0.1, 0.1, 0.1, false),
       `BT /F1 10 Tf 56 690 Td (${blockText(`Page ${i + 1} of ${pages}`)}) Tj ET`,
       `BT /F1 10 Tf 56 660 Td (${blockText('Thank you for your order.')}) Tj ET`,
       '',
     ].join('\n');
-    objects.push({ num: 100 + 2 * i, body: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 3 0 R >> ${i === 0 ? (o.resources ?? '') : ''} >> /Contents ${101 + 2 * i} 0 R >>` });
+    objects.push({ num: 100 + 2 * i, body: `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 3 0 R >> ${spaces} ${i === 0 ? (o.resources ?? '') : ''} >> /Contents ${101 + 2 * i} 0 R >>` });
     objects.push({ num: 101 + 2 * i, dict: '', stream: content });
   }
   objects.push(...(o.objects ?? []));

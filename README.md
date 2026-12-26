@@ -23,8 +23,10 @@ try {
 }
 ```
 
-It also merges whole documents into one file to print (see [Merging documents](#merging-documents)). Page
-operations, stamping and removing metadata or active content are planned for later versions.
+It also merges whole documents into one file to print (see [Merging documents](#merging-documents)), stamps a short
+text on every page of a file ([Stamping pages](#stamping-pages)), and turns a JPEG or PNG image into a one-page PDF
+([An image as a page](#an-image-as-a-page)). Page operations and removing metadata or active content are planned
+for later versions.
 
 ## Install
 
@@ -151,6 +153,57 @@ const { bytes, report } = await m.finish();
 
 Unlike `merge`, a merger with one input writes it as a merged file; see
 [docs/api.md](docs/api.md#createmergeroptions-merger).
+
+## Stamping pages
+
+`stamp(bytes, options)` draws a short text on every page, for example a date and a number on each receipt filed,
+and returns the file with an incremental update after its own bytes:
+
+```ts
+import { stamp } from '@inkvero/pdf-tools';
+
+const { bytes, report } = await stamp(pdf, { text: 'Received 2026-12-22 · No. 4711', position: 'bottom-right' });
+console.log(report.pages, report.lines, report.signed, report.activeContent); // 3 1 false []
+```
+
+The text is drawn in a font that ships with the package (a subset of Inter, under the SIL Open Font License),
+embedded with the glyphs used, so it can be selected and extracted; a character the font lacks is refused with
+`MISSING_GLYPH`, or drawn as `?` with `missingGlyph: 'replace'`. A long text is broken at spaces into up to three
+lines, 1.2 times the font size apart, that grow away from the edge; when it still does not fit, the size goes down
+to 4 points, then words are broken, and only when even that does not fit is the text cut with `…`. Each page's own content is wrapped so that nothing it leaves
+behind changes the stamp, and the stamp reads upright for every page rotation. Encrypted files (those that open
+without a password) are stamped too, and so are damaged files where every PDF reader would still read the stamped
+file alike; a file that readers repair each in its own way is refused. A signed file keeps its signed revision untouched, but readers will
+say that it was changed after signing: `report.signed` and `report.certifiedNoChanges` tell you before you keep the
+result. A file with a grey or CMYK PDF/A output intent gets the stamp in that colour space, and a file that claims
+PDF/A without a PDF/A output intent gets it in an ICC-based space of its own (as does a page whose default colour
+space would change the stamp's colour). A page tree that readers read differently in a way no single stamped page
+could serve is refused as `DAMAGED`. Options, limits
+and the exact placement are in [docs/api.md](docs/api.md#stampbytes-options-promisestampresult).
+
+The stamp is a visible note of who received or opened the copy, not a security control: whoever holds the file can
+also crop the page or photograph it. Real files are checked to show it in pdf.js, poppler, MuPDF, and PDFium as
+Chromium's built-in viewer uses it. A file built to make readers disagree may show it differently, or not at all, in
+one of them; [docs/api.md](docs/api.md#stampbytes-options-promisestampresult) lists the kinds known today.
+
+## An image as a page
+
+`imageToPdf(bytes, options?)` lays a JPEG or PNG image on one page (A4 portrait by default), upright as its EXIF
+orientation says, at one point per pixel, scaled down to fit inside 36-point margins (never up), centred across the
+page and at its top (twice the margin must be less than the page's width and height):
+
+```ts
+import { imageToPdf, stamp } from '@inkvero/pdf-tools';
+
+const pdf = await imageToPdf(photo, { page: 'A4', margin: 36 });
+const { bytes } = await stamp(pdf, { text: 'Received 2026-12-22' });
+```
+
+A JPEG is checked and stored as it is, never decoded. A PNG is checked chunk by chunk and stored as it is where a PDF
+reader can decode it the same way, and decoded under limits otherwise (alpha, a palette with transparency,
+interlacing). Anything outside the accepted kinds, or broken, is refused with `IMAGE_INVALID` and a reason; the
+image's size is bounded by `ImageLimits` (50 MB, 100 megapixels, 20 000 pixels a side, 400 MB of decoded PNG data,
+30 s). See [docs/api.md](docs/api.md#imagetopdfbytes-options-promiseuint8array).
 
 ## Active content
 
@@ -412,11 +465,13 @@ Every failure is a `PdfToolsError` with a `code` and bounded `details` (numbers 
 | Code | Meaning |
 | --- | --- |
 | `NOT_PDF` | no `%PDF-x.y` header in the first 1024 bytes |
-| `DAMAGED` | the file cannot be read where something could hide: an object stream or cross-reference stream that cannot be decoded, a compressed-object entry that leads to nothing, an object header that is not a valid object number, an object found only by the header scan that cannot be parsed, no catalog. `details.truncated: true` when the file does not end with `%%EOF` (it was likely cut off: a hint, not a proof) |
+| `DAMAGED` | the file cannot be read where something could hide: an object stream or cross-reference stream that cannot be decoded, a compressed-object entry that leads to nothing, an object header that is not a valid object number, an object found only by the header scan that cannot be parsed, no catalog; for `stamp` also page contents the wrapping cannot hold and page trees readers read differently (see [docs/api.md](docs/api.md#errors-of-stamp)). `details.truncated: true` when the file does not end with `%%EOF` (it was likely cut off: a hint, not a proof) |
 | `ENCRYPTED`, `WRONG_PASSWORD`, `UNSUPPORTED_SECURITY` | see above |
 | `LIMIT_EXCEEDED`, `TIMEOUT`, `ABORTED` | a limit, the time limit or the abort signal |
 | `INVALID_ARGUMENT` | the input is not a `Uint8Array`, or an option is wrong (`details.path` names it) |
 | `NOT_MERGEABLE` | an input of `merge` or of a merger's `add` holds something outside the form a merge accepts (`details.reason` says what) |
+| `MISSING_GLYPH` | a character of a stamp's text has no glyph in the stamp's font (`details.codePoint`) |
+| `IMAGE_INVALID` | the input of `imageToPdf` is not a JPEG or PNG of the accepted kinds, or is broken (`details.reason`) |
 | `INTERNAL` | a defect in this library: please report it |
 
 The library **fails closed** where something could hide, and reads damaged files where nothing can. Nothing
@@ -450,8 +505,9 @@ file cut right after an earlier revision's `%%EOF` reads as that older file with
 
 ## What it does not do
 
-- **It does not render.** It reads page contents only in `readPageImage`, within fixed caps, and it never decodes images or fonts, so it does not find malformed images or
-  fonts made to attack a viewer's decoders.
+- **It does not render.** It reads page contents only in `readPageImage` and `stamp`, within fixed caps, and it never
+  decodes the images or fonts of a PDF file, so it does not find malformed images or fonts made to attack a viewer's
+  decoders. (`imageToPdf` decodes the PNG images given to it where it must, under its own limits.)
 - **It does not validate PDF/A.** `pdfa` is what the file claims in its XMP metadata (a claim is read only from
   packets of the usual XMP form; any other packet gives `null`). Use veraPDF to validate.
 - **It does not check signatures** (planned).
@@ -459,8 +515,9 @@ file cut right after an earlier revision's `%%EOF` reads as that older file with
   decoded to measure its size; an XML file is checked for well-formedness. Nothing else inside an embedded file is
   inspected.
 - **It does not run or analyse scripts.** A script is counted, whatever it does.
-- **It does not change a file.** `merge` writes a new file from the inputs' pages and leaves the inputs as they
-  are; removing active content from a file comes in a later version.
+- **It changes a file only by adding to it.** `stamp` appends an update and leaves the original bytes as they are;
+  `merge` writes a new file from the inputs' pages and leaves the inputs as they are; removing active content from
+  a file comes in a later version.
 
 ## How a file is read
 
