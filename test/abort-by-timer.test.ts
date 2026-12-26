@@ -8,12 +8,13 @@
 // call took, so the speed of the machine cannot turn them red.
 //
 // Each call below, left alone, would end later with another error that is certain to come: a limit set a little under
-// what the input needs, or, for the two images, a fault the reader meets only near the end of the input (the checked
+// what the input needs, or, for the images, a fault the reader meets only near the end of the input (the checked
 // counts and the place of the fault do not depend on speed). So a call that ends with ABORTED was stopped by the timer
 // while it worked, which needs the work to give the event loop a turn in the middle: for the calls through the work
 // driver, the driver's turn after each slice, so a driver that never gave one would let them run on to their error;
-// for the PNG, its own steps or the turns its decompression takes. The merger's finish has no later error of its own
-// and is checked only for its outcome.
+// for the PNG, its own steps or the turns its decompression takes; the second PNG below has no compressed data to
+// decode at all, only a very long run of empty chunks, so only the PNG reader's own turn after each slice can stop it.
+// The merger's finish has no later error of its own and is checked only for its outcome.
 
 import { crc32 } from 'node:zlib';
 import { createMerger, imageToPdf, inspect, merge, open, readPageImage, stamp } from '../src/index.ts';
@@ -46,6 +47,27 @@ const BAD_PNG = (() => {
   png[at + 8 + Math.floor(length * 0.99)] ^= 0xff;
   new DataView(png.buffer, png.byteOffset).setUint32(at + 8 + length, crc32(png.subarray(at + 4, at + 8 + length)));
   return png;
+})();
+
+/** A PNG of a valid header, then a million empty private chunks with right checksums, and no end chunk: it ends with an error at the very end. */
+const CHUNKS_PNG = (() => {
+  const chunks = 1_000_000;
+  const ihdr = new Uint8Array(25);
+  const view = new DataView(ihdr.buffer);
+  view.setUint32(0, 13);
+  ihdr.set([0x49, 0x48, 0x44, 0x52], 4); // IHDR
+  view.setUint32(8, 1); // width
+  view.setUint32(12, 1); // height
+  ihdr.set([8, 0, 0, 0, 0], 16); // 8 bits, grey, no interlace
+  view.setUint32(21, crc32(ihdr.subarray(4, 21)));
+  const empty = new Uint8Array(12);
+  empty.set([0x70, 0x72, 0x56, 0x74], 4); // prVt: ancillary and private, so it is skipped
+  new DataView(empty.buffer).setUint32(8, crc32(empty.subarray(4, 8)));
+  const out = new Uint8Array(8 + ihdr.length + chunks * 12);
+  out.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  out.set(ihdr, 8);
+  for (let i = 0; i < chunks; i += 1) out.set(empty, 33 + i * 12);
+  return out;
 })();
 
 /** An abort that a timer sends 1 ms after the call starts. */
@@ -111,6 +133,12 @@ describe('an abort sent by a timer while a long input is worked on', () => {
     const alone = await expectCode(imageToPdf(BAD_PNG), 'IMAGE_INVALID');
     expect(alone.message).toContain('png-data');
     await expectAborted((signal) => imageToPdf(BAD_PNG, { signal }));
+  });
+
+  it('imageToPdf of a PNG of empty chunks ends with ABORTED, not with the error it would reach', async () => {
+    const alone = await expectCode(imageToPdf(CHUNKS_PNG), 'IMAGE_INVALID');
+    expect(alone.message).toContain('png-chunks');
+    await expectAborted((signal) => imageToPdf(CHUNKS_PNG, { signal }));
   });
 
   it('a merger finish ends with ABORTED and no data, and the merger can finish again', async () => {
