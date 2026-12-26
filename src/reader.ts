@@ -1712,7 +1712,7 @@ export class Reader {
    */
   private *unusedEntry(num: number, offset: number): Generator<void, boolean, void> {
     if (this.headerOffset > 0 || this.objectStreams || this.isReferenced(num)) return false;
-    for (const d of this.byNum.get(num) ?? []) if (!d.alternateOf && this.defsAt.get(d.offset)?.num === num) return false;
+    for (const d of this.listOf(num)) if (!d.alternateOf && this.defsAt.get(d.offset)?.num === num) return false;
     if (offset < 0 || offset >= this.bytes.length) return true;
     const end = Math.min(this.bytes.length, offset + WINDOW);
     const at = Math.min(end, yield* this.spaceEnd(offset));
