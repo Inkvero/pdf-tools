@@ -26,7 +26,7 @@ async function appendWith(input: Uint8Array, makers: Maker[]): Promise<{ out: Ui
   const analysis = await drive(analyse(snapshot, work, reading), work);
   const { reader } = reading as Reading;
   const repaired = analysis.inspection.structure.repaired;
-  const plan = planUpdate(reader, findCatalogRef(reader), makers.length);
+  const plan = await drive(planUpdate(reader, findCatalogRef(reader), makers.length), work);
   const objects = makers.map((m, i) => m(plan.numbers[i]));
   const out = await drive(writeUpdate(reader, plan, objects, undefined, work), work);
   return { out, plan, reading: reading as Reading, repaired };
@@ -134,7 +134,7 @@ test('a stream section lists its new objects and itself, with offsets that lead 
 test('new objects are numbered after the highest number in the file', async () => {
   const input = stampCase('two-updates');
   const { plan, reading } = await appendWith(input, [one]);
-  expect(plan.numbers[0]).toBe(reading.reader.highestObjectNumber() + 1);
+  expect(plan.numbers[0]).toBe((await drive(reading.reader.highestObjectNumber(), reading.reader.work)) + 1);
   expect(plan.numbers[0]).toBeGreaterThan(7);
 });
 

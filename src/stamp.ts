@@ -114,7 +114,7 @@ export function* stampSteps(snapshot: StampSnapshot, work: Work): Generator<void
   const count = FONT_OBJECTS + opens.order.length + closes.order.length + stamps.order.length + (usesOwn ? 1 : 0);
   const catalogRef = findCatalogRef(reader);
   yield* checkUpdatable(reader, catalogRef);
-  const plan = planUpdate(reader, catalogRef, count, snapshot.limits.maxObjects);
+  const plan = yield* planUpdate(reader, catalogRef, count, snapshot.limits.maxObjects);
   const used = new Map<number, number>();
   const cpOf = new Map<number, number>();
   for (const [cp, gid] of font.cmap) if (gids.has(gid) && !cpOf.has(gid)) cpOf.set(gid, cp);

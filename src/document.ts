@@ -93,7 +93,8 @@ export interface PageNode {
  * twice. So in a regular tree every node with kids is typed /Pages, has its /Kids as an array of references and a
  * /Count written in it that is the number of pages below it; every page is typed /Page and has no /Kids; and no
  * node is reached twice. (Without `pick` nothing of this is looked at.) With `leaves`, every page as the walk reached
- * it is added to it, in order. A step per node; with `kidSteps`, also a checkpoint and a step after every 4,096 kids
+ * it is added to it, in order. A step per node, and one after every 4,096 nodes left (below a long chain the walk
+ * leaves every node of it after the page); with `kidSteps`, also a checkpoint and a step after every 4,096 kids
  * looked at (a node's /Kids can hold as many references as one object has values, each the start of a chain).
  */
 export function* readPages(
@@ -117,6 +118,7 @@ export function* readPages(
   const met = strict ? new Set<PdfDict>() : undefined;
   let nodes = 0;
   let kidsLooked = 0;
+  let left = 0;
   const boxOf = (v: PdfValue | undefined): number[] | undefined => {
     const a = reader.resolve(v);
     if (!Array.isArray(a) || a.length < 4) return undefined;
@@ -126,13 +128,14 @@ export function* readPages(
   while (stack.length > 0) {
     const frame = stack.pop()!;
     if ('exit' in frame) {
-      const left = frame.exit;
-      open.delete(left.node);
+      if ((++left & 4095) === 0) yield;
+      const done = frame.exit;
+      open.delete(done.node);
       if (strict) {
-        const count = left.node.get('Count');
-        if (typeof count !== 'number' || left.node.reals?.includes('Count') || count !== left.leaves) regular = false;
+        const count = done.node.get('Count');
+        if (typeof count !== 'number' || done.node.reals?.includes('Count') || count !== done.leaves) regular = false;
       }
-      if (left.up) left.up.leaves += left.leaves;
+      if (done.up) done.up.leaves += done.leaves;
       continue;
     }
     yield;

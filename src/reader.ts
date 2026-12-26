@@ -1779,11 +1779,16 @@ export class Reader {
   /**
    * The highest object number the file defines: of every definition read under its own number (in an object stream,
    * or at a header that names it), a copy filed under an entry's number from another object's header aside. The
-   * trailer's /Size does not count: a producer may write it far above the objects.
+   * trailer's /Size does not count: a producer may write it far above the objects. A step after every 4,096
+   * definitions looked at.
    */
-  highestObjectNumber(): number {
+  *highestObjectNumber(): Generator<void, number, void> {
     let n = 0;
-    for (const d of this.defs) if (d.num > n && (d.container !== undefined || this.defsAt.get(d.offset)?.num === d.num)) n = d.num;
+    for (let i = 0; i < this.defs.length; i += 1) {
+      if ((i & 4095) === 4095) yield;
+      const d = this.defs[i];
+      if (d.num > n && (d.container !== undefined || this.defsAt.get(d.offset)?.num === d.num)) n = d.num;
+    }
     return n;
   }
 

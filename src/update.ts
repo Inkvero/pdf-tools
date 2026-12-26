@@ -74,7 +74,7 @@ const isStreamBody = (v: PdfValue | StreamBody): v is StreamBody => v !== null &
  * They must stay within `maxObjects` of that highest number, and at or below MAX_OBJECT_NUMBER, the largest object
  * number readers accept: otherwise `LIMIT_EXCEEDED` (`maxObjects`).
  */
-export function planUpdate(reader: Reader, catalogRef: PdfRef, newObjects: number, maxObjects: number = DEFAULT_LIMITS.maxObjects): UpdatePlan {
+export function* planUpdate(reader: Reader, catalogRef: PdfRef, newObjects: number, maxObjects: number = DEFAULT_LIMITS.maxObjects): Generator<void, UpdatePlan, void> {
   const kind = reader.newestSectionKind();
   const prev = reader.chainStart();
   if (kind === undefined || prev === undefined) throw damaged(REPAIRED_DIFFERENTLY);
@@ -82,7 +82,7 @@ export function planUpdate(reader: Reader, catalogRef: PdfRef, newObjects: numbe
   // may be.
   const declared = reader.declaredSize();
   if (declared - 1 > MAX_OBJECT_NUMBER) throw limitError('maxObjects', maxObjects, "the file's /Size is above the largest object number readers accept");
-  const own = reader.highestObjectNumber();
+  const own = yield* reader.highestObjectNumber();
   // The new objects' numbers, then (for a cross-reference stream) the stream's own.
   const numbers = reader.freeNumbersAbove(own, newObjects + (kind === 'stream' ? 1 : 0), maxObjects, MAX_OBJECT_NUMBER);
   const size = Math.max(declared, (numbers.at(-1) ?? own) + 1);

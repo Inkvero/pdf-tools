@@ -71,7 +71,7 @@ function contentsOf(reading: Reading, page: PdfDict, firstNew: number): string[]
 /** The first new object number of the stamped file: one past the input's highest. */
 async function firstNewOf(input: Uint8Array): Promise<number> {
   const { reading } = await readBack(input);
-  return reading.reader.highestObjectNumber() + 1;
+  return (await drive(reading.reader.highestObjectNumber(), reading.reader.work)) + 1;
 }
 
 test('every page carries the text, in every reader, for every generated case', { timeout: 300_000 }, async () => {
