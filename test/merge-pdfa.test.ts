@@ -16,6 +16,7 @@ import { invoiceXmp } from './support/attachments.ts';
 import { readBack } from './support/letters.ts';
 import { PDFUA_EXTENSION_SCHEMA, pdfaInvoice, rgbProfile, type PdfaInvoiceOptions } from './support/pdfa.ts';
 import { LETTER, shop } from './support/shop.ts';
+import { abortAfter, countReads, withStillClock } from './support/still-clock.ts';
 import { hasTool, runOn } from './support/tools.ts';
 
 const CLAIM = { part: 2, conformance: 'B' };
@@ -216,15 +217,15 @@ describe('merge does not keep PDF/A-2b', () => {
   });
 
   it('when stopped at any point of the call, never resolving with data', async () => {
-    let reads = 0;
-    const counting = { addEventListener() {}, removeEventListener() {}, get aborted() { reads += 1; return false; } } as unknown as AbortSignal;
-    await merge(GOOD, { signal: counting });
-    expect(reads).toBeGreaterThan(30);
-    for (let n = 0; n < reads; n += 1) {
-      let seen = 0;
-      const signal = { addEventListener() {}, removeEventListener() {}, get aborted() { seen += 1; return seen > n; } } as unknown as AbortSignal;
-      await expect(merge(GOOD, { signal })).rejects.toMatchObject({ code: 'ABORTED' });
-    }
+    // With the clock held the signal is read only at the library's fixed checks, so the counts are the same on every machine.
+    const reads = await countReads((signal) => merge(GOOD, { signal }));
+    // The floor: 604 reads of this call, counted on releases 0.7.1 and 0.8.0 with the clock held, by a signal that counts its reads (the
+    // same 604 on both counts of the run). It is the whole count: a run of fewer reads cannot show a check that is missing, so a
+    // library that makes fewer checks fails here. A change that adds or removes a check updates this number on purpose.
+    expect(reads).toBeGreaterThanOrEqual(604);
+    await withStillClock(async () => {
+      for (let n = 0; n < reads; n += 1) await expect(merge(GOOD, { signal: abortAfter(n).signal })).rejects.toMatchObject({ code: 'ABORTED' });
+    });
   });
 });
 
@@ -270,14 +271,14 @@ describe('an output intent outside the accepted form', () => {
 
   it('still ends the call when it is stopped while that output intent is copied, never resolving with data', async () => {
     const inputs = [GOOD[0], BAD[4][1]];
-    let reads = 0;
-    const counting = { addEventListener() {}, removeEventListener() {}, get aborted() { reads += 1; return false; } } as unknown as AbortSignal;
-    await merge(inputs, { signal: counting });
-    for (let n = 0; n < reads; n += 1) {
-      let seen = 0;
-      const signal = { addEventListener() {}, removeEventListener() {}, get aborted() { seen += 1; return seen > n; } } as unknown as AbortSignal;
-      await expect(merge(inputs, { signal })).rejects.toMatchObject({ code: 'ABORTED' });
-    }
+    const reads = await countReads((signal) => merge(inputs, { signal }));
+    // The floor: 436 reads of this call, counted on releases 0.7.1 and 0.8.0 with the clock held, by a signal that counts its reads (the
+    // same 436 on both counts of the run). It is the whole count: a run of fewer reads cannot show a check that is missing, so a
+    // library that makes fewer checks fails here. A change that adds or removes a check updates this number on purpose.
+    expect(reads).toBeGreaterThanOrEqual(436);
+    await withStillClock(async () => {
+      for (let n = 0; n < reads; n += 1) await expect(merge(inputs, { signal: abortAfter(n).signal })).rejects.toMatchObject({ code: 'ABORTED' });
+    });
   });
 
   it('is not the reason for an input that breaks the rule before its output intent is copied', async () => {

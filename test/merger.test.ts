@@ -20,6 +20,7 @@ import { isName, PdfDict, PdfRef, type PdfValue } from '../src/values.ts';
 import { drive, Work } from '../src/work.ts';
 import { buildPdf, doc, text } from './support/build.ts';
 import { letter, logo, readBack, streamsWith } from './support/letters.ts';
+import { abortAfter, countReads, withStillClock } from './support/still-clock.ts';
 import { expectCode, hasTool, runOn } from './support/tools.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -387,46 +388,38 @@ writeFileSync(${JSON.stringify(join(dir, 'out.pdf'))}, await m.finish());`;
 });
 
 describe('the merger and the clock', () => {
-  /** A signal whose `aborted` turns true after it has been read `n` times; `reads()` tells how often it was read. */
-  function abortAfter(n: number): { signal: AbortSignal; reads: () => number } {
-    let reads = 0;
-    const signal = {
-      addEventListener() {},
-      removeEventListener() {},
-      get aborted() {
-        reads += 1;
-        return reads > n;
-      },
-    } as unknown as AbortSignal;
-    return { signal, reads: () => reads };
-  }
-
   const first = invoice('Invoice 6001', 2, { picture: logo(5) });
   const middle = invoice('Invoice 6002', 3, { picture: logo(5), fontProgram: new Uint8Array(70_000).fill(3) });
   const last = invoice('Invoice 6003', 1, { picture: logo(5) });
 
   it('leaves the merger as it was when an add is stopped at any of its checks', async () => {
     const expected = await merge([first, last], true);
-    // How many times an add of `middle` looks at its signal, all the way through (and how many an open of it does).
-    const counted = abortAfter(Number.MAX_SAFE_INTEGER);
-    const probe = new Merger({ padToEven: true });
-    await probe.add(first);
-    await probe.add(middle, { signal: counted.signal });
-    const total = counted.reads();
-    const opened = abortAfter(Number.MAX_SAFE_INTEGER);
-    await inspect(middle, { signal: opened.signal });
+    // How many times an add of `middle` looks at its signal, all the way through (and how many an open of it does), with the
+    // clock held: the signal is then read only at the library's fixed checks, the same on every machine.
+    const total = await countReads(async (signal) => {
+      const probe = new Merger({ padToEven: true });
+      await probe.add(first);
+      await probe.add(middle, { signal });
+    });
+    const opened = await countReads((signal) => inspect(middle, { signal }));
+    // The floor: 54 reads of an add of `middle` (an open of it makes 4), counted on releases 0.7.1 and 0.8.0 with the clock held, by a signal that counts its reads (the
+    // same 54 on both counts of the run). It is the whole count: a run of fewer reads cannot show a check that is missing, so a
+    // library that makes fewer checks fails here. A change that adds or removes a check updates this number on purpose.
+    expect(total).toBeGreaterThanOrEqual(54);
     // The checks of the copy come on top of those of the reading: the stops below reach into the copy.
-    expect(total).toBeGreaterThan(opened.reads() + 10);
-    for (let n = 0; n < total; n += 1) {
-      const m = new Merger({ padToEven: true });
-      await m.add(first);
-      const pages = m.pages;
-      await expectCode(m.add(middle, { signal: abortAfter(n).signal }), 'ABORTED');
-      expect(m.pages).toBe(pages);
-      await m.add(last);
-      const bytes = await m.finish();
-      expect(Buffer.from(bytes).equals(Buffer.from(expected)), `stopped at check ${n + 1} of ${total}`).toBe(true);
-    }
+    expect(total).toBeGreaterThan(opened + 10);
+    await withStillClock(async () => {
+      for (let n = 0; n < total; n += 1) {
+        const m = new Merger({ padToEven: true });
+        await m.add(first);
+        const pages = m.pages;
+        await expectCode(m.add(middle, { signal: abortAfter(n).signal }), 'ABORTED');
+        expect(m.pages).toBe(pages);
+        await m.add(last);
+        const bytes = await m.finish();
+        expect(Buffer.from(bytes).equals(Buffer.from(expected)), `stopped at check ${n + 1} of ${total}`).toBe(true);
+      }
+    });
   });
 
   it('leaves the merger as it was when an add runs out of time, and takes the next add', async () => {

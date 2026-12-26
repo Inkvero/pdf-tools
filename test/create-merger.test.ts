@@ -14,6 +14,7 @@ import { attachmentDoc } from './support/attachments.ts';
 import { letter, logo, readBack } from './support/letters.ts';
 import { pdfaInvoice, rgbProfile, type PdfaInvoiceOptions } from './support/pdfa.ts';
 import { LETTER, pageNum, shop } from './support/shop.ts';
+import { abortAfter, countReads, withStillClock } from './support/still-clock.ts';
 import { expectCode, hasTool, runOn } from './support/tools.ts';
 
 type MergerOptions = Omit<MergeOptions, 'signal' | 'timeoutMs'>;
@@ -122,20 +123,6 @@ async function check(steps: Step[], options?: MergerOptions): Promise<MergeResul
   expect(result.bytes.length).toBe(m.size);
   expectSame(result, await never(present(), options), 'at the end');
   return result;
-}
-
-/** A signal whose `aborted` turns true after it has been read `n` times; `reads()` tells how often it was read. */
-function abortAfter(n: number): { signal: AbortSignal; reads: () => number } {
-  let reads = 0;
-  const signal = {
-    addEventListener() {},
-    removeEventListener() {},
-    get aborted() {
-      reads += 1;
-      return reads > n;
-    },
-  } as unknown as AbortSignal;
-  return { signal, reads: () => reads };
 }
 
 /** A generator of numbers from a seed, the same for the same seed. */
@@ -347,33 +334,46 @@ describe('createMerger: a call that fails leaves the merger as it was', () => {
   it('after an add stopped by its signal at any of its checks', async () => {
     const middle = letter({ title: 'Invoice 8201', pages: 3, picture: SHOP_LOGO, fontProgram: new Uint8Array(70_000).fill(3) });
     const expected = await never([A, D], { padToEven: true });
-    // How many times the add looks at its signal, all the way through, on a merger with the same history.
-    const counted = abortAfter(Number.MAX_SAFE_INTEGER);
-    await (await run([A, C, 1], { padToEven: true })).m.add(middle, { signal: counted.signal });
-    const total = counted.reads();
-    expect(total).toBeGreaterThan(20);
-    for (let n = 0; n < total; n += 1) {
-      // A merger that had an input taken out before.
-      const { m } = await run([A, C, 1], { padToEven: true });
-      const { size, pages } = m;
-      await expectCode(m.add(middle, { signal: abortAfter(n).signal }), 'ABORTED');
-      expect(m.size).toBe(size);
-      expect(m.pages).toBe(pages);
-      await m.add(D);
-      expectSame(await m.finish(), expected, `stopped at check ${n + 1} of ${total}`);
-    }
+    // How many times the add looks at its signal, all the way through, on a merger with the same history, with the clock held:
+    // the signal is then read only at the library's fixed checks, the same on every machine.
+    const total = await countReads(async (signal) => {
+      await (await run([A, C, 1], { padToEven: true })).m.add(middle, { signal });
+    });
+    // The floor: 54 reads of this add, counted on releases 0.7.1 and 0.8.0 with the clock held, by a signal that counts its reads (the
+    // same 54 on both counts of the run). It is the whole count: a run of fewer reads cannot show a check that is missing, so a
+    // library that makes fewer checks fails here. A change that adds or removes a check updates this number on purpose.
+    expect(total).toBeGreaterThanOrEqual(54);
+    await withStillClock(async () => {
+      for (let n = 0; n < total; n += 1) {
+        // A merger that had an input taken out before.
+        const { m } = await run([A, C, 1], { padToEven: true });
+        const { size, pages } = m;
+        await expectCode(m.add(middle, { signal: abortAfter(n).signal }), 'ABORTED');
+        expect(m.size).toBe(size);
+        expect(m.pages).toBe(pages);
+        await m.add(D);
+        expectSame(await m.finish(), expected, `stopped at check ${n + 1} of ${total}`);
+      }
+    });
   });
 
   it('after a finish stopped by its signal', async () => {
     const { m } = await run([A, B, C, 1]);
-    const counted = abortAfter(Number.MAX_SAFE_INTEGER);
-    const { m: probe } = await run([A, B, C, 1]);
-    await probe.finish({ signal: counted.signal });
+    const total = await countReads(async (signal) => {
+      const { m: probe } = await run([A, B, C, 1]);
+      await probe.finish({ signal });
+    });
+    // The floor: 41 reads of this finish, counted on releases 0.7.1 and 0.8.0 with the clock held, by a signal that counts its reads (the
+    // same 41 on both counts of the run). It is the whole count: a run of fewer reads cannot show a check that is missing, so a
+    // library that makes fewer checks fails here. A change that adds or removes a check updates this number on purpose.
+    expect(total).toBeGreaterThanOrEqual(41);
     const { size } = m;
-    for (let n = 0; n < counted.reads(); n += 1) {
-      await expectCode(m.finish({ signal: abortAfter(n).signal }), 'ABORTED');
-      expect(m.size).toBe(size);
-    }
+    await withStillClock(async () => {
+      for (let n = 0; n < total; n += 1) {
+        await expectCode(m.finish({ signal: abortAfter(n).signal }), 'ABORTED');
+        expect(m.size).toBe(size);
+      }
+    });
     expectSame(await m.finish(), await never([A, C]), 'after the stopped finishes');
   });
 });
