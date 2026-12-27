@@ -2,17 +2,47 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Many cross-reference entries that point at the same run of white space before an object: each header read passes
-// the run once, as one skip over it costs. The call ends inside the default time limit, and the time it takes beyond
-// that of the same file with its entries pointing past the run is at most 1.5 times what the skips alone cost.
+// the run once, as one skip over it costs, and the call ends inside the default time limit. The passing is counted,
+// not timed: the three functions of bytes.ts that skip white space add how far each call moved, and the bytes passed
+// beyond those of the same file with its entries pointing past the run are at most 1.5 times one run for each entry
+// (a read that passed the run again from its start for each entry would pass it twice). The count is the same on
+// every machine at every load.
 
-import { skipSpace, WINDOW } from '../src/bytes.ts';
+import { WINDOW } from '../src/bytes.ts';
 import { open } from '../src/index.ts';
+
+/** The bytes passed so far by the white-space skips. */
+const passed = vi.hoisted(() => ({ bytes: 0 }));
+
+// The module as it is, with its three skips adding what each call moved (a bounded skip that stops returns -(i + 1),
+// `i` being where it stopped). Skips that one of them makes inside bytes.ts itself are not counted a second time.
+vi.mock('../src/bytes.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/bytes.ts')>();
+  return {
+    ...actual,
+    skipSpace: (bytes: Uint8Array, at: number): number => {
+      const end = actual.skipSpace(bytes, at);
+      passed.bytes += end - at;
+      return end;
+    },
+    skipSpaceBounded: (bytes: Uint8Array, at: number): number => {
+      const end = actual.skipSpaceBounded(bytes, at);
+      passed.bytes += (end < 0 ? -end - 1 : end) - at;
+      return end;
+    },
+    skipSpaceSteps: function* (bytes: Uint8Array, at: number): Generator<void, number, void> {
+      const end = yield* actual.skipSpaceSteps(bytes, at);
+      passed.bytes += end - at;
+      return end;
+    },
+  };
+});
 
 /** The cross-reference entries that point at the run. */
 const ENTRIES = 600;
 /** The run of white space, just longer than one bounded skip. */
 const RUN = WINDOW + 64;
-/** How many times the time of the skips the call may take beyond the control. */
+/** How many runs the skips may pass beyond the control for each entry that points at the run. */
 const RATIO = 1.5;
 
 const latin1 = (s: string): Uint8Array => Uint8Array.from(s, (c) => c.charCodeAt(0));
@@ -42,34 +72,22 @@ function build(pastRun: boolean): { bytes: Uint8Array; runAt: number } {
   return { bytes: latin1(s), runAt };
 }
 
-/** The shortest of `times` calls, in ms. */
-async function shortest(bytes: Uint8Array, times: number): Promise<number> {
-  let best = Infinity;
-  for (let i = 0; i < times; i += 1) {
-    const start = performance.now();
-    await open(bytes);
-    best = Math.min(best, performance.now() - start);
-  }
-  return best;
+/** The bytes the white-space skips pass in one `open` of `bytes`, at the default limits (a time-out would fail the test). */
+async function passedBy(bytes: Uint8Array): Promise<number> {
+  passed.bytes = 0;
+  await open(bytes);
+  return passed.bytes;
 }
 
 describe('a run of white space that many cross-reference entries point at', () => {
   it('is passed once for each entry, and the call ends inside the default time limit', async () => {
     const shape = build(false);
     const control = build(true);
-    await open(shape.bytes);
-    const skips = (): number => {
-      const start = performance.now();
-      let sink = 0;
-      for (let i = 0; i < ENTRIES - 3; i += 1) sink += skipSpace(shape.bytes, shape.runAt);
-      expect(sink).toBeGreaterThan(0);
-      return performance.now() - start;
-    };
-    skips();
-    const unit = Math.min(skips(), skips());
-    const base = await shortest(control.bytes, 3);
-    const total = await shortest(shape.bytes, 3);
-    expect(total - base).toBeLessThan(RATIO * unit);
+    const beyond = (await passedBy(shape.bytes)) - (await passedBy(control.bytes));
+    // The floor keeps the count from passing with nothing counted: the run was passed at least once.
+    expect(beyond).toBeGreaterThanOrEqual(RUN);
+    // Today each of the entries that point at the run passes it exactly once (597 runs, entries 4 to 600).
+    expect(beyond).toBeLessThanOrEqual(RATIO * (ENTRIES - 3) * RUN);
   });
 });
 
