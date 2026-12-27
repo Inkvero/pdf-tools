@@ -831,7 +831,8 @@ for a file of up to 10,000 pages: give a larger `timeoutMs` for files that large
 ### ASCII85 data
 
 Where the library decodes a stream written with `/ASCII85Decode` (a page's content for `stamp`, and the other
-streams it reads), it accepts this form, and any other is `DAMAGED` with `details.reason` `'ASCII85 data'`:
+streams it reads), it accepts this form. Any other form is refused: `stamp` gives `DAMAGED` with `details.reason`
+`'ASCII85 data'`, and `readMetadata` gives `xmp` `null` for an XMP stream it cannot decode:
 
 - the characters `!` to `u`, in groups of five that each give four bytes; `z` at the start of a group stands for four
   zero bytes;
@@ -839,6 +840,8 @@ streams it reads), it accepts this form, and any other is `DAMAGED` with `detail
   tab (which some readers do not skip; this is how the library reads today and is not promised for ever);
 - the data ends at the first `~` (with or without `>` after it; whatever follows is not read) or at its end;
 - a last group of 2, 3 or 4 characters gives 1, 2 or 3 bytes;
+- a group whose value is above 2^32 − 1 (for example `uuuuu`) is not refused: this is how the library reads today
+  and is not promised for ever;
 - anything else is refused: a last group of one character (readers read it differently: most drop it, one writes a
   byte for it), a `z` inside a group, and any other character.
 
