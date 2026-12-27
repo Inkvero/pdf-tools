@@ -583,6 +583,11 @@ if (report.signed) console.warn('the file was signed: readers will say it was ch
 A value out of range or of the wrong type is `INVALID_ARGUMENT` with `details.path` naming the option, for example
 `'options.size'` or `'options.color'`.
 
+**`open` and `stamp`.** `open` reads a file's structure and does not decode page content, so a file that opens can
+still be refused by `stamp`, for example a page whose content is written with ASCII85 data outside
+[the accepted form](#ascii85-data), or cannot be ended (see below). A caller that must know at intake whether a
+file can be stamped calls `stamp`.
+
 **Which files.** The file is read as `open` reads it, under the stamp's limits: repaired files included where an
 update can be written that every reader reads alike (see **What is written**), and encrypted files that open without
 a password (an owner password only). An encrypted file that needs a password is
@@ -822,6 +827,22 @@ instead of 2 000), `maxAddedBytes`, `maxReachedStreams` and `maxResourceDepth`:
 `defaultStampLimits` is a frozen object with the defaults of both. The work runs in short steps, as for the other
 calls, and `timeoutMs` and `signal` bound the whole call. `timeoutMs` is 10,000 ms by default, as for `open`, also
 for a file of up to 10,000 pages: give a larger `timeoutMs` for files that large.
+
+### ASCII85 data
+
+Where the library decodes a stream written with `/ASCII85Decode` (a page's content for `stamp`, and the other
+streams it reads), it accepts this form, and any other is `DAMAGED` with `details.reason` `'ASCII85 data'`:
+
+- the characters `!` to `u`, in groups of five that each give four bytes; `z` at the start of a group stands for four
+  zero bytes;
+- white space is skipped anywhere: space, tab, carriage return and line feed, and also NUL, form feed and vertical
+  tab (which some readers do not skip; this is how the library reads today and is not promised for ever);
+- the data ends at the first `~` (with or without `>` after it; whatever follows is not read) or at its end;
+- a last group of 2, 3 or 4 characters gives 1, 2 or 3 bytes;
+- anything else is refused: a last group of one character (readers read it differently: most drop it, one writes a
+  byte for it), a `z` inside a group, and any other character.
+
+Some forms accepted here are ones a reader warns about, such as `~` without `>` or data with no `~>` at all.
 
 ### Errors of `stamp`
 
