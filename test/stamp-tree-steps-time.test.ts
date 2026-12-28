@@ -8,14 +8,24 @@
 // directly after a long run of other /Kids entries, a page with tens of thousands of empty content streams, a page
 // under a chain of 200,000 nodes without /Rotate, and a
 // JPEG of 50 MB of fill bytes (the default maxBytes). Each would repeat a walk, a comparison or a scan for every page (or run one long scan) if
-// nothing were kept or counted. Every step is timed on its own; the inputs are made in code.
+// nothing were kept or counted. The inputs are made in code.
 //
-// A step's time is its own: its wall time less the pauses of the garbage collector that fall inside it, as Node
+// What is measured. The stamp's own steps are cut by a count, not by the clock (`TreeChecks.due()` gives way once
+// every 4,096 calls of a loop over the tree), so what each step does is counted: the look-ups in a dictionary
+// (`PdfDict.get`) and the references followed (`Reader.resolve`) between two turns of the stamp's generator. The
+// count is the same on every machine, so a step that walks, compares or scans in proportion to the input shows as a
+// count in the tens of thousands or more, whatever the speed of the runner. Each input has a cap on the most calls in
+// one step (see CAPS). The count is taken with the clock held still (support/still-clock.ts), which also makes the
+// split between the reading's steps and the stamp's exact.
+//
+// The reading's steps are still timed, on the real clock, and held to 50 ms (the reading is not part of the counted
+// work). A step's time is its own: its wall time less the pauses of the garbage collector that fall inside it, as Node
 // reports them (performance entries of type 'gc', each a pause of the main thread, on the performance.now() clock).
-// The chains of 200,000 nodes make heaps on which a collection stops the process for tens of milliseconds, and it
-// lands at the same point in both runs. Such a pause is not work of a step. Nothing else is taken off, so a step that
-// itself runs long is still long (the last test checks that).
+// The chains of 200,000 nodes make heaps on which a collection stops the process for tens of milliseconds. Such a
+// pause is not work of a step. Nothing else is taken off, so a step that itself runs long is still long (the last
+// test checks that). The longest own time of the stamp's steps is printed for each input, not asserted.
 
+import { writeSync } from 'node:fs';
 import { PerformanceObserver } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { analyse } from '../src/document.ts';
@@ -23,9 +33,12 @@ import { readJpeg } from '../src/jpeg.ts';
 import { DEFAULT_IMAGE_LIMITS, DEFAULT_LIMITS, readStampArguments } from '../src/options.ts';
 import { stampSteps } from '../src/stamp.ts';
 import { PAGE_TREE_REASONS } from '../src/stamp-page.ts';
+import { Reader } from '../src/reader.ts';
+import { PdfDict } from '../src/values.ts';
 import { Work } from '../src/work.ts';
 import { buildPdf, type PdfObject } from './support/build.ts';
 import { allowance, sample, slowdown } from './support/pace.ts';
+import { withStillClock } from './support/still-clock.ts';
 
 /** How many steps `steps` gives before it ends. */
 function stepCount(steps: Generator<void, unknown, void>): number {
@@ -85,14 +98,71 @@ async function longestOwn(spans: [number, number][]): Promise<number> {
   return (await ownTimes(spans)).reduce((longest, t) => Math.max(longest, t.own), 0);
 }
 
-/** The longest step of the reading and of the stamp's own work (see stamp-steps-time.test.ts), and how the call ended. */
-async function longestSteps(bytes: Uint8Array): Promise<{ reading: number; stamp: number; error: unknown }> {
+/**
+ * The longest own time of the reading's steps (the first `reading` steps of the call) and of the stamp's own work (the
+ * steps after them; see stamp-steps-time.test.ts), in ms, on the real clock, and how the call ended.
+ */
+async function longestSteps(bytes: Uint8Array, reading: number): Promise<{ reading: number; stamp: number; error: unknown }> {
   const snapshot = readStampArguments(bytes, { text: 'Received 2026-12-23', missingGlyph: 'replace' });
-  const reading = stepCount(analyse({ bytes: snapshot.bytes, limits: snapshot.limits, signal: undefined, password: undefined }, new Work(snapshot.limits, undefined)));
   const { spans, error } = timed(stampSteps(snapshot, new Work(snapshot.limits, undefined)));
   const times = await ownTimes(spans);
   const longest = (from: number, to: number): number => times.slice(from, to).reduce((l, t) => Math.max(l, t.own), 0);
   return { reading: longest(0, reading), stamp: longest(reading, times.length), error };
+}
+
+/** The calls of `PdfDict.get` and of `Reader.resolve` made so far while the wrappers are in place. */
+let calls = 0;
+const originals = { get: PdfDict.prototype.get, resolve: Reader.prototype.resolve };
+
+/** Gives `PdfDict.prototype.get` and `Reader.prototype.resolve` back, whatever state they are in. */
+function uncount(): void {
+  PdfDict.prototype.get = originals.get;
+  Reader.prototype.resolve = originals.resolve;
+}
+
+// A failed test cannot leave the counters in place for the next test or the next file.
+afterEach(uncount);
+
+/**
+ * The number of steps the reading takes, the most calls (of `PdfDict.get` and `Reader.resolve`) in one of the stamp's
+ * own steps after them, and how the call ended. Counted with the clock held still, so that the reading's steps are
+ * the same in number in every run and the split is exact. The wrappers (plain counters that call the originals, not
+ * a spy that keeps every call) are in place only while the stamp's generator runs.
+ */
+async function countedSteps(bytes: Uint8Array): Promise<{ reading: number; most: number; error: unknown }> {
+  return withStillClock(async () => {
+    const snapshot = readStampArguments(bytes, { text: 'Received 2026-12-23', missingGlyph: 'replace' });
+    const reading = stepCount(analyse({ bytes: snapshot.bytes, limits: snapshot.limits, signal: undefined, password: undefined }, new Work(snapshot.limits, undefined)));
+    const steps = stampSteps(snapshot, new Work(snapshot.limits, undefined));
+    const perStep: number[] = [];
+    let error: unknown;
+    PdfDict.prototype.get = function (this: PdfDict, key: string) {
+      calls += 1;
+      return originals.get.call(this, key);
+    };
+    Reader.prototype.resolve = function (this: Reader, v: Parameters<Reader['resolve']>[0]) {
+      calls += 1;
+      return originals.resolve.call(this, v);
+    };
+    try {
+      for (;;) {
+        calls = 0;
+        let done: boolean | undefined;
+        try {
+          done = steps.next().done;
+        } catch (e) {
+          perStep.push(calls);
+          error = e;
+          break;
+        }
+        perStep.push(calls);
+        if (done) break;
+      }
+    } finally {
+      uncount();
+    }
+    return { reading, most: perStep.slice(reading).reduce((most, n) => Math.max(most, n), 0), error };
+  });
 }
 
 const FONT = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>';
@@ -218,6 +288,19 @@ function deepChain(depth: number, outside: boolean): Uint8Array {
   return buildPdf({ objects });
 }
 
+/**
+ * The most calls of `PdfDict.get` and `Reader.resolve` allowed in one step of the stamp's own work, for each input of
+ * the test below in its order: twice the most counted in one step on the library as it stands. Counted by running
+ * the test's own `countedSteps` on each input (clock held, a counter on those two methods, the most per step taken
+ * over the steps after the reading's) on Node 22, 24 and 26, which agree exactly: 10,012; 3,190; 4,236; 10,008;
+ * 3,729; 50,012; 7,172; 8,192; 3,944; 4,096 in that order. A step that stopped giving way (a loop over the tree
+ * without its step, or a look-up whose result is not kept and so walks a whole chain again) counts in the tens of
+ * thousands to the millions on the chains of 200,000 nodes and 33,785 on the 10,000 pages under one chain of 255,
+ * against these caps; a count of zero fails too, so that a counter that counts nothing cannot pass. A change in the
+ * library that moves the work of a step changes the counts on purpose, and these numbers with them.
+ */
+const CAPS = [20_024, 6_380, 8_472, 20_016, 7_458, 100_024, 14_344, 16_384, 7_888, 8_192];
+
 describe('the page-tree and contents checks of a stamp', () => {
   it('keep their steps short on chains, equal resources, deep trees, long /Kids and many empty streams', { timeout: 300_000 }, async () => {
     const inputs: [string, Uint8Array][] = [
@@ -232,25 +315,33 @@ describe('the page-tree and contents checks of a stamp', () => {
       ['a comb of 5,000 pages with /Resources null, refused past 255 /Parent links', combNullResources(5_000, false)],
       ['one page under a chain of 200,000 /Pages nodes without /Rotate, refused past 255 /Parent links', deepChain(200_000, false)],
     ];
-    // Each input runs twice after a collection, and the shorter longest step counts: a pause of the garbage collector
-    // that the runtime does not report as one still falls into whichever step is running, while a step that really
-    // grew is long both times.
+    expect(inputs.length).toBe(CAPS.length);
+    // Each input runs once counted (clock held), which gives the reading's step count and the work of each of the
+    // stamp's steps, and twice on the real clock, which times the reading's steps and the stamp's own (printed, not
+    // asserted).
     const gc = (globalThis as { gc?: () => void }).gc;
-    const before = sample();
+    const counted: Awaited<ReturnType<typeof countedSteps>>[] = [];
     const longest: Awaited<ReturnType<typeof longestSteps>>[] = [];
     for (const [, input] of inputs) {
+      gc?.();
+      const c = await countedSteps(input);
+      counted.push(c);
+      // The reading's steps are timed twice after a collection and the shorter counts: a pause of the garbage
+      // collector that the runtime does not report as one falls into whichever step is running, while a step that
+      // really grew is long both times.
       let best: Awaited<ReturnType<typeof longestSteps>> | undefined;
       for (let run = 0; run < 2; run += 1) {
         gc?.();
-        const got = await longestSteps(input);
+        const got = await longestSteps(input, c.reading);
         best = best ? { reading: Math.min(best.reading, got.reading), stamp: Math.min(best.stamp, got.stamp), error: got.error } : got;
       }
       longest.push(best!);
     }
-    const factor = slowdown([...before, ...sample()]);
     for (let i = 0; i < inputs.length; i += 1) {
-      expect.soft(longest[i].stamp, `${inputs[i][0]}: the stamp's own steps`).toBeLessThan(allowance(15, factor, 50));
+      expect.soft(counted[i].most, `${inputs[i][0]}: the calls of PdfDict.get and Reader.resolve in the stamp's busiest step`).toBeLessThanOrEqual(CAPS[i]);
+      expect.soft(counted[i].most, `${inputs[i][0]}: the counter saw calls in the stamp's steps`).toBeGreaterThan(0);
       expect.soft(longest[i].reading, `${inputs[i][0]}: the reading's steps`).toBeLessThan(50);
+      writeSync(1, `stamp-tree test="${inputs[i][0]}" most-calls=${counted[i].most} cap=${CAPS[i]} reading-ms=${longest[i].reading.toFixed(1)} stamp-ms=${longest[i].stamp.toFixed(1)}\n`);
     }
     // The shapes that readers read alike are stamped, up to the limits on what the stamp writes, which are met after
     // the checks have run: the pages whose /Parent names a node with an equal /Resources (equal values, not the same
@@ -261,11 +352,15 @@ describe('the page-tree and contents checks of a stamp', () => {
     // refused, the chain not followed further: the deep tree and the second comb (their /MediaBox on the root, more
     // than 255 links up from the deepest pages) and the second 200,000-node chain (no /CropBox or /Rotate anywhere).
     const parent: Record<number, number> = { 3: 1, 8: 256, 9: 1 };
-    longest.forEach((l, i) => {
-      if (limits[i]) expect(l.error, inputs[i][0]).toMatchObject({ code: 'LIMIT_EXCEEDED', details: { limit: limits[i] } });
-      else if (parent[i]) expect(l.error, inputs[i][0]).toMatchObject({ code: 'DAMAGED', details: { reason: PAGE_TREE_REASONS.parent, page: parent[i] } });
-      else expect(l.error, inputs[i][0]).toBeUndefined();
-    });
+    // Both runs of each input end as stated.
+    for (const [which, runs] of [['counted run', counted], ['timed run', longest]] as const) {
+      runs.forEach((l, i) => {
+        const name = `${inputs[i][0]} (${which})`;
+        if (limits[i]) expect(l.error, name).toMatchObject({ code: 'LIMIT_EXCEEDED', details: { limit: limits[i] } });
+        else if (parent[i]) expect(l.error, name).toMatchObject({ code: 'DAMAGED', details: { reason: PAGE_TREE_REASONS.parent, page: parent[i] } });
+        else expect(l.error, name).toBeUndefined();
+      });
+    }
   });
 
   it('keeps the steps of reading a JPEG short over a long run of fill bytes', { timeout: 120_000 }, async () => {
