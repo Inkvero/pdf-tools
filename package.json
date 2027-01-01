@@ -56,15 +56,15 @@
     "version-packages": "changeset version && npm install --package-lock-only --no-audit --no-fund"
   },
   "devDependencies": {
-    "@changesets/cli": "3.1.0",
-    "@types/node": "26.6.11",
-    "oxlint": "1.95.0",
+    "@changesets/cli": "3.2.0",
+    "@types/node": "26.6.12",
+    "oxlint": "1.100.0",
     "pdf-lib": "1.17.1",
     "pdfjs-dist": "6.5.438",
     "saxes": "6.0.0",
     "sharp": "0.35.6",
-    "tsdown": "0.23.7",
-    "typescript": "7.0.2",
+    "tsdown": "0.23.13",
+    "typescript": "7.1.2",
     "vitest": "5.1.2"
   }
 }
